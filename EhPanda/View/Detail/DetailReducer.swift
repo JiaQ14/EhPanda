@@ -279,6 +279,7 @@ struct DetailReducer {
             case .saveGalleryHistory:
                 return .run { [state] _ in
                     await databaseClient.updateLastOpenDate(gid: state.gallery.id)
+                    await SystemSearchIndexService.shared.synchronizeCurrent(using: databaseClient)
                 }
 
             case .updateReadingProgress(let progress):

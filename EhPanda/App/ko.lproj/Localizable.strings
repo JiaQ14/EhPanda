@@ -187,7 +187,7 @@
 "general_setting_view.title.redirects_links_to_the_selected_host" = "선택한 서버로 이동하기";
 "general_setting_view.title.detects_links_from_clipboard" = "클립보드의 링크 인식하기";
 "general_setting_view.title.background_blur_radius" = "Background blur radius";
-"general_setting_view.title.enables_system_content_search" = "최근 본 만화와 캐시된 만화를 Spotlight에 표시";
+"general_setting_view.title.enables_system_content_search" = "최근 본 만화와 다운로드한 만화를 Spotlight에 표시";
 "general_setting_view.title.displays_covers_in_system_search" = "시스템 검색 결과에 만화 표지 표시";
 "general_setting_view.title.enables_visual_search" = "스크린샷에서 만화 일치 허용";
 "general_setting_view.description.system_search_privacy" = "제목에 민감한 내용이 포함될 수 있습니다. 시스템 검색과 이미지 일치는 활성화할 때까지 꺼져 있습니다.";
@@ -914,51 +914,51 @@
 "enum.browsing_country.name.zimbabwe" = "짐바브웨";
 
 // 캐시
-"tab_item.title.cache" = "캐시";
-"enum.setting_state_route.value.cache" = "캐시";
+"tab_item.title.cache" = "다운로드";
+"enum.setting_state_route.value.cache" = "다운로드";
 
-"cache_setting_view.title.cache" = "캐시";
-"cache_setting_view.title.image_quality" = "이미지 품질";
+"cache_setting_view.title.cache" = "다운로드";
+"cache_setting_view.title.image_quality" = "다운로드 화질";
 "cache_setting_view.title.concurrent_downloads" = "동시 다운로드 수";
 "cache_setting_view.title.allows_cellular_access" = "셀룰러 데이터 사용";
-"cache_setting_view.title.resumes_automatically" = "앱 실행 시 완료되지 않은 캐시 재개";
+"cache_setting_view.title.resumes_automatically" = "앱 실행 시 완료되지 않은 다운로드 재개";
 "cache_setting_view.title.location" = "파일 폴더";
-"cache_setting_view.title.refresh_library" = "캐시 목록 새로 고침";
+"cache_setting_view.title.refresh_library" = "다운로드 목록 새로 고침";
 "cache_setting_view.section.title.download" = "다운로드";
 "cache_setting_view.section.title.storage" = "저장 공간";
-"cache_setting_view.section.footer.download" = "원본 이미지는 더 많은 저장 공간을 사용합니다. 변경 사항은 새로 캐시하는 갤러리에 적용됩니다.";
-"cache_setting_view.section.footer.storage" = "캐시된 페이지는 파일 > 나의 iPhone > EhPanda > Downloads에서 확인할 수 있습니다. 새로 고치면 JHenTai 다운로드를 포함해 파일에서 추가하거나 삭제한 호환 폴더가 동기화됩니다.";
+"cache_setting_view.section.footer.download" = "원본 이미지는 더 많은 저장 공간을 사용합니다. 변경 사항은 새로운 다운로드에 적용됩니다.";
+"cache_setting_view.section.footer.storage" = "다운로드한 페이지는 파일 > 나의 iPhone > EhPanda > Downloads에서 확인할 수 있습니다. 새로 고치면 JHenTai 다운로드를 포함해 파일에서 추가하거나 삭제한 호환 폴더가 동기화됩니다.";
 "cache_setting_view.value.standard" = "표준";
 "cache_setting_view.value.original" = "원본";
 
-"cache_view.title.cache" = "캐시";
-"cache_view.empty.title.cache" = "캐시된 갤러리가 없습니다";
-"cache_view.empty.description.cache" = "갤러리 상세 페이지의 메뉴에서 캐시할 수 있습니다.";
-"cache_view.search.prompt.cache" = "캐시된 갤러리 검색";
+"cache_view.title.cache" = "다운로드";
+"cache_view.empty.title.cache" = "다운로드한 갤러리가 없습니다";
+"cache_view.empty.description.cache" = "갤러리 상세 페이지의 메뉴에서 다운로드할 수 있습니다.";
+"cache_view.search.prompt.cache" = "다운로드 검색";
 "cache_view.section.title.in_progress" = "진행 중";
-"cache_view.section.title.completed" = "캐시됨";
+"cache_view.section.title.completed" = "다운로드 완료";
 "cache_view.button.pause" = "일시 정지";
 "cache_view.button.resume" = "계속";
 "cache_view.button.retry" = "다시 시도";
-"cache_view.button.delete" = "캐시 삭제";
-"cache_view.button.delete_all" = "모든 캐시 삭제";
+"cache_view.button.delete" = "다운로드 삭제";
+"cache_view.button.delete_all" = "모든 다운로드 삭제";
 "cache_view.button.resume_all" = "모두 계속";
 "cache_view.button.pause_all" = "모두 일시 정지";
-"cache_view.button.more" = "캐시 작업 더 보기";
+"cache_view.button.more" = "다운로드 작업 더 보기";
 "cache_view.status.queued" = "대기 중";
 "cache_view.status.resolving" = "페이지 분석 중";
-"cache_view.status.downloading" = "캐시 중";
+"cache_view.status.downloading" = "다운로드 중";
 "cache_view.status.paused" = "일시 정지됨";
-"cache_view.status.completed" = "캐시됨";
-"cache_view.status.failed" = "실패";
-"cache_view.value.pages" = "%@ / %@페이지";
-"cache_view.confirmation.delete_all.title" = "캐시된 갤러리를 모두 삭제할까요?";
+"cache_view.status.completed" = "다운로드 완료";
+"cache_view.status.failed" = "다운로드 실패";
+"cache_view.value.pages" = "%@ / %@페이지 다운로드됨";
+"cache_view.confirmation.delete_all.title" = "다운로드한 갤러리를 모두 삭제할까요?";
 "cache_view.confirmation.delete_all.message" = "다운로드한 이미지 파일도 파일 앱에서 삭제됩니다.";
 
-"detail_view.cache.button.cache" = "갤러리 캐시";
-"detail_view.cache.button.remove" = "캐시 삭제";
-"detail_view.cache.status.cached" = "캐시됨";
-"detail_view.cache.confirmation.delete.title" = "이 갤러리의 캐시를 삭제할까요?";
+"detail_view.cache.button.cache" = "갤러리 다운로드";
+"detail_view.cache.button.remove" = "다운로드 삭제";
+"detail_view.cache.status.cached" = "다운로드 완료";
+"detail_view.cache.confirmation.delete.title" = "다운로드한 이 갤러리를 삭제할까요?";
 "detail_view.cache.confirmation.delete.message" = "다운로드한 이미지 파일도 파일 앱에서 삭제됩니다.";
 
 "tab_item.title.more" = "전체";
@@ -969,6 +969,26 @@
 "navigation_editor.button.cancel" = "취소";
 "navigation_editor.replace.title" = "%@ 탭으로 바꿀 항목";
 
+// MARK: Download Groups
+"download_groups.all" = "모든 다운로드";
+"download_groups.ungrouped" = "미분류";
+"download_groups.filter" = "그룹별 필터";
+"download_groups.manage" = "그룹 관리";
+"download_groups.create" = "새 그룹";
+"download_groups.name" = "그룹 이름";
+"download_groups.rename" = "그룹 이름 변경";
+"download_groups.save" = "저장";
+"download_groups.delete" = "그룹 삭제";
+"download_groups.delete_message" = "이 그룹의 갤러리는 미분류로 이동합니다. 다운로드한 파일은 유지됩니다.";
+"download_groups.move" = "그룹으로 이동";
+"download_groups.organize" = "다운로드 정리";
+"download_groups.select_all" = "전체 선택";
+"download_groups.empty" = "이 그룹에 다운로드가 없습니다";
+"download_groups.error.title" = "그룹을 업데이트할 수 없음";
+"download_groups.error.invalid_name" = "그룹 이름을 1~80자로 입력하세요.";
+"download_groups.error.duplicate_name" = "같은 이름의 그룹이 이미 있습니다.";
+"download_groups.error.missing_group" = "이 그룹은 더 이상 존재하지 않습니다.";
+"download_groups.error.storage" = "그룹 데이터를 읽거나 저장할 수 없습니다. 기존 그룹과 다운로드는 유지됩니다.";
 // MARK: App Intents
 "Gallery" = "만화";
 "Section" = "섹션";
@@ -976,7 +996,7 @@
 "Popular" = "인기";
 "History" = "기록";
 "Favorites" = "즐겨찾기";
-"Cache" = "캐시";
+"Cache" = "다운로드";
 "Search" = "검색";
 "Settings" = "설정";
 "Open Section" = "섹션 열기";
@@ -989,12 +1009,12 @@
 "Continue reading a recent gallery in EhPanda." = "EhPanda에서 최근 만화를 계속 읽습니다.";
 "There is no recent gallery to continue." = "계속 읽을 최근 만화가 없습니다.";
 "Continuing %@." = "%@을(를) 계속 읽습니다.";
-"Refresh Cache Library" = "캐시 목록 새로 고침";
-"Synchronize the EhPanda cache library with files on disk." = "EhPanda 캐시 목록을 디스크의 파일과 동기화합니다.";
-"The cache library now contains %lld galleries." = "캐시 목록에 만화 %lld개가 있습니다.";
+"Refresh Cache Library" = "다운로드 목록 새로 고침";
+"Synchronize the EhPanda cache library with files on disk." = "EhPanda 다운로드 목록을 디스크의 파일과 동기화합니다.";
+"The cache library now contains %lld galleries." = "다운로드 목록에 %lld개의 만화가 있습니다.";
 "Search Galleries from Image" = "이미지로 만화 검색";
-"Open Cache" = "캐시 열기";
-"Refresh Cache" = "캐시 새로 고침";
+"Open Cache" = "다운로드 열기";
+"Refresh Cache" = "다운로드 새로 고침";
 "Navigate" = "이동";
 "Refresh" = "새로 고침";
 "Open in New Window" = "새 윈도우에서 열기";

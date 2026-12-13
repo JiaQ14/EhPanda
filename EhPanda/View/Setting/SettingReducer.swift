@@ -33,6 +33,7 @@ struct SettingReducer {
         var route: Route?
         var tagTranslatorLoadingState: LoadingState = .idle
         var isRefreshingCacheLibrary = false
+        var cacheLibraryRefreshFailed = false
 
         var accountSettingState = AccountSettingReducer.State()
         var generalSettingState = GeneralSettingReducer.State()
@@ -74,7 +75,6 @@ struct SettingReducer {
 
         case syncAppIconType
         case syncUserInterfaceStyle
-        case syncSetting
         case syncTagTranslator
         case syncUser
 
@@ -95,7 +95,7 @@ struct SettingReducer {
         case fetchFavoriteCategories
         case fetchFavoriteCategoriesDone(Result<[Int: String], AppError>)
         case refreshCacheLibrary
-        case refreshCacheLibraryDone
+        case refreshCacheLibraryDone(Bool)
 
         case account(AccountSettingReducer.Action)
         case general(GeneralSettingReducer.Action)
@@ -117,47 +117,29 @@ struct SettingReducer {
 
     var body: some Reducer<State, Action> {
         BindingReducer()
-            .onChange(of: \.setting) { _, _ in
-                Reduce({ _, _ in .send(.syncSetting) })
-            }
             .onChange(of: \.setting.galleryHost) { _, newValue in
                 Reduce { _, _ in
-                    .merge(
-                        .send(.syncSetting),
-                        .run(operation: { _ in userDefaultsClient.setValue(newValue.rawValue, .galleryHost) })
-                    )
+                    .run(operation: { _ in userDefaultsClient.setValue(newValue.rawValue, .galleryHost) })
                 }
             }
             .onChange(of: \.setting.enablesTagsExtension) { _, newValue in
                 Reduce { _, _ in
-                    var effects: [Effect<Action>] = [
-                        .send(.syncSetting)
-                    ]
-                    if newValue {
-                        effects.append(.send(.fetchTagTranslator))
-                    }
-                    return .merge(effects)
+                    newValue ? .send(.fetchTagTranslator) : .none
                 }
             }
             .onChange(of: \.setting.preferredColorScheme) { _, _ in
                 Reduce { _, _ in
-                    .merge(
-                        .send(.syncSetting),
-                        .send(.syncUserInterfaceStyle)
-                    )
+                    .send(.syncUserInterfaceStyle)
                 }
             }
             .onChange(of: \.setting.appIconType) { _, newValue in
                 Reduce { _, _ in
-                    .merge(
-                        .send(.syncSetting),
-                        .run { send in
-                            _ = await uiApplicationClient.setAlternateIconName(
-                                newValue.alternateIconName
-                            )
-                            await send(.syncAppIconType)
-                        }
-                    )
+                    .run { send in
+                        _ = await uiApplicationClient.setAlternateIconName(
+                            newValue.alternateIconName
+                        )
+                        await send(.syncAppIconType)
+                    }
                 }
             }
             .onChange(of: \.setting.autoLockPolicy) { _, newValue in
@@ -165,7 +147,7 @@ struct SettingReducer {
                     if newValue != .never && state.setting.backgroundBlurRadius == 0 {
                         state.setting.backgroundBlurRadius = 10
                     }
-                    return .send(.syncSetting)
+                    return .none
                 }
             }
             .onChange(of: \.setting.backgroundBlurRadius) { _, newValue in
@@ -173,18 +155,13 @@ struct SettingReducer {
                     if state.setting.autoLockPolicy != .never && newValue == 0 {
                         state.setting.autoLockPolicy = .never
                     }
-                    return .send(.syncSetting)
+                    return .none
                 }
             }
             .onChange(of: \.setting.enablesLandscape) { _, newValue in
                 Reduce { _, _ in
-                    var effects: [Effect<Action>] = [
-                        .send(.syncSetting)
-                    ]
-                    if !newValue && !deviceClient.isPad() {
-                        effects.append(.run(operation: { _ in appDelegateClient.setPortraitOrientationMask() }))
-                    }
-                    return .merge(effects)
+                    guard !newValue && !deviceClient.isPad() else { return .none }
+                    return .run { _ in appDelegateClient.setPortraitOrientationMask() }
                 }
             }
             .onChange(of: \.setting.maximumScaleFactor) { _, newValue in
@@ -192,7 +169,7 @@ struct SettingReducer {
                     if state.setting.doubleTapScaleFactor > newValue {
                         state.setting.doubleTapScaleFactor = newValue
                     }
-                    return .send(.syncSetting)
+                    return .none
                 }
             }
             .onChange(of: \.setting.doubleTapScaleFactor) { _, newValue in
@@ -200,27 +177,33 @@ struct SettingReducer {
                     if state.setting.maximumScaleFactor < newValue {
                         state.setting.maximumScaleFactor = newValue
                     }
-                    return .send(.syncSetting)
+                    return .none
                 }
             }
             .onChange(of: \.setting.bypassesSNIFiltering) { _, newValue in
                 Reduce { _, _ in
                     .merge(
-                        .send(.syncSetting),
                         .run(operation: { _ in hapticsClient.generateFeedback(.soft) }),
                         .run(operation: { _ in dfClient.setActive(newValue) })
                     )
                 }
             }
+            .onChange(of: \.setting) { before, after in
+                Reduce { _, _ in
+                    .run { _ in await databaseClient.updateSetting(from: before, to: after) }
+                }
+            }
+            .onChange(of: \.user) { _, _ in
+                Reduce { _, _ in .send(.syncUser) }
+            }
+            .onChange(of: \.tagTranslator) { _, _ in
+                Reduce { _, _ in .send(.syncTagTranslator) }
+            }
 
         Reduce { state, action in
             switch action {
             case .binding:
-                return .merge(
-                    .send(.syncUser),
-                    .send(.syncSetting),
-                    .send(.syncTagTranslator)
-                )
+                return .none
 
             case .setNavigation(let route):
                 state.route = route
@@ -242,10 +225,6 @@ struct SettingReducer {
                 let style = state.setting.preferredColorScheme.userInterfaceStyle
                 return .run(operation: { _ in await uiApplicationClient.setUserInterfaceStyle(style) })
 
-            case .syncSetting:
-                return .run { [state] _ in
-                    await databaseClient.updateSetting(state.setting)
-                }
             case .syncTagTranslator:
                 return .run { [state] _ in
                     await databaseClient.updateTagTranslator(state.tagTranslator)
@@ -471,13 +450,14 @@ struct SettingReducer {
             case .refreshCacheLibrary:
                 guard !state.isRefreshingCacheLibrary else { return .none }
                 state.isRefreshingCacheLibrary = true
+                state.cacheLibraryRefreshFailed = false
                 return .run { send in
-                    await cacheClient.refresh()
-                    await send(.refreshCacheLibraryDone)
+                    await send(.refreshCacheLibraryDone(await cacheClient.refresh()))
                 }
 
-            case .refreshCacheLibraryDone:
+            case .refreshCacheLibraryDone(let success):
                 state.isRefreshingCacheLibrary = false
+                state.cacheLibraryRefreshFailed = !success
                 return .none
 
             case .account(.login(.loginDone)):

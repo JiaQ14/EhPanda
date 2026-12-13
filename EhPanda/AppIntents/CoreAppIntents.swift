@@ -145,7 +145,7 @@ struct RefreshCacheLibraryIntent: AppIntent {
     private var service: IntentGalleryService
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let count = await service.refreshCacheLibrary()
+        let count = try await service.refreshCacheLibrary()
         return .result(dialog: "The cache library now contains \(count) galleries.")
     }
 }

@@ -64,7 +64,7 @@ struct SearchRootReducer {
     enum Action: BindableAction {
         case binding(BindingAction<State>)
         case setNavigation(Route?)
-        case setKeyword(String)
+        case submitSearch(String)
         case clearSubStates
         case resetSubStates
 
@@ -114,9 +114,12 @@ struct SearchRootReducer {
                 )
                 : .none
 
-            case .setKeyword(let keyword):
-                state.keyword = keyword
-                return .none
+            case .submitSearch(let keyword):
+                let query = TagSuggestionEngine.submittedText(keyword)
+                guard !query.isEmpty else { return .none }
+                state.keyword = query
+                state.route = .search
+                return .send(.search(.fetchGalleries(query)))
 
             case .clearSubStates:
                 return .concatenate(
@@ -169,11 +172,9 @@ struct SearchRootReducer {
                 return .none
 
             case .search(.fetchGalleries(let keyword)):
-                if let keyword = keyword {
-                    state.appendHistoryKeywords([keyword])
-                } else {
-                    state.appendHistoryKeywords([state.searchState.lastKeyword])
-                }
+                let query = TagSuggestionEngine.submittedText(keyword ?? state.searchState.lastKeyword)
+                guard !query.isEmpty else { return .none }
+                state.appendHistoryKeywords([query])
                 return .send(.syncHistoryKeywords)
 
             case .search:

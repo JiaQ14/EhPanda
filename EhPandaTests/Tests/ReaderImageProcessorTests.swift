@@ -14,6 +14,42 @@ private enum ReaderImageProcessorTestError: Error {
 }
 
 final class ReaderImageProcessorTests: XCTestCase {
+    @MainActor
+    func testReaderKeepsAnInFlightLoadAcrossRepeatedConfigurations() throws {
+        let slot = ReadingImageSlotView(frame: .zero)
+        defer { slot.reset() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        func configure(_ image: URL?, width: CGFloat = 320, liveText: Bool = false) {
+            slot.configure(
+                model: ReadingImageModel(
+                    index: 1, imageURL: image, originalImageURL: nil, loadingState: .idle,
+                    enablesLiveText: liveText
+                ),
+                backgroundColor: liveText ? .white : .black,
+                targetPixelSize: CGSize(width: width, height: 500),
+                retryAction: { _ in }, loadSucceededAction: { _ in },
+                loadFailedAction: { _, _ in }, imageAspectChangedAction: { _, _ in }
+            )
+        }
+        configure(url)
+        let first = try XCTUnwrap(slot.imageLoadRequestGate.activeRequestID)
+        configure(url)
+        configure(url, liveText: true)
+        XCTAssertEqual(slot.imageLoadRequestGate.activeRequestID, first)
+        configure(url, width: 640)
+        let resized = try XCTUnwrap(slot.imageLoadRequestGate.activeRequestID)
+        XCTAssertNotEqual(resized, first)
+        slot.cancelImageLoading()
+        XCTAssertNil(slot.imageLoadRequestGate.activeRequestID)
+        configure(url, width: 640)
+        let resumed = try XCTUnwrap(slot.imageLoadRequestGate.activeRequestID)
+        XCTAssertNotEqual(resumed, resized)
+        configure(url.appendingPathExtension("other"), width: 640)
+        XCTAssertNotEqual(slot.imageLoadRequestGate.activeRequestID, resumed)
+        configure(nil)
+        XCTAssertNil(slot.imageLoadRequestGate.activeRequestID)
+    }
+
     func testDetectsAnimatedFormatsFromDataInsteadOfURL() {
         let gifHeader = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
         let webPHeader = Data([

@@ -737,7 +737,8 @@ struct Parser {
 
     static func parseSkipServerIdentifier(doc: HTMLDocument) throws -> String {
         guard let text = doc.at_xpath("//div [@id='i6']")?.at_xpath("//a [@id='loadfail']")?["onclick"],
-              let rangeA = text.range(of: "nl('"), let rangeB = text.range(of: "')")
+              let rangeA = text.range(of: "nl('"),
+              let rangeB = text.range(of: "')", range: rangeA.upperBound..<text.endIndex)
         else { throw AppError.parseFailed }
         return .init(text[rangeA.upperBound..<rangeB.lowerBound])
     }
@@ -773,8 +774,8 @@ struct Parser {
         for link in doc.xpath("//script [@type='text/javascript']") {
             guard let text = link.text,
                   let rangeA = text.range(of: "mpvkey = \""),
-                  let rangeB = text.range(of: "\";\nvar imagelist = "),
-                  let rangeC = text.range(of: "\"}]")
+                  let rangeB = text.range(of: "\";\nvar imagelist = ", range: rangeA.upperBound..<text.endIndex),
+                  let rangeC = text.range(of: "\"}]", range: rangeB.upperBound..<text.endIndex)
             else { continue }
 
             tmpMPVKey = String(text[rangeA.upperBound..<rangeB.lowerBound])

@@ -245,6 +245,9 @@ extension DatabaseClient {
     @MainActor func fetchAppEnv() -> AppEnv {
         fetchOrCreate(entityType: AppEnvMO.self).toEntity()
     }
+    @MainActor func fetchSetting() -> Setting {
+        fetchOrCreate(entityType: AppEnvMO.self).setting?.toObject() ?? Setting()
+    }
     func fetchAppEnvSynchronously() -> AppEnv {
         fetchOrCreate(entityType: AppEnvMO.self).toEntity()
     }
@@ -499,8 +502,17 @@ extension DatabaseClient {
             commitChanges: { $0.setValue(value, forKeyPath: key) }
         )
     }
-    @MainActor func updateSetting(_ setting: Setting) {
-        updateAppEnv(key: "setting", value: setting.toData())
+    @MainActor func updateSetting(from before: Setting, to after: Setting) async {
+        let current = fetchSetting()
+        let updated = SettingChange(before: before, after: after).applying(to: current)
+        guard updated != current, let data = updated.toData() else { return }
+        updateAppEnv(key: "setting", value: data)
+        let change = SettingChange(before: current, after: updated)
+        AppIntentPreferences.update(using: updated)
+        NotificationCenter.default.post(name: SettingChange.didSave, object: change)
+        if change.affectsSystemSearch {
+            await SystemSearchIndexService.shared.synchronizeCurrent(using: self)
+        }
     }
     @MainActor func updateFilter(_ filter: Filter, range: FilterRange) {
         let key: String

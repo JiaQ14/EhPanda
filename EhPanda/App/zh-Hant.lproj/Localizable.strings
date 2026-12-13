@@ -187,7 +187,7 @@
 "general_setting_view.title.redirects_links_to_the_selected_host" = "將連結重新導向至選擇的網站";
 "general_setting_view.title.detects_links_from_clipboard" = "偵測剪貼簿中的連結";
 "general_setting_view.title.background_blur_radius" = "後台背景模糊";
-"general_setting_view.title.enables_system_content_search" = "在 Spotlight 中顯示最近瀏覽和已快取的漫畫";
+"general_setting_view.title.enables_system_content_search" = "在 Spotlight 中顯示最近瀏覽和已下載的漫畫";
 "general_setting_view.title.displays_covers_in_system_search" = "在系統搜尋結果中顯示漫畫封面";
 "general_setting_view.title.enables_visual_search" = "允許從螢幕截圖比對漫畫";
 "general_setting_view.description.system_search_privacy" = "標題可能包含敏感內容。系統搜尋與圖像比對在你啟用前會保持關閉。";
@@ -914,51 +914,51 @@
 "enum.browsing_country.name.zimbabwe" = "辛巴威";
 
 // 快取
-"tab_item.title.cache" = "快取";
-"enum.setting_state_route.value.cache" = "快取";
+"tab_item.title.cache" = "下載";
+"enum.setting_state_route.value.cache" = "下載";
 
-"cache_setting_view.title.cache" = "快取";
-"cache_setting_view.title.image_quality" = "快取畫質";
+"cache_setting_view.title.cache" = "下載";
+"cache_setting_view.title.image_quality" = "下載畫質";
 "cache_setting_view.title.concurrent_downloads" = "同時下載數";
 "cache_setting_view.title.allows_cellular_access" = "允許使用行動數據";
-"cache_setting_view.title.resumes_automatically" = "啟動時繼續未完成的快取";
+"cache_setting_view.title.resumes_automatically" = "啟動時繼續未完成的下載";
 "cache_setting_view.title.location" = "檔案目錄";
-"cache_setting_view.title.refresh_library" = "重新整理快取列表";
+"cache_setting_view.title.refresh_library" = "重新整理下載列表";
 "cache_setting_view.section.title.download" = "下載";
 "cache_setting_view.section.title.storage" = "儲存空間";
-"cache_setting_view.section.footer.download" = "原圖會佔用更多儲存空間。畫質變更僅適用於之後新增的快取。";
-"cache_setting_view.section.footer.storage" = "快取圖片可在「檔案 > 我的 iPhone > EhPanda > Downloads」中查看。重新整理可同步在「檔案」中新增或刪除的相容資料夾，包括 JHenTai 下載。";
+"cache_setting_view.section.footer.download" = "原圖會佔用更多儲存空間。畫質變更僅適用於之後新增的下載。";
+"cache_setting_view.section.footer.storage" = "已下載的圖片可在「檔案 > 我的 iPhone > EhPanda > Downloads」中查看。重新整理可同步在「檔案」中新增或刪除的相容資料夾，包括 JHenTai 下載。";
 "cache_setting_view.value.standard" = "標準圖";
 "cache_setting_view.value.original" = "原圖";
 
-"cache_view.title.cache" = "快取";
-"cache_view.empty.title.cache" = "尚無快取漫畫";
-"cache_view.empty.description.cache" = "可從漫畫詳細資料頁的選單中開始快取。";
-"cache_view.search.prompt.cache" = "搜尋快取漫畫";
+"cache_view.title.cache" = "下載";
+"cache_view.empty.title.cache" = "尚無下載漫畫";
+"cache_view.empty.description.cache" = "可從漫畫詳細資料頁的選單中下載漫畫。";
+"cache_view.search.prompt.cache" = "搜尋下載漫畫";
 "cache_view.section.title.in_progress" = "進行中";
-"cache_view.section.title.completed" = "已快取";
+"cache_view.section.title.completed" = "已下載";
 "cache_view.button.pause" = "暫停";
 "cache_view.button.resume" = "繼續";
 "cache_view.button.retry" = "重試";
-"cache_view.button.delete" = "刪除快取";
-"cache_view.button.delete_all" = "刪除所有快取";
+"cache_view.button.delete" = "刪除下載";
+"cache_view.button.delete_all" = "刪除所有下載";
 "cache_view.button.resume_all" = "全部繼續";
 "cache_view.button.pause_all" = "全部暫停";
-"cache_view.button.more" = "更多快取操作";
+"cache_view.button.more" = "更多下載操作";
 "cache_view.status.queued" = "等待中";
 "cache_view.status.resolving" = "正在解析頁面";
-"cache_view.status.downloading" = "正在快取";
+"cache_view.status.downloading" = "正在下載";
 "cache_view.status.paused" = "已暫停";
-"cache_view.status.completed" = "已快取";
-"cache_view.status.failed" = "快取失敗";
-"cache_view.value.pages" = "已快取 %@ / %@ 頁";
-"cache_view.confirmation.delete_all.title" = "刪除所有快取漫畫？";
+"cache_view.status.completed" = "已下載";
+"cache_view.status.failed" = "下載失敗";
+"cache_view.value.pages" = "已下載 %@ / %@ 頁";
+"cache_view.confirmation.delete_all.title" = "刪除所有已下載的漫畫？";
 "cache_view.confirmation.delete_all.message" = "「檔案」App 中對應的圖片檔案也會一併刪除。";
 
-"detail_view.cache.button.cache" = "快取漫畫";
-"detail_view.cache.button.remove" = "刪除快取";
-"detail_view.cache.status.cached" = "已快取";
-"detail_view.cache.confirmation.delete.title" = "刪除這本漫畫的快取？";
+"detail_view.cache.button.cache" = "下載漫畫";
+"detail_view.cache.button.remove" = "刪除下載";
+"detail_view.cache.status.cached" = "已下載";
+"detail_view.cache.confirmation.delete.title" = "刪除這本已下載的漫畫？";
 "detail_view.cache.confirmation.delete.message" = "「檔案」App 中對應的圖片檔案也會一併刪除。";
 
 "tab_item.title.more" = "全部";
@@ -969,6 +969,26 @@
 "navigation_editor.button.cancel" = "取消";
 "navigation_editor.replace.title" = "以「%@」取代常用項目";
 
+// MARK: Download Groups
+"download_groups.all" = "所有下載";
+"download_groups.ungrouped" = "未分組";
+"download_groups.filter" = "依分組篩選";
+"download_groups.manage" = "管理分組";
+"download_groups.create" = "新增分組";
+"download_groups.name" = "分組名稱";
+"download_groups.rename" = "重新命名分組";
+"download_groups.save" = "儲存";
+"download_groups.delete" = "刪除分組";
+"download_groups.delete_message" = "分組內的漫畫將移至「未分組」，已下載的檔案會保留。";
+"download_groups.move" = "移至分組";
+"download_groups.organize" = "整理下載";
+"download_groups.select_all" = "全選";
+"download_groups.empty" = "此分組尚無下載漫畫";
+"download_groups.error.title" = "無法更新分組";
+"download_groups.error.invalid_name" = "請輸入 1 至 80 個字元的分組名稱。";
+"download_groups.error.duplicate_name" = "已存在同名分組。";
+"download_groups.error.missing_group" = "此分組已不存在。";
+"download_groups.error.storage" = "無法讀取或儲存分組資料。原有分組和下載檔案已保留。";
 // MARK: App Intents
 "Gallery" = "漫畫";
 "Section" = "分區";
@@ -976,7 +996,7 @@
 "Popular" = "熱門";
 "History" = "歷史";
 "Favorites" = "收藏";
-"Cache" = "快取";
+"Cache" = "下載";
 "Search" = "搜尋";
 "Settings" = "設定";
 "Open Section" = "開啟分區";
@@ -989,12 +1009,12 @@
 "Continue reading a recent gallery in EhPanda." = "繼續閱讀 EhPanda 中最近開啟的漫畫。";
 "There is no recent gallery to continue." = "沒有可繼續閱讀的最近漫畫。";
 "Continuing %@." = "繼續閱讀「%@」。";
-"Refresh Cache Library" = "重新整理快取列表";
-"Synchronize the EhPanda cache library with files on disk." = "將 EhPanda 快取列表與磁碟上的檔案同步。";
-"The cache library now contains %lld galleries." = "快取列表現在包含 %lld 部漫畫。";
+"Refresh Cache Library" = "重新整理下載列表";
+"Synchronize the EhPanda cache library with files on disk." = "將 EhPanda 下載列表與磁碟上的檔案同步。";
+"The cache library now contains %lld galleries." = "下載列表現在包含 %lld 部漫畫。";
 "Search Galleries from Image" = "透過圖片搜尋漫畫";
-"Open Cache" = "開啟快取";
-"Refresh Cache" = "重新整理快取";
+"Open Cache" = "開啟下載";
+"Refresh Cache" = "重新整理下載";
 "Navigate" = "導覽";
 "Refresh" = "重新整理";
 "Open in New Window" = "在新視窗中開啟";

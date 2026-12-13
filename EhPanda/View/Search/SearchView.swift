@@ -9,7 +9,6 @@ import ComposableArchitecture
 struct SearchView: View {
     @Bindable private var store: StoreOf<SearchReducer>
     @State private var isSearchPresented = false
-    private let keyword: String
     private let user: User
     @Binding private var setting: Setting
     private let blurRadius: Double
@@ -17,10 +16,9 @@ struct SearchView: View {
 
     init(
         store: StoreOf<SearchReducer>,
-        keyword: String, user: User, setting: Binding<Setting>, blurRadius: Double, tagTranslator: TagTranslator
+        user: User, setting: Binding<Setting>, blurRadius: Double, tagTranslator: TagTranslator
     ) {
         self.store = store
-        self.keyword = keyword
         self.user = user
         _setting = setting
         self.blurRadius = blurRadius
@@ -64,14 +62,7 @@ struct SearchView: View {
             setting: setting
         )
         .onSubmit(of: .search) {
-            store.send(.fetchGalleries())
-        }
-        .onAppear {
-            if store.galleries.isEmpty {
-                DispatchQueue.main.async {
-                    store.send(.fetchGalleries(keyword))
-                }
-            }
+            store.send(.fetchGalleries(store.keyword))
         }
         .toolbar(content: toolbar)
         .navigationTitle(store.lastKeyword)
@@ -104,7 +95,6 @@ struct SearchView_Previews: PreviewProvider {
     static var previews: some View {
         SearchView(
             store: .init(initialState: .init(), reducer: SearchReducer.init),
-            keyword: .init(),
             user: .init(),
             setting: .constant(.init()),
             blurRadius: 0,

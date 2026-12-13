@@ -541,22 +541,29 @@ struct ThumbnailURLsRequest: Request {
 
 struct GalleryNormalImageURLsRequest: Request {
     let thumbnailURLs: [Int: URL]
+    let index: Int
+    var session: URLSession = .shared
 
     var publisher: AnyPublisher<([Int: URL], [Int: URL]), AppError> {
-        thumbnailURLs.publisher
-            .flatMap { index, url in
-                URLSession.shared.dataTaskPublisher(for: url)
+        thumbnailURLs.sorted { abs($0.key - index) < abs($1.key - index) }.publisher
+            .flatMap(maxPublishers: .max(6)) { index, url in
+                session.dataTaskPublisher(for: url)
                     .genericRetry()
                     .tryMap { try Kanna.HTML(html: $0.data, encoding: .utf8) }
                     .tryMap { try Parser.parseGalleryNormalImageURL(doc: $0, index: index) }
+                    .map { Result.success($0) }
+                    .catch { Just(Result.failure(mapAppError(error: $0))) }
             }
             .collect()
-            .map { tuples in
+            .tryMap { results in
                 var imageURLs = [Int: URL]()
                 var originalImageURLs = [Int: URL]()
-                for (index, imageURL, originalImageURL) in tuples {
+                for case let .success((index, imageURL, originalImageURL)) in results {
                     imageURLs[index] = imageURL
                     originalImageURLs[index] = originalImageURL
+                }
+                if imageURLs.isEmpty, case let .failure(error) = results.first {
+                    throw error
                 }
                 return (imageURLs, originalImageURLs)
             }

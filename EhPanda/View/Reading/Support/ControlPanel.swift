@@ -53,6 +53,12 @@ struct ControlPanel: View {
     }
 
     var body: some View {
+        GeometryReader { geometry in
+            panel(windowControlsInset: DeviceUtil.isPad ? geometry.containerCornerInsets.topLeading.width : 0)
+        }
+    }
+
+    private func panel(windowControlsInset: CGFloat) -> some View {
         VStack {
             UpperPanel(
                 title: title,
@@ -64,6 +70,7 @@ struct ControlPanel: View {
                 reloadAllImagesAction: reloadAllImagesAction,
                 retryAllFailedImagesAction: retryAllFailedImagesAction
             )
+            .padding(.leading, windowControlsInset)
             .offset(y: showsPanel ? 0 : -50)
             Spacer()
             if range.upperBound > range.lowerBound {
@@ -83,6 +90,7 @@ struct ControlPanel: View {
 
 // MARK: UpperPanel
 private struct UpperPanel: View {
+    @Environment(\.windowSize) private var windowSize
     @Binding private var setting: Setting
     @Binding private var enablesLiveText: Bool
     @Binding private var autoPlayPolicy: AutoPlayPolicy
@@ -114,123 +122,134 @@ private struct UpperPanel: View {
     }
 
     var body: some View {
-        HStack {
-            HStack(spacing: 16) {
-                Button(action: dismissAction) {
-                    Image(systemSymbol: .xmark)
-                        .font(.title2)
-                        .frame(width: 44, height: 44)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                HStack(spacing: 16) {
+                    closeButton
+                    pageCounter
                 }
-                .glassEffect(.regular.interactive())
-
-                Text(title)
-                    .font(.headline)
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .glassEffect(.regular.interactive())
+                Spacer()
+                tools
             }
-
-            Spacer()
-
-            HStack(spacing: 0) {
-                Button {
-                    enablesLiveText.toggle()
-                } label: {
-                    Image(systemSymbol: .viewfinderCircle)
-                        .symbolVariant(enablesLiveText ? .fill : .none)
-                        .font(.title2)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    closeButton
+                    Spacer()
+                    tools
                 }
-
-                if DeviceUtil.isLandscape && setting.readingDirection != .vertical {
-                    Menu {
-                        Button {
-                            setting.enablesDualPageMode.toggle()
-                        } label: {
-                            Text(L10n.Localizable.ReadingView.ToolbarItem.Title.dualPageMode)
-                            if setting.enablesDualPageMode {
-                                Image(systemSymbol: .checkmark)
-                            }
-                        }
-                        Button {
-                            setting.exceptCover.toggle()
-                        } label: {
-                            Text(L10n.Localizable.ReadingView.ToolbarItem.Title.exceptTheCover)
-                            if setting.exceptCover {
-                                Image(systemSymbol: .checkmark)
-                            }
-                        }
-                        .disabled(!setting.enablesDualPageMode)
-                    } label: {
-                        Image(systemSymbol: .rectangleSplit2x1)
-                            .symbolVariant(setting.enablesDualPageMode ? .fill : .none)
-                            .font(.title2)
-                            .frame(width: 40, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                }
-
-                Menu {
-                    Text(L10n.Localizable.ReadingView.ToolbarItem.Title.autoPlay).foregroundColor(.secondary)
-                    ForEach(AutoPlayPolicy.allCases) { policy in
-                        Button {
-                            autoPlayPolicy = policy
-                        } label: {
-                            Text(policy.value)
-                            if autoPlayPolicy == policy {
-                                Image(systemSymbol: .checkmark)
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemSymbol: .timer)
-                        .font(.title2)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-
-                ToolbarFeaturesMenu {
-                    Button(action: retryAllFailedImagesAction) {
-                        Image(systemSymbol: .exclamationmarkArrowTriangle2Circlepath)
-                        Text(L10n.Localizable.ReadingView.ToolbarItem.Button.retryAllFailedImages)
-                    }
-                    Button(action: reloadAllImagesAction) {
-                        Image(systemSymbol: .arrowCounterclockwise)
-                        Text(L10n.Localizable.ReadingView.ToolbarItem.Button.reloadAllImages)
-                    }
-                    Button(action: navigateSettingAction) {
-                        Image(systemSymbol: .gear)
-                        Text(L10n.Localizable.ReadingView.ToolbarItem.Button.readingSetting)
-                    }
-                }
-                .buttonStyle(.borderless)
-                .font(.title2)
-                .frame(width: 40, height: 44)
-                .contentShape(Rectangle())
+                pageCounter
             }
-            .padding(.horizontal, 4)
-            .glassEffect(.regular.interactive())
         }
         .foregroundStyle(.primary)
-        .padding(.leading, 12 + windowControlsLeadingInset)
-        .padding(.trailing, 12)
+        .padding(.horizontal, 12)
         .background(Color.clear)
         .contentShape(Rectangle())
         .onTapGesture {}
     }
 
-    private var windowControlsLeadingInset: CGFloat {
-        guard #available(iOS 26.0, *), DeviceUtil.isPad else {
-            return 0
+    private var closeButton: some View {
+        Button(action: dismissAction) {
+            Image(systemSymbol: .xmark)
+                .font(.title2)
+                .frame(width: 44, height: 44)
         }
-        return 64
+        .glassEffect(.regular.interactive())
+    }
+
+    private var pageCounter: some View {
+        Text(title)
+            .font(.headline)
+            .fontWeight(.semibold)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .glassEffect(.regular.interactive())
+    }
+
+    private var tools: some View {
+        HStack(spacing: 0) {
+            Button {
+                enablesLiveText.toggle()
+            } label: {
+                Image(systemSymbol: .viewfinderCircle)
+                    .symbolVariant(enablesLiveText ? .fill : .none)
+                    .font(.title2)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+
+            if windowSize.width > windowSize.height && setting.readingDirection != .vertical {
+                Menu {
+                    Button {
+                        setting.enablesDualPageMode.toggle()
+                    } label: {
+                        Text(L10n.Localizable.ReadingView.ToolbarItem.Title.dualPageMode)
+                        if setting.enablesDualPageMode {
+                            Image(systemSymbol: .checkmark)
+                        }
+                    }
+                    Button {
+                        setting.exceptCover.toggle()
+                    } label: {
+                        Text(L10n.Localizable.ReadingView.ToolbarItem.Title.exceptTheCover)
+                        if setting.exceptCover {
+                            Image(systemSymbol: .checkmark)
+                        }
+                    }
+                    .disabled(!setting.enablesDualPageMode)
+                } label: {
+                    Image(systemSymbol: .rectangleSplit2x1)
+                        .symbolVariant(setting.enablesDualPageMode ? .fill : .none)
+                        .font(.title2)
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+            }
+
+            Menu {
+                Text(L10n.Localizable.ReadingView.ToolbarItem.Title.autoPlay).foregroundColor(.secondary)
+                ForEach(AutoPlayPolicy.allCases) { policy in
+                    Button {
+                        autoPlayPolicy = policy
+                    } label: {
+                        Text(policy.value)
+                        if autoPlayPolicy == policy {
+                            Image(systemSymbol: .checkmark)
+                        }
+                    }
+                }
+            } label: {
+                Image(systemSymbol: .timer)
+                    .font(.title2)
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+
+            ToolbarFeaturesMenu {
+                Button(action: retryAllFailedImagesAction) {
+                    Image(systemSymbol: .exclamationmarkArrowTriangle2Circlepath)
+                    Text(L10n.Localizable.ReadingView.ToolbarItem.Button.retryAllFailedImages)
+                }
+                Button(action: reloadAllImagesAction) {
+                    Image(systemSymbol: .arrowCounterclockwise)
+                    Text(L10n.Localizable.ReadingView.ToolbarItem.Button.reloadAllImages)
+                }
+                Button(action: navigateSettingAction) {
+                    Image(systemSymbol: .gear)
+                    Text(L10n.Localizable.ReadingView.ToolbarItem.Button.readingSetting)
+                }
+            }
+            .buttonStyle(.borderless)
+            .font(.title2)
+            .frame(width: 40, height: 44)
+            .contentShape(Rectangle())
+        }
+        .padding(.horizontal, 4)
+        .glassEffect(.regular.interactive())
     }
 }
 

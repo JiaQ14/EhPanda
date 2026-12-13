@@ -134,6 +134,7 @@ private extension SettingView {
                 allowsCellularAccess: $store.setting.cacheAllowsCellularAccess,
                 resumesAutomatically: $store.setting.cacheResumesAutomatically,
                 isRefreshingLibrary: store.isRefreshingCacheLibrary,
+                refreshFailed: store.cacheLibraryRefreshFailed,
                 refreshLibraryAction: {
                     store.send(.refreshCacheLibrary)
                 }

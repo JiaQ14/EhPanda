@@ -12,8 +12,8 @@ struct ToplistsReducer {
         case detail(String)
     }
 
-    private enum CancelID: CaseIterable {
-        case fetchGalleries, fetchMoreGalleries
+    private enum CancelID: Hashable {
+        case fetchGalleries(ToplistsType), fetchMoreGalleries(ToplistsType)
     }
 
     @ObservableState
@@ -36,6 +36,7 @@ struct ToplistsReducer {
         }
 
         var rawGalleries = [ToplistsType: [Gallery]]()
+        var revisions = [ToplistsType: Int]()
         var rawPageNumber = [ToplistsType: PageNumber]()
         var rawLoadingState = [ToplistsType: LoadingState]()
         var rawFooterLoadingState = [ToplistsType: LoadingState]()
@@ -73,9 +74,9 @@ struct ToplistsReducer {
 
         case teardown
         case fetchGalleries(Int? = nil)
-        case fetchGalleriesDone(ToplistsType, Result<(PageNumber, [Gallery]), AppError>)
+        case fetchGalleriesDone(ToplistsType, Result<(PageNumber, [Gallery]), AppError>, revision: Int)
         case fetchMoreGalleries
-        case fetchMoreGalleriesDone(ToplistsType, Result<(PageNumber, [Gallery]), AppError>)
+        case fetchMoreGalleriesDone(ToplistsType, Result<(PageNumber, [Gallery]), AppError>, revision: Int)
 
     }
 
@@ -120,80 +121,92 @@ struct ToplistsReducer {
                 return .run(operation: { _ in hapticsClient.generateFeedback(.light) })
 
             case .teardown:
-                return .merge(CancelID.allCases.map(Effect.cancel(id:)))
+                state.revisions.removeAll()
+                state.rawLoadingState.removeAll()
+                state.rawFooterLoadingState.removeAll()
+                return .merge(ToplistsType.allCases.flatMap { type in
+                    [Effect<Action>.cancel(id: CancelID.fetchGalleries(type)),
+                     Effect<Action>.cancel(id: CancelID.fetchMoreGalleries(type))]
+                })
 
             case .fetchGalleries(let pageNum):
-                guard state.loadingState != .loading else { return .none }
-                state.rawLoadingState[state.type] = .loading
-                if state.pageNumber == nil {
-                    state.rawPageNumber[state.type] = PageNumber()
-                } else {
-                    state.rawPageNumber[state.type]?.resetPages()
-                }
-                return .run { [type = state.type] send in
-                    let response = await ToplistsGalleriesRequest(
-                        catIndex: type.categoryIndex, pageNum: pageNum
-                    )
-                    .response()
-                    await send(.fetchGalleriesDone(type, response))
-                }
-                .cancellable(id: CancelID.fetchGalleries)
+                let type = state.type
+                let revision = (state.revisions[type] ?? 0) &+ 1
+                state.revisions[type] = revision
+                state.rawLoadingState[type] = .loading
+                state.rawFooterLoadingState[type] = .idle
+                state.rawPageNumber[type] = PageNumber()
+                return .merge(
+                    .cancel(id: CancelID.fetchMoreGalleries(type)),
+                    .run { send in
+                        let response = await ToplistsGalleriesRequest(
+                            catIndex: type.categoryIndex, pageNum: pageNum
+                        ).response()
+                        await send(.fetchGalleriesDone(type, response, revision: revision))
+                    }
+                    .cancellable(id: CancelID.fetchGalleries(type), cancelInFlight: true)
+                )
 
-            case .fetchGalleriesDone(let type, let result):
+            case .fetchGalleriesDone(let type, let result, let revision):
+                guard state.revisions[type] == revision else { return .none }
                 state.rawLoadingState[type] = .idle
                 switch result {
                 case .success(let (pageNumber, galleries)):
-                    guard !galleries.isEmpty else {
-                        state.rawLoadingState[type] = .failed(.notFound)
-                        guard pageNumber.hasNextPage() else { return .none }
-                        return .send(.fetchMoreGalleries)
-                    }
                     state.rawPageNumber[type] = pageNumber
                     state.rawGalleries[type] = galleries
-                    return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
+                    guard !galleries.isEmpty else {
+                        if type == state.type, pageNumber.hasNextPage() { return .send(.fetchMoreGalleries) }
+                        state.rawLoadingState[type] = .failed(.notFound)
+                        return .none
+                    }
+                    return .run { _ in await databaseClient.cacheGalleries(galleries) }
                 case .failure(let error):
                     state.rawLoadingState[type] = .failed(error)
+                    return .none
                 }
-                return .none
 
             case .fetchMoreGalleries:
-                let pageNumber = state.pageNumber ?? .init()
-                guard pageNumber.hasNextPage(),
-                      state.footerLoadingState != .loading
+                let type = state.type
+                guard let pageNumber = state.pageNumber, pageNumber.hasNextPage(),
+                      let revision = state.revisions[type], state.footerLoadingState != .loading
                 else { return .none }
-                state.rawFooterLoadingState[state.type] = .loading
+                state.rawFooterLoadingState[type] = .loading
                 let pageNum = pageNumber.current + 1
-                return .run { [type = state.type] send in
+                return .run { send in
                     let response = await MoreToplistsGalleriesRequest(
                         catIndex: type.categoryIndex, pageNum: pageNum
-                    )
-                    .response()
-                    await send(.fetchMoreGalleriesDone(type, response))
+                    ).response()
+                    await send(.fetchMoreGalleriesDone(type, response, revision: revision))
                 }
-                .cancellable(id: CancelID.fetchMoreGalleries)
+                .cancellable(id: CancelID.fetchMoreGalleries(type), cancelInFlight: true)
 
-            case .fetchMoreGalleriesDone(let type, let result):
+            case .fetchMoreGalleriesDone(let type, let result, let revision):
+                guard state.revisions[type] == revision else { return .none }
                 state.rawFooterLoadingState[type] = .idle
                 switch result {
                 case .success(let (pageNumber, galleries)):
-                    state.rawPageNumber[type] = pageNumber
-                    state.insertGalleries(type: type, galleries: galleries)
-
-                    var effects: [Effect<Action>] = [
-                        .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
-                    ]
-                    if galleries.isEmpty, pageNumber.hasNextPage() {
-                        effects.append(.send(.fetchMoreGalleries))
-                    } else if !galleries.isEmpty {
-                        state.rawLoadingState[type] = .idle
+                    guard let previous = state.rawPageNumber[type], pageNumber.current > previous.current else {
+                        state.rawFooterLoadingState[type] = .failed(.parseFailed)
+                        if state.rawGalleries[type]?.isEmpty != false {
+                            state.rawLoadingState[type] = .failed(.parseFailed)
+                        }
+                        return .none
                     }
-                    return .merge(effects)
-
+                    state.rawPageNumber[type] = pageNumber
+                    let previousCount = state.rawGalleries[type]?.count
+                    state.insertGalleries(type: type, galleries: galleries)
+                    if previousCount == state.rawGalleries[type]?.count {
+                        if type == state.type, pageNumber.hasNextPage() { return .send(.fetchMoreGalleries) }
+                        if previousCount == 0 { state.rawLoadingState[type] = .failed(.notFound) }
+                        return .none
+                    }
+                    state.rawLoadingState[type] = .idle
+                    return .run { _ in await databaseClient.cacheGalleries(galleries) }
                 case .failure(let error):
+                    if state.rawGalleries[type]?.isEmpty != false { state.rawLoadingState[type] = .failed(error) }
                     state.rawFooterLoadingState[type] = .failed(error)
+                    return .none
                 }
-                return .none
-
             }
         }
     }

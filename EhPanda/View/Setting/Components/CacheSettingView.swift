@@ -11,6 +11,7 @@ struct CacheSettingView: View {
     @Binding var allowsCellularAccess: Bool
     @Binding var resumesAutomatically: Bool
     let isRefreshingLibrary: Bool
+    let refreshFailed: Bool
     let refreshLibraryAction: () -> Void
 
     var body: some View {
@@ -67,6 +68,10 @@ struct CacheSettingView: View {
                     }
                 }
                 .disabled(isRefreshingLibrary)
+                if refreshFailed {
+                    Label(L10n.Localizable.ErrorView.Title.tryLater, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
             } header: {
                 Text(L10n.Localizable.CacheSettingView.Section.Title.storage)
             } footer: {

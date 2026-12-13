@@ -64,7 +64,7 @@ struct DetailSearchView: View {
             setting: setting
         )
         .onSubmit(of: .search) {
-            store.send(.fetchGalleries())
+            store.send(.fetchGalleries(store.keyword))
         }
         .onAppear {
             if store.galleries.isEmpty {

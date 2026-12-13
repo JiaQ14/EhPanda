@@ -75,6 +75,11 @@ actor SystemSearchIndexService {
         self.indexClient = indexClient
     }
 
+    func synchronizeCurrent(using database: DatabaseClient) async {
+        let setting = await database.fetchSetting()
+        await synchronize(using: setting)
+    }
+
     func synchronize(using setting: Setting) async {
         pendingSetting = setting
 
@@ -128,6 +133,7 @@ actor SystemSearchIndexService {
 
         do {
             try await indexClient.deleteGalleryItems()
+            lastSnapshot = nil
             guard pendingSetting == nil else { return }
             if !uniqueEntities.isEmpty {
                 try await indexClient.indexItems(uniqueEntities.map {

@@ -400,6 +400,38 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertEqual(operations, [.delete, .delete])
     }
 
+    @MainActor
+    func testSpotlightRestoresOriginalSnapshotAfterInterruptedCoverChange() async throws {
+        let recorder = SystemSearchIndexRecorder()
+        let gate = AsyncGate()
+        let entity = GalleryEntity(gallery: makeGallery())
+        let service = SystemSearchIndexService(
+            entityProvider: { [entity] in [entity] },
+            indexClient: .init(
+                isAvailable: { true },
+                deleteGalleryItems: {
+                    await recorder.recordDelete()
+                    if await recorder.recordedOperations().count == 3 { await gate.wait() }
+                },
+                indexItems: { await recorder.recordIndex($0) }
+            )
+        )
+        var original = Setting()
+        original.enablesSystemContentSearch = true
+        var withCovers = original
+        withCovers.displaysCoversInSystemSearch = true
+        await service.synchronize(using: original)
+        let changing = Task { await service.synchronize(using: withCovers) }
+        await gate.waitUntilBlocked()
+        let restoring = Task { await service.synchronize(using: original) }
+        try await Task.sleep(for: .milliseconds(30))
+        await gate.open()
+        await changing.value
+        await restoring.value
+        let operations = await recorder.recordedOperations()
+        XCTAssertEqual(operations.last, .index([GalleryEntity.spotlightIdentifier(for: entity.id)]))
+    }
+
     func testSpotlightIndexStoresAndReturnsSearchableItem() async throws {
         guard CSSearchableIndex.isIndexingAvailable() else {
             throw XCTSkip("Spotlight indexing is unavailable.")

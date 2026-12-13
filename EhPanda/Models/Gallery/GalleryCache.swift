@@ -166,6 +166,87 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
     }
 }
 
+struct DownloadGroup: Codable, Equatable, Identifiable {
+    let id: UUID
+    var name: String
+}
+
+enum DownloadGroupFilter: Hashable {
+    case all
+    case ungrouped
+    case group(UUID)
+
+    func includes(_ gid: String, in library: DownloadGroupLibrary) -> Bool {
+        switch self {
+        case .all: return true
+        case .ungrouped: return library.assignments[gid] == nil
+        case .group(let id): return library.assignments[gid] == id
+        }
+    }
+}
+
+enum DownloadGroupMutation: Equatable {
+    case create(UUID, String)
+    case rename(UUID, String)
+    case delete(UUID)
+    case assign(Set<String>, UUID?)
+}
+
+enum DownloadGroupError: Error, Equatable {
+    case invalidName
+    case duplicateName
+    case missingGroup
+    case storage
+
+    var message: String {
+        switch self {
+        case .invalidName: return L10n.Localizable.DownloadGroups.Error.invalidName
+        case .duplicateName: return L10n.Localizable.DownloadGroups.Error.duplicateName
+        case .missingGroup: return L10n.Localizable.DownloadGroups.Error.missingGroup
+        case .storage: return L10n.Localizable.DownloadGroups.Error.storage
+        }
+    }
+}
+
+struct DownloadGroupLibrary: Codable, Equatable {
+    var schemaVersion = 1
+    var groups = [DownloadGroup]()
+    // Gallery IDs survive folder renames, rescans and interrupted downloads.
+    var assignments = [String: UUID]()
+
+    mutating func apply(_ mutation: DownloadGroupMutation) throws {
+        switch mutation {
+        case .create(let id, let name):
+            guard !groups.contains(where: { $0.id == id }) else { return }
+            groups.append(.init(id: id, name: try validatedName(name)))
+        case .rename(let id, let name):
+            guard let index = groups.firstIndex(where: { $0.id == id }) else {
+                throw DownloadGroupError.missingGroup
+            }
+            groups[index].name = try validatedName(name, excluding: id)
+        case .delete(let id):
+            groups.removeAll { $0.id == id }
+            assignments = assignments.filter { $0.value != id }
+        case .assign(let gids, let groupID):
+            if let groupID, !groups.contains(where: { $0.id == groupID }) {
+                throw DownloadGroupError.missingGroup
+            }
+            for gid in gids where !gid.isEmpty {
+                assignments[gid] = groupID
+            }
+        }
+    }
+
+    private func validatedName(_ name: String, excluding id: UUID? = nil) throws -> String {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80 else { throw DownloadGroupError.invalidName }
+        guard !groups.contains(where: {
+            $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+        }) else { throw DownloadGroupError.duplicateName }
+        return name
+    }
+}
+
 private extension GalleryCacheItem {
     static func validatedChildURL(
         named name: String,

@@ -56,7 +56,7 @@ struct Setting: Codable, Equatable {
     var enablesVisualSearch = false
 
     // Appearance
-    var listDisplayMode: ListDisplayMode = DeviceUtil.isPadWidth ? .waterfall : .detail
+    var listDisplayMode: ListDisplayMode = .initial
     var preferredColorScheme = PreferredColorScheme.automatic
     var accentColor: Color = .blue
     var appIconType: AppIconType = .default
@@ -87,6 +87,64 @@ struct Setting: Codable, Equatable {
 
     // Laboratory
     var bypassesSNIFiltering = false
+}
+
+struct SettingChange {
+    static let didSave = Notification.Name("EhPanda.SettingChange.didSave")
+    let before: Setting
+    let after: Setting
+
+    var affectsSystemSearch: Bool {
+        before.enablesSystemContentSearch != after.enablesSystemContentSearch
+            || before.displaysCoversInSystemSearch != after.displaysCoversInSystemSearch
+    }
+
+    // A scene can be editing a snapshot older than the one currently on disk.
+    func applying(to current: Setting) -> Setting {
+        if current == before { return after }
+        var result = current
+        func apply<Value: Equatable>(_ field: WritableKeyPath<Setting, Value>) {
+            if before[keyPath: field] != after[keyPath: field] {
+                result[keyPath: field] = after[keyPath: field]
+            }
+        }
+        apply(\.galleryHost)
+        apply(\.showsNewDawnGreeting)
+        apply(\.enablesTagsExtension)
+        apply(\.translatesTags)
+        apply(\.showsTagsSearchSuggestion)
+        apply(\.showsImagesInTags)
+        apply(\.redirectsLinksToSelectedHost)
+        apply(\.detectsLinksFromClipboard)
+        apply(\.backgroundBlurRadius)
+        apply(\.autoLockPolicy)
+        apply(\.enablesSystemContentSearch)
+        apply(\.displaysCoversInSystemSearch)
+        apply(\.enablesVisualSearch)
+        apply(\.listDisplayMode)
+        apply(\.preferredColorScheme)
+        apply(\.accentColor)
+        apply(\.appIconType)
+        apply(\.showsTagsInList)
+        apply(\.listTagsNumberMaximum)
+        apply(\.displaysJapaneseTitle)
+        apply(\.tabBarItems)
+        apply(\.cacheImageQuality)
+        apply(\.cacheConcurrentDownloads)
+        apply(\.cacheAllowsCellularAccess)
+        apply(\.cacheResumesAutomatically)
+        apply(\.readingDirection)
+        apply(\.prefetchLimit)
+        apply(\.enablesLandscape)
+        apply(\.enablesDualPageMode)
+        apply(\.exceptCover)
+        apply(\.avoidsStatusBarInVerticalMode)
+        apply(\.contentDividerHeight)
+        apply(\.maximumScaleFactor)
+        apply(\.doubleTapScaleFactor)
+        apply(\.bypassesSNIFiltering)
+        return result
+    }
 }
 
 enum GalleryHost: String, Codable, Equatable, CaseIterable, Identifiable {
@@ -207,6 +265,14 @@ enum ListDisplayMode: Int, Codable, CaseIterable, Identifiable {
     case waterfall
 }
 extension ListDisplayMode {
+    static var initial: Self {
+        var mode: Self = .detail
+        AppUtil.dispatchMainSync {
+            if DeviceUtil.isPadWidth { mode = .waterfall }
+        }
+        return mode
+    }
+
     var value: String {
         switch self {
         case .detail:
@@ -278,7 +344,9 @@ extension Setting {
             Bool.self, forKey: .enablesVisualSearch
         )) ?? false
         // Appearance
-        listDisplayMode = (try? container?.decodeIfPresent(ListDisplayMode.self, forKey: .listDisplayMode)) ?? (DeviceUtil.isPadWidth ? .waterfall : .detail)
+        if let savedMode = try? container?.decodeIfPresent(ListDisplayMode.self, forKey: .listDisplayMode) {
+            listDisplayMode = savedMode
+        }
         preferredColorScheme = (try? container?.decodeIfPresent(PreferredColorScheme.self, forKey: .preferredColorScheme)) ?? .automatic
         accentColor = (try? container?.decodeIfPresent(Color.self, forKey: .accentColor)) ?? .blue
         appIconType = (try? container?.decodeIfPresent(AppIconType.self, forKey: .appIconType)) ?? .default

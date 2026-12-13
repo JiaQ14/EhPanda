@@ -16,7 +16,14 @@ struct ReadingView: View {
     @StateObject private var autoPlayHandler = AutoPlayHandler()
     @StateObject private var gestureHandler = GestureHandler()
     @StateObject private var pageHandler = PageHandler()
-    @State private var pageIndex = 0
+    @State private var currentPage = 1
+    @Environment(\.windowSize) private var windowSize
+    private var isLandscape: Bool { windowSize.width > windowSize.height }
+
+    // Keep the logical image, not its position in a particular single/dual-page layout.
+    private var pageIndex: Int {
+        pageHandler.mapToPager(index: currentPage, setting: setting, isLandscape: isLandscape)
+    }
     @State private var enablesLiveText = false
 
     init(
@@ -130,17 +137,17 @@ struct ReadingView: View {
             backgroundColor.ignoresSafeArea()
 
             GeometryReader { proxy in
-                let pages = store.state.containerDataSource(setting: setting)
+                let pages = store.state.containerDataSource(setting: setting, isLandscape: isLandscape)
                 let isVertical = setting.readingDirection == .vertical
                 let isDualPage =
                     setting.enablesDualPageMode
                     && !isVertical
-                    && DeviceUtil.isLandscape
+                    && isLandscape
                 let cacheDirectoryIdentifier = store.cacheDirectoryIdentifier
                 let cachePageIdentifiers = store.cachePageIdentifiers
 
                 ReadingCollectionView(
-                    pageIndex: $pageIndex,
+                    pageIndex: Binding(get: { pageIndex }, set: updatePageIndex),
                     pages: pages,
                     axis: isVertical ? .vertical : .horizontal,
                     isRightToLeft: setting.readingDirection == .rightToLeft,
@@ -202,7 +209,7 @@ struct ReadingView: View {
                 sliderValue: $pageHandler.sliderValue, setting: $setting,
                 enablesLiveText: $enablesLiveText,
                 autoPlayPolicy: .init(get: { autoPlayHandler.policy }, set: { setAutoPlayPolocy($0) }),
-                range: 1...Float(store.gallery.pageCount),
+                range: 1...Float(max(store.gallery.pageCount, 1)),
                 previewURLs: store.previewURLs,
                 dismissAction: { store.send(.onPerformDismiss) },
                 navigateSettingAction: { store.send(.setNavigation(.readingSetting())) },
@@ -217,14 +224,12 @@ struct ReadingView: View {
     private func changeTriggers<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content()
              // Page
-            .onChange(of: pageIndex) { _, newValue in
-                Logger.info("pageIndex changed", context: ["pageIndex": newValue])
-                let newValue = pageHandler.mapFromPager(
-                    index: newValue, pageCount: store.gallery.pageCount, setting: setting
-                )
-                pageHandler.sliderValue = .init(newValue)
+            .onChange(of: currentPage) { _, page in
+                if !store.showsSliderPreview, Int(pageHandler.sliderValue) != page {
+                    pageHandler.sliderValue = Float(page)
+                }
                 if store.databaseLoadingState == .idle {
-                    store.send(.syncReadingProgress(.init(newValue)))
+                    store.send(.syncReadingProgress(page))
                 }
             }
             .onChange(of: pageHandler.sliderValue) { _, newValue in
@@ -238,18 +243,11 @@ struct ReadingView: View {
                 if !newValue { setPageIndex(sliderValue: pageHandler.sliderValue) }
                 setAutoPlayPolocy(.off)
             }
-            .onChange(of: store.readingProgress) { _, newValue in
-                Logger.info("store.readingProgress changed", context: ["readingProgress": newValue])
-                pageHandler.sliderValue = .init(newValue)
-            }
-            .onChange(of: setting.readingDirection) {
-                setPageIndex(sliderValue: pageHandler.sliderValue)
-            }
-            .onChange(of: setting.enablesDualPageMode) {
-                setPageIndex(sliderValue: pageHandler.sliderValue)
-            }
-            .onChange(of: setting.exceptCover) {
-                setPageIndex(sliderValue: pageHandler.sliderValue)
+            .onChange(of: store.readingProgress, initial: true) { _, progress in
+                guard progress > 0 else { return }
+                let page = min(progress, max(store.gallery.pageCount, 1))
+                currentPage = page
+                pageHandler.sliderValue = Float(page)
             }
 
             // AutoPlay
@@ -268,7 +266,9 @@ struct ReadingView: View {
     }
 
     private func readingPageModel(index: Int) -> ReadingPageModel {
-        let imageStackConfig = store.state.imageContainerConfigs(index: index, setting: setting)
+        let imageStackConfig = store.state.imageContainerConfigs(
+            index: index, setting: setting, isLandscape: isLandscape
+        )
         return ReadingPageModel(
             first: imageStackConfig.isFirstAvailable
                 ? readingImageModel(index: imageStackConfig.firstIndex)
@@ -293,13 +293,7 @@ struct ReadingView: View {
 // MARK: Handler methods
 extension ReadingView {
     func setPageIndex(sliderValue: Float) {
-        let newValue = pageHandler.mapToPager(
-            index: .init(sliderValue), setting: setting
-        )
-        if pageIndex != newValue {
-            updatePageIndex(newValue)
-            Logger.info("Reader.update", context: ["update": newValue])
-        }
+        currentPage = min(max(Int(sliderValue), 1), max(store.gallery.pageCount, 1))
     }
     func setAutoPlayPolocy(_ policy: AutoPlayPolicy) {
         autoPlayHandler.setPolicy(policy, updatePageAction: {
@@ -308,12 +302,14 @@ extension ReadingView {
         })
     }
     func updatePageIndex(_ newValue: Int) {
-        let pageCount = store.state.containerDataSource(setting: setting).count
-        guard pageCount > 0 else {
-            pageIndex = 0
-            return
-        }
-        pageIndex = min(max(newValue, 0), pageCount - 1)
+        let count = store.gallery.pageCount
+        guard count > 0 else { return }
+        let last = pageHandler.mapToPager(index: count, setting: setting, isLandscape: isLandscape)
+        let index = min(max(newValue, 0), last)
+        guard index != pageIndex else { return }
+        currentPage = pageHandler.mapFromPager(
+            index: index, pageCount: count, setting: setting, isLandscape: isLandscape
+        )
     }
 }
 

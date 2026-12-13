@@ -187,7 +187,7 @@
 "general_setting_view.title.redirects_links_to_the_selected_host" = "重定向链接到选定的站点";
 "general_setting_view.title.detects_links_from_clipboard" = "从剪切板检测链接";
 "general_setting_view.title.background_blur_radius" = "后台模糊效果";
-"general_setting_view.title.enables_system_content_search" = "在 Spotlight 中显示最近浏览和已缓存的漫画";
+"general_setting_view.title.enables_system_content_search" = "在 Spotlight 中显示最近浏览和已下载的漫画";
 "general_setting_view.title.displays_covers_in_system_search" = "在系统搜索结果中显示漫画封面";
 "general_setting_view.title.enables_visual_search" = "允许从截图匹配漫画";
 "general_setting_view.description.system_search_privacy" = "标题可能包含敏感内容。系统搜索和图像匹配在你启用前会保持关闭。";
@@ -914,51 +914,51 @@
 "enum.browsing_country.name.zimbabwe" = "津巴布韦";
 
 // 缓存
-"tab_item.title.cache" = "缓存";
-"enum.setting_state_route.value.cache" = "缓存";
+"tab_item.title.cache" = "下载";
+"enum.setting_state_route.value.cache" = "下载";
 
-"cache_setting_view.title.cache" = "缓存";
-"cache_setting_view.title.image_quality" = "缓存画质";
+"cache_setting_view.title.cache" = "下载";
+"cache_setting_view.title.image_quality" = "下载画质";
 "cache_setting_view.title.concurrent_downloads" = "并发下载数";
 "cache_setting_view.title.allows_cellular_access" = "允许使用蜂窝网络";
-"cache_setting_view.title.resumes_automatically" = "启动时继续未完成缓存";
+"cache_setting_view.title.resumes_automatically" = "启动时继续未完成的下载";
 "cache_setting_view.title.location" = "文件目录";
-"cache_setting_view.title.refresh_library" = "刷新缓存列表";
+"cache_setting_view.title.refresh_library" = "刷新下载列表";
 "cache_setting_view.section.title.download" = "下载";
 "cache_setting_view.section.title.storage" = "存储";
-"cache_setting_view.section.footer.download" = "原图会占用更多空间。画质变更仅应用于之后新建的缓存。";
-"cache_setting_view.section.footer.storage" = "缓存图片可在“文件 > 我的 iPhone > EhPanda > Downloads”中查看。刷新列表可同步在“文件”中添加或删除的兼容文件夹，包括 JHenTai 下载。";
+"cache_setting_view.section.footer.download" = "原图会占用更多空间。画质变更仅应用于之后新建的下载。";
+"cache_setting_view.section.footer.storage" = "已下载的图片可在“文件 > 我的 iPhone > EhPanda > Downloads”中查看。刷新列表可同步在“文件”中添加或删除的兼容文件夹，包括 JHenTai 下载。";
 "cache_setting_view.value.standard" = "标准图";
 "cache_setting_view.value.original" = "原图";
 
-"cache_view.title.cache" = "缓存";
-"cache_view.empty.title.cache" = "暂无缓存漫画";
-"cache_view.empty.description.cache" = "可从漫画详情页的菜单中开始缓存。";
-"cache_view.search.prompt.cache" = "搜索缓存漫画";
+"cache_view.title.cache" = "下载";
+"cache_view.empty.title.cache" = "暂无下载漫画";
+"cache_view.empty.description.cache" = "可从漫画详情页的菜单中下载漫画。";
+"cache_view.search.prompt.cache" = "搜索下载漫画";
 "cache_view.section.title.in_progress" = "进行中";
-"cache_view.section.title.completed" = "已缓存";
+"cache_view.section.title.completed" = "已下载";
 "cache_view.button.pause" = "暂停";
 "cache_view.button.resume" = "继续";
 "cache_view.button.retry" = "重试";
-"cache_view.button.delete" = "删除缓存";
-"cache_view.button.delete_all" = "删除全部缓存";
+"cache_view.button.delete" = "删除下载";
+"cache_view.button.delete_all" = "删除全部下载";
 "cache_view.button.resume_all" = "全部继续";
 "cache_view.button.pause_all" = "全部暂停";
-"cache_view.button.more" = "更多缓存操作";
+"cache_view.button.more" = "更多下载操作";
 "cache_view.status.queued" = "等待中";
 "cache_view.status.resolving" = "正在解析页面";
-"cache_view.status.downloading" = "正在缓存";
+"cache_view.status.downloading" = "正在下载";
 "cache_view.status.paused" = "已暂停";
-"cache_view.status.completed" = "已缓存";
-"cache_view.status.failed" = "缓存失败";
-"cache_view.value.pages" = "已缓存 %@ / %@ 页";
-"cache_view.confirmation.delete_all.title" = "删除全部缓存漫画？";
+"cache_view.status.completed" = "已下载";
+"cache_view.status.failed" = "下载失败";
+"cache_view.value.pages" = "已下载 %@ / %@ 页";
+"cache_view.confirmation.delete_all.title" = "删除全部已下载的漫画？";
 "cache_view.confirmation.delete_all.message" = "“文件”App 中对应的图片文件也会一并删除。";
 
-"detail_view.cache.button.cache" = "缓存漫画";
-"detail_view.cache.button.remove" = "删除缓存";
-"detail_view.cache.status.cached" = "已缓存";
-"detail_view.cache.confirmation.delete.title" = "删除这本漫画的缓存？";
+"detail_view.cache.button.cache" = "下载漫画";
+"detail_view.cache.button.remove" = "删除下载";
+"detail_view.cache.status.cached" = "已下载";
+"detail_view.cache.confirmation.delete.title" = "删除这本已下载的漫画？";
 "detail_view.cache.confirmation.delete.message" = "“文件”App 中对应的图片文件也会一并删除。";
 
 "tab_item.title.more" = "全部";
@@ -969,6 +969,26 @@
 "navigation_editor.button.cancel" = "取消";
 "navigation_editor.replace.title" = "用“%@”替换常用项";
 
+// MARK: Download Groups
+"download_groups.all" = "全部下载";
+"download_groups.ungrouped" = "未分组";
+"download_groups.filter" = "按分组筛选";
+"download_groups.manage" = "管理分组";
+"download_groups.create" = "新建分组";
+"download_groups.name" = "分组名称";
+"download_groups.rename" = "重命名分组";
+"download_groups.save" = "保存";
+"download_groups.delete" = "删除分组";
+"download_groups.delete_message" = "分组内的漫画将移至“未分组”，已下载的文件会保留。";
+"download_groups.move" = "移至分组";
+"download_groups.organize" = "整理下载";
+"download_groups.select_all" = "全选";
+"download_groups.empty" = "此分组暂无下载漫画";
+"download_groups.error.title" = "无法更新分组";
+"download_groups.error.invalid_name" = "请输入 1 至 80 个字符的分组名称。";
+"download_groups.error.duplicate_name" = "已存在同名分组。";
+"download_groups.error.missing_group" = "此分组已不存在。";
+"download_groups.error.storage" = "无法读取或保存分组数据。原有分组和下载文件已保留。";
 // MARK: App Intents
 "Gallery" = "漫画";
 "Section" = "分区";
@@ -976,7 +996,7 @@
 "Popular" = "热门";
 "History" = "历史";
 "Favorites" = "收藏";
-"Cache" = "缓存";
+"Cache" = "下载";
 "Search" = "搜索";
 "Settings" = "设置";
 "Open Section" = "打开分区";
@@ -989,12 +1009,12 @@
 "Continue reading a recent gallery in EhPanda." = "继续阅读 EhPanda 中最近打开的漫画。";
 "There is no recent gallery to continue." = "没有可继续阅读的最近漫画。";
 "Continuing %@." = "继续阅读“%@”。";
-"Refresh Cache Library" = "刷新缓存列表";
-"Synchronize the EhPanda cache library with files on disk." = "将 EhPanda 缓存列表与磁盘上的文件同步。";
-"The cache library now contains %lld galleries." = "缓存列表现在包含 %lld 部漫画。";
+"Refresh Cache Library" = "刷新下载列表";
+"Synchronize the EhPanda cache library with files on disk." = "将 EhPanda 下载列表与磁盘上的文件同步。";
+"The cache library now contains %lld galleries." = "下载列表现在包含 %lld 部漫画。";
 "Search Galleries from Image" = "通过图片搜索漫画";
-"Open Cache" = "打开缓存";
-"Refresh Cache" = "刷新缓存";
+"Open Cache" = "打开下载";
+"Refresh Cache" = "刷新下载";
 "Navigate" = "导航";
 "Refresh" = "刷新";
 "Open in New Window" = "在新窗口中打开";

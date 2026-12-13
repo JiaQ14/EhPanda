@@ -9,6 +9,7 @@ import ComposableArchitecture
 struct SearchRootView: View {
     @Bindable private var store: StoreOf<SearchRootReducer>
     @State private var isSearchPresented = false
+    @State private var pendingQuickSearch: String?
     private let user: User
     @Binding private var setting: Setting
     private let blurRadius: Double
@@ -30,6 +31,21 @@ struct SearchRootView: View {
 
     var body: some View {
         navigationContent
+            .navigationDestination(isPresented: $store.route.sending(\.setNavigation).search) {
+                SearchView(
+                    store: store.scope(state: \.searchState, action: \.search),
+                    user: user, setting: $setting,
+                    blurRadius: blurRadius, tagTranslator: tagTranslator
+                )
+            }
+            .navigationDestination(isPresented: $store.route.sending(\.setNavigation).history) {
+                HistoryView(
+                    store: store.scope(state: \.historyState, action: \.history),
+                    user: user, setting: $setting,
+                    blurRadius: blurRadius, tagTranslator: tagTranslator,
+                    embedsInNavigationStack: false
+                )
+            }
             .adaptiveGalleryDetail(
                 selection: $store.route.sending(\.setNavigation).detail,
                 blurRadius: blurRadius
@@ -45,70 +61,66 @@ struct SearchRootView: View {
             .embeddedInNavigationStack(embedsInNavigationStack)
     }
 
-    @ViewBuilder private var navigationContent: some View {
-        let content =
-        ScrollView(showsIndicators: false) {
-                SuggestionsPanel(
-                    historyKeywords: store.historyKeywords.reversed(),
-                    historyGalleries: store.historyGalleries,
-                    quickSearchWords: store.quickSearchWords,
-                    navigateGalleryAction: { store.send(.setNavigation(.detail($0))) },
-                    navigateHistoryAction: { store.send(.setNavigation(.history)) },
-                    navigateQuickSearchAction: { store.send(.setNavigation(.quickSearch())) },
-                    searchKeywordAction: { keyword in
-                        store.send(.setKeyword(keyword))
-                        store.send(.setNavigation(.search))
-                    },
-                    removeKeywordAction: { store.send(.removeHistoryKeyword($0)) }
-                )
-            }
-            .sheet(item: $store.route.sending(\.setNavigation).filters) { _ in
-                FiltersView(store: store.scope(state: \.filtersState, action: \.filters))
-                    .autoBlur(radius: blurRadius).environment(\.inSheet, true)
-            }
-            .sheet(item: $store.route.sending(\.setNavigation).quickSearch) { _ in
-                QuickSearchView(
-                    store: store.scope(state: \.quickSearchState, action: \.quickSearch)
-                ) { keyword in
-                    store.send(.setNavigation(nil))
-                    store.send(.setKeyword(keyword))
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        store.send(.setNavigation(.search))
-                    }
-                }
-                .accentColor(setting.accentColor)
-                .autoBlur(radius: blurRadius)
-            }
-            .gallerySearch(
-                text: $store.keyword,
-                isPresented: $isSearchPresented,
-                tagTranslator: tagTranslator,
-                setting: setting
+    private var navigationContent: some View {
+        let needsSubtitle = store.historyKeywords.isEmpty && store.historyGalleries.isEmpty
+        return ScrollView(showsIndicators: false) {
+            SuggestionsPanel(
+                historyKeywords: store.historyKeywords.reversed(),
+                historyGalleries: store.historyGalleries,
+                quickSearchWords: store.quickSearchWords,
+                navigateGalleryAction: { store.send(.setNavigation(.detail($0))) },
+                navigateHistoryAction: { store.send(.setNavigation(.history)) },
+                navigateQuickSearchAction: { store.send(.setNavigation(.quickSearch())) },
+                searchKeywordAction: submitSearch,
+                removeKeywordAction: { store.send(.removeHistoryKeyword($0)) }
             )
-            .onSubmit(of: .search) {
-                store.send(.setNavigation(.search))
-            }
-            .onAppear {
-                store.send(.fetchHistoryGalleries)
-                store.send(.fetchDatabaseInfos)
-            }
-            .task {
-                await Task.yield()
-                isSearchPresented = false
-            }
-            .background(navigationLinks)
-            .toolbar(content: toolbar)
-            .navigationTitle(L10n.Localizable.SearchView.Title.search)
-
-        Group {
-            // Workaround: Prevent the title disappearing issue on compact layouts.
-            if store.historyKeywords.isEmpty && store.historyGalleries.isEmpty {
-                content
-                    .navigationSubtitle(Text(" "))
-            } else {
-                content
-            }
         }
+        .sheet(item: $store.route.sending(\.setNavigation).filters) { _ in
+            FiltersView(store: store.scope(state: \.filtersState, action: \.filters))
+                .autoBlur(radius: blurRadius).environment(\.inSheet, true)
+        }
+        .sheet(item: $store.route.sending(\.setNavigation).quickSearch, onDismiss: submitQuickSearch) { _ in
+            QuickSearchView(
+                store: store.scope(state: \.quickSearchState, action: \.quickSearch)
+            ) { keyword in
+                pendingQuickSearch = keyword
+                store.send(.setNavigation(nil))
+            }
+            .accentColor(setting.accentColor)
+            .autoBlur(radius: blurRadius)
+        }
+        .gallerySearch(
+            text: $store.keyword,
+            isPresented: $isSearchPresented,
+            tagTranslator: tagTranslator,
+            setting: setting
+        )
+        .onSubmit(of: .search) {
+            submitSearch(store.keyword)
+        }
+        .onAppear {
+            store.send(.fetchHistoryGalleries)
+            store.send(.fetchDatabaseInfos)
+        }
+        .task {
+            await Task.yield()
+            isSearchPresented = false
+        }
+        .toolbar(content: toolbar)
+        .navigationTitle(L10n.Localizable.SearchView.Title.search)
+        // Keep the compact title workaround without replacing the search field on the first search.
+        .navigationSubtitle(Text(needsSubtitle ? " " : ""))
+    }
+
+    private func submitQuickSearch() {
+        guard let keyword = pendingQuickSearch else { return }
+        pendingQuickSearch = nil
+        submitSearch(keyword)
+    }
+
+    private func submitSearch(_ keyword: String) {
+        isSearchPresented = false
+        store.send(.submitSearch(keyword))
     }
 
     private func toolbar() -> some ToolbarContent {
@@ -121,32 +133,6 @@ struct SearchRootView: View {
                     store.send(.setNavigation(.quickSearch()))
                 }
             }
-        }
-    }
-}
-
-private extension SearchRootView {
-    @ViewBuilder var navigationLinks: some View {
-        searchViewLink
-        historyViewLink
-    }
-    var searchViewLink: some View {
-        NavigationLink(unwrapping: $store.route, case: \.search) { _ in
-            SearchView(
-                store: store.scope(state: \.searchState, action: \.search),
-                keyword: store.keyword, user: user, setting: $setting,
-                blurRadius: blurRadius, tagTranslator: tagTranslator
-            )
-        }
-    }
-    var historyViewLink: some View {
-        NavigationLink(unwrapping: $store.route, case: \.history) { _ in
-            HistoryView(
-                store: store.scope(state: \.historyState, action: \.history),
-                user: user, setting: $setting,
-                blurRadius: blurRadius, tagTranslator: tagTranslator,
-                embedsInNavigationStack: false
-            )
         }
     }
 }

@@ -195,8 +195,8 @@ internal enum L10n {
     internal static let nsPhotoLibraryAddUsageDescription = L10n.tr("InfoPlist", "NSPhotoLibraryAddUsageDescription", fallback: "We need this permission to save images to your photo library.")
   }
   internal enum Localizable {
-    /// Cache
-    internal static let cache = L10n.tr("Localizable", "Cache", fallback: "Cache")
+    /// Downloads
+    internal static let cache = L10n.tr("Localizable", "Cache", fallback: "Downloads")
     /// Continue Reading
     internal static let continueReading = L10n.tr("Localizable", "Continue Reading", fallback: "Continue Reading")
     /// Continue reading a recent gallery in EhPanda.
@@ -217,8 +217,8 @@ internal enum L10n {
     internal static let navigate = L10n.tr("Localizable", "Navigate", fallback: "Navigate")
     /// Open a section in EhPanda.
     internal static let openASectionInEhPanda = L10n.tr("Localizable", "Open a section in EhPanda.", fallback: "Open a section in EhPanda.")
-    /// Open Cache
-    internal static let openCache = L10n.tr("Localizable", "Open Cache", fallback: "Open Cache")
+    /// Open Downloads
+    internal static let openCache = L10n.tr("Localizable", "Open Cache", fallback: "Open Downloads")
     /// Open Gallery
     internal static let openGallery = L10n.tr("Localizable", "Open Gallery", fallback: "Open Gallery")
     /// Open in New Window
@@ -229,10 +229,10 @@ internal enum L10n {
     internal static let popular = L10n.tr("Localizable", "Popular", fallback: "Popular")
     /// Refresh
     internal static let refresh = L10n.tr("Localizable", "Refresh", fallback: "Refresh")
-    /// Refresh Cache
-    internal static let refreshCache = L10n.tr("Localizable", "Refresh Cache", fallback: "Refresh Cache")
-    /// Refresh Cache Library
-    internal static let refreshCacheLibrary = L10n.tr("Localizable", "Refresh Cache Library", fallback: "Refresh Cache Library")
+    /// Refresh Downloads
+    internal static let refreshCache = L10n.tr("Localizable", "Refresh Cache", fallback: "Refresh Downloads")
+    /// Refresh Downloads
+    internal static let refreshCacheLibrary = L10n.tr("Localizable", "Refresh Cache Library", fallback: "Refresh Downloads")
     /// Search
     internal static let search = L10n.tr("Localizable", "Search", fallback: "Search")
     /// Search for galleries in EhPanda.
@@ -247,11 +247,11 @@ internal enum L10n {
     internal static let section = L10n.tr("Localizable", "Section", fallback: "Section")
     /// Settings
     internal static let settings = L10n.tr("Localizable", "Settings", fallback: "Settings")
-    /// Synchronize the EhPanda cache library with files on disk.
-    internal static let synchronizeTheEhPandaCacheLibraryWithFilesOnDisk = L10n.tr("Localizable", "Synchronize the EhPanda cache library with files on disk.", fallback: "Synchronize the EhPanda cache library with files on disk.")
-    /// The cache library now contains %lld galleries.
+    /// Synchronize EhPanda downloads with files on disk.
+    internal static let synchronizeTheEhPandaCacheLibraryWithFilesOnDisk = L10n.tr("Localizable", "Synchronize the EhPanda cache library with files on disk.", fallback: "Synchronize EhPanda downloads with files on disk.")
+    /// Downloads now contains %lld galleries.
     internal static func theCacheLibraryNowContainsLldGalleries(_ p1: Int) -> String {
-      return L10n.tr("Localizable", "The cache library now contains %lld galleries.", p1, fallback: "The cache library now contains %lld galleries.")
+      return L10n.tr("Localizable", "The cache library now contains %lld galleries.", p1, fallback: "Downloads now contains %lld galleries.")
     }
     /// There is no recent gallery to continue.
     internal static let thereIsNoRecentGalleryToContinue = L10n.tr("Localizable", "There is no recent gallery to continue.", fallback: "There is no recent gallery to continue.")
@@ -356,10 +356,10 @@ internal enum L10n {
     internal enum CacheSettingView {
       internal enum Section {
         internal enum Footer {
-          /// Original images use more storage. Changes apply to newly cached galleries.
-          internal static let download = L10n.tr("Localizable", "cache_setting_view.section.footer.download", fallback: "Original images use more storage. Changes apply to newly cached galleries.")
-          /// Cached pages are available in Files > On My iPhone > EhPanda > Downloads. Refresh to sync compatible folders added or removed in Files, including JHenTai downloads.
-          internal static let storage = L10n.tr("Localizable", "cache_setting_view.section.footer.storage", fallback: "Cached pages are available in Files > On My iPhone > EhPanda > Downloads. Refresh to sync compatible folders added or removed in Files, including JHenTai downloads.")
+          /// Original images use more storage. Changes apply to new downloads.
+          internal static let download = L10n.tr("Localizable", "cache_setting_view.section.footer.download", fallback: "Original images use more storage. Changes apply to new downloads.")
+          /// Downloaded pages are available in Files > On My iPhone > EhPanda > Downloads. Refresh to sync compatible folders added or removed in Files, including JHenTai downloads.
+          internal static let storage = L10n.tr("Localizable", "cache_setting_view.section.footer.storage", fallback: "Downloaded pages are available in Files > On My iPhone > EhPanda > Downloads. Refresh to sync compatible folders added or removed in Files, including JHenTai downloads.")
         }
         internal enum Title {
           /// Download
@@ -371,18 +371,18 @@ internal enum L10n {
       internal enum Title {
         /// Use cellular data
         internal static let allowsCellularAccess = L10n.tr("Localizable", "cache_setting_view.title.allows_cellular_access", fallback: "Use cellular data")
-        /// Cache
-        internal static let cache = L10n.tr("Localizable", "cache_setting_view.title.cache", fallback: "Cache")
+        /// Downloads
+        internal static let cache = L10n.tr("Localizable", "cache_setting_view.title.cache", fallback: "Downloads")
         /// Concurrent downloads
         internal static let concurrentDownloads = L10n.tr("Localizable", "cache_setting_view.title.concurrent_downloads", fallback: "Concurrent downloads")
-        /// Image quality
-        internal static let imageQuality = L10n.tr("Localizable", "cache_setting_view.title.image_quality", fallback: "Image quality")
+        /// Download quality
+        internal static let imageQuality = L10n.tr("Localizable", "cache_setting_view.title.image_quality", fallback: "Download quality")
         /// Files folder
         internal static let location = L10n.tr("Localizable", "cache_setting_view.title.location", fallback: "Files folder")
-        /// Refresh Cache Library
-        internal static let refreshLibrary = L10n.tr("Localizable", "cache_setting_view.title.refresh_library", fallback: "Refresh Cache Library")
-        /// Resume unfinished caches at launch
-        internal static let resumesAutomatically = L10n.tr("Localizable", "cache_setting_view.title.resumes_automatically", fallback: "Resume unfinished caches at launch")
+        /// Refresh Downloads
+        internal static let refreshLibrary = L10n.tr("Localizable", "cache_setting_view.title.refresh_library", fallback: "Refresh Downloads")
+        /// Resume unfinished downloads at launch
+        internal static let resumesAutomatically = L10n.tr("Localizable", "cache_setting_view.title.resumes_automatically", fallback: "Resume unfinished downloads at launch")
       }
       internal enum Value {
         /// Original
@@ -393,12 +393,12 @@ internal enum L10n {
     }
     internal enum CacheView {
       internal enum Button {
-        /// Delete Cache
-        internal static let delete = L10n.tr("Localizable", "cache_view.button.delete", fallback: "Delete Cache")
-        /// Delete All Caches
-        internal static let deleteAll = L10n.tr("Localizable", "cache_view.button.delete_all", fallback: "Delete All Caches")
-        /// More Cache Actions
-        internal static let more = L10n.tr("Localizable", "cache_view.button.more", fallback: "More Cache Actions")
+        /// Delete Download
+        internal static let delete = L10n.tr("Localizable", "cache_view.button.delete", fallback: "Delete Download")
+        /// Delete All Downloads
+        internal static let deleteAll = L10n.tr("Localizable", "cache_view.button.delete_all", fallback: "Delete All Downloads")
+        /// More Download Actions
+        internal static let more = L10n.tr("Localizable", "cache_view.button.more", fallback: "More Download Actions")
         /// Pause
         internal static let pause = L10n.tr("Localizable", "cache_view.button.pause", fallback: "Pause")
         /// Pause All
@@ -414,41 +414,41 @@ internal enum L10n {
         internal enum DeleteAll {
           /// The downloaded image files will also be removed from Files.
           internal static let message = L10n.tr("Localizable", "cache_view.confirmation.delete_all.message", fallback: "The downloaded image files will also be removed from Files.")
-          /// Delete all cached galleries?
-          internal static let title = L10n.tr("Localizable", "cache_view.confirmation.delete_all.title", fallback: "Delete all cached galleries?")
+          /// Delete all downloaded galleries?
+          internal static let title = L10n.tr("Localizable", "cache_view.confirmation.delete_all.title", fallback: "Delete all downloaded galleries?")
         }
       }
       internal enum Empty {
         internal enum Description {
-          /// Cache a gallery from the menu on its details page.
-          internal static let cache = L10n.tr("Localizable", "cache_view.empty.description.cache", fallback: "Cache a gallery from the menu on its details page.")
+          /// Download a gallery from the menu on its details page.
+          internal static let cache = L10n.tr("Localizable", "cache_view.empty.description.cache", fallback: "Download a gallery from the menu on its details page.")
         }
         internal enum Title {
-          /// No Cached Galleries
-          internal static let cache = L10n.tr("Localizable", "cache_view.empty.title.cache", fallback: "No Cached Galleries")
+          /// No Downloads
+          internal static let cache = L10n.tr("Localizable", "cache_view.empty.title.cache", fallback: "No Downloads")
         }
       }
       internal enum Search {
         internal enum Prompt {
-          /// Search cached galleries
-          internal static let cache = L10n.tr("Localizable", "cache_view.search.prompt.cache", fallback: "Search cached galleries")
+          /// Search downloads
+          internal static let cache = L10n.tr("Localizable", "cache_view.search.prompt.cache", fallback: "Search downloads")
         }
       }
       internal enum Section {
         internal enum Title {
-          /// Cached
-          internal static let completed = L10n.tr("Localizable", "cache_view.section.title.completed", fallback: "Cached")
+          /// Downloaded
+          internal static let completed = L10n.tr("Localizable", "cache_view.section.title.completed", fallback: "Downloaded")
           /// In Progress
           internal static let inProgress = L10n.tr("Localizable", "cache_view.section.title.in_progress", fallback: "In Progress")
         }
       }
       internal enum Status {
-        /// Cached
-        internal static let completed = L10n.tr("Localizable", "cache_view.status.completed", fallback: "Cached")
-        /// Caching
-        internal static let downloading = L10n.tr("Localizable", "cache_view.status.downloading", fallback: "Caching")
-        /// Failed
-        internal static let failed = L10n.tr("Localizable", "cache_view.status.failed", fallback: "Failed")
+        /// Downloaded
+        internal static let completed = L10n.tr("Localizable", "cache_view.status.completed", fallback: "Downloaded")
+        /// Downloading
+        internal static let downloading = L10n.tr("Localizable", "cache_view.status.downloading", fallback: "Downloading")
+        /// Download failed
+        internal static let failed = L10n.tr("Localizable", "cache_view.status.failed", fallback: "Download failed")
         /// Paused
         internal static let paused = L10n.tr("Localizable", "cache_view.status.paused", fallback: "Paused")
         /// Queued
@@ -457,13 +457,13 @@ internal enum L10n {
         internal static let resolving = L10n.tr("Localizable", "cache_view.status.resolving", fallback: "Resolving pages")
       }
       internal enum Title {
-        /// Cache
-        internal static let cache = L10n.tr("Localizable", "cache_view.title.cache", fallback: "Cache")
+        /// Downloads
+        internal static let cache = L10n.tr("Localizable", "cache_view.title.cache", fallback: "Downloads")
       }
       internal enum Value {
-        /// %@ of %@ pages
+        /// %@ of %@ pages downloaded
         internal static func pages(_ p1: Any, _ p2: Any) -> String {
-          return L10n.tr("Localizable", "cache_view.value.pages", String(describing: p1), String(describing: p2), fallback: "%@ of %@ pages")
+          return L10n.tr("Localizable", "cache_view.value.pages", String(describing: p1), String(describing: p2), fallback: "%@ of %@ pages downloaded")
         }
       }
     }
@@ -573,22 +573,22 @@ internal enum L10n {
       }
       internal enum Cache {
         internal enum Button {
-          /// Cache Gallery
-          internal static let cache = L10n.tr("Localizable", "detail_view.cache.button.cache", fallback: "Cache Gallery")
-          /// Remove Cache
-          internal static let remove = L10n.tr("Localizable", "detail_view.cache.button.remove", fallback: "Remove Cache")
+          /// Download Gallery
+          internal static let cache = L10n.tr("Localizable", "detail_view.cache.button.cache", fallback: "Download Gallery")
+          /// Delete Download
+          internal static let remove = L10n.tr("Localizable", "detail_view.cache.button.remove", fallback: "Delete Download")
         }
         internal enum Confirmation {
           internal enum Delete {
             /// The downloaded image files will also be removed from Files.
             internal static let message = L10n.tr("Localizable", "detail_view.cache.confirmation.delete.message", fallback: "The downloaded image files will also be removed from Files.")
-            /// Remove this cached gallery?
-            internal static let title = L10n.tr("Localizable", "detail_view.cache.confirmation.delete.title", fallback: "Remove this cached gallery?")
+            /// Delete this downloaded gallery?
+            internal static let title = L10n.tr("Localizable", "detail_view.cache.confirmation.delete.title", fallback: "Delete this downloaded gallery?")
           }
         }
         internal enum Status {
-          /// Cached
-          internal static let cached = L10n.tr("Localizable", "detail_view.cache.status.cached", fallback: "Cached")
+          /// Downloaded
+          internal static let cached = L10n.tr("Localizable", "detail_view.cache.status.cached", fallback: "Downloaded")
         }
       }
       internal enum ContextMenu {
@@ -644,6 +644,48 @@ internal enum L10n {
           /// Torrents
           internal static let torrents = L10n.tr("Localizable", "detail_view.toolbar_item.button.torrents", fallback: "Torrents")
         }
+      }
+    }
+    internal enum DownloadGroups {
+      /// All Downloads
+      internal static let all = L10n.tr("Localizable", "download_groups.all", fallback: "All Downloads")
+      /// New Group
+      internal static let create = L10n.tr("Localizable", "download_groups.create", fallback: "New Group")
+      /// Delete Group
+      internal static let delete = L10n.tr("Localizable", "download_groups.delete", fallback: "Delete Group")
+      /// Galleries in this group will become ungrouped. Downloaded files will be kept.
+      internal static let deleteMessage = L10n.tr("Localizable", "download_groups.delete_message", fallback: "Galleries in this group will become ungrouped. Downloaded files will be kept.")
+      /// No Downloads in This Group
+      internal static let empty = L10n.tr("Localizable", "download_groups.empty", fallback: "No Downloads in This Group")
+      /// Filter by Group
+      internal static let filter = L10n.tr("Localizable", "download_groups.filter", fallback: "Filter by Group")
+      /// Manage Groups
+      internal static let manage = L10n.tr("Localizable", "download_groups.manage", fallback: "Manage Groups")
+      /// Move to Group
+      internal static let move = L10n.tr("Localizable", "download_groups.move", fallback: "Move to Group")
+      /// Group name
+      internal static let name = L10n.tr("Localizable", "download_groups.name", fallback: "Group name")
+      /// Organize Downloads
+      internal static let organize = L10n.tr("Localizable", "download_groups.organize", fallback: "Organize Downloads")
+      /// Rename Group
+      internal static let rename = L10n.tr("Localizable", "download_groups.rename", fallback: "Rename Group")
+      /// Save
+      internal static let save = L10n.tr("Localizable", "download_groups.save", fallback: "Save")
+      /// Select All
+      internal static let selectAll = L10n.tr("Localizable", "download_groups.select_all", fallback: "Select All")
+      /// Ungrouped
+      internal static let ungrouped = L10n.tr("Localizable", "download_groups.ungrouped", fallback: "Ungrouped")
+      internal enum Error {
+        /// A group with this name already exists.
+        internal static let duplicateName = L10n.tr("Localizable", "download_groups.error.duplicate_name", fallback: "A group with this name already exists.")
+        /// Enter a group name of 1 to 80 characters.
+        internal static let invalidName = L10n.tr("Localizable", "download_groups.error.invalid_name", fallback: "Enter a group name of 1 to 80 characters.")
+        /// This group no longer exists.
+        internal static let missingGroup = L10n.tr("Localizable", "download_groups.error.missing_group", fallback: "This group no longer exists.")
+        /// Group data could not be read or saved. Your existing groups and downloads have been kept.
+        internal static let storage = L10n.tr("Localizable", "download_groups.error.storage", fallback: "Group data could not be read or saved. Your existing groups and downloads have been kept.")
+        /// Could Not Update Groups
+        internal static let title = L10n.tr("Localizable", "download_groups.error.title", fallback: "Could Not Update Groups")
       }
     }
     internal enum EhSettingView {
@@ -1790,8 +1832,8 @@ internal enum L10n {
           internal static let account = L10n.tr("Localizable", "enum.setting_state_route.value.account", fallback: "Account")
           /// Appearance
           internal static let appearance = L10n.tr("Localizable", "enum.setting_state_route.value.appearance", fallback: "Appearance")
-          /// Cache
-          internal static let cache = L10n.tr("Localizable", "enum.setting_state_route.value.cache", fallback: "Cache")
+          /// Downloads
+          internal static let cache = L10n.tr("Localizable", "enum.setting_state_route.value.cache", fallback: "Downloads")
           /// General
           internal static let general = L10n.tr("Localizable", "enum.setting_state_route.value.general", fallback: "General")
           /// Laboratory
@@ -2032,8 +2074,8 @@ internal enum L10n {
         internal static let detectsLinksFromClipboard = L10n.tr("Localizable", "general_setting_view.title.detects_links_from_clipboard", fallback: "Detects links from the clipboard")
         /// Show gallery covers in system results
         internal static let displaysCoversInSystemSearch = L10n.tr("Localizable", "general_setting_view.title.displays_covers_in_system_search", fallback: "Show gallery covers in system results")
-        /// Show recent and cached galleries in Spotlight
-        internal static let enablesSystemContentSearch = L10n.tr("Localizable", "general_setting_view.title.enables_system_content_search", fallback: "Show recent and cached galleries in Spotlight")
+        /// Show recent and downloaded galleries in Spotlight
+        internal static let enablesSystemContentSearch = L10n.tr("Localizable", "general_setting_view.title.enables_system_content_search", fallback: "Show recent and downloaded galleries in Spotlight")
         /// Enables tags extension
         internal static let enablesTagsExtension = L10n.tr("Localizable", "general_setting_view.title.enables_tags_extension", fallback: "Enables tags extension")
         /// Allow matching galleries from screenshots
@@ -2372,8 +2414,8 @@ internal enum L10n {
     }
     internal enum TabItem {
       internal enum Title {
-        /// Cache
-        internal static let cache = L10n.tr("Localizable", "tab_item.title.cache", fallback: "Cache")
+        /// Downloads
+        internal static let cache = L10n.tr("Localizable", "tab_item.title.cache", fallback: "Downloads")
         /// Favorites
         internal static let favorites = L10n.tr("Localizable", "tab_item.title.favorites", fallback: "Favorites")
         /// Home

@@ -180,7 +180,6 @@ extension ReadingCollectionView {
                 oldParent.axis != newParent.axis
                 || oldParent.isRightToLeft != newParent.isRightToLeft
                 || oldParent.spacing != newParent.spacing
-                || oldParent.topInset != newParent.topInset
                 || oldParent.isDualPage != newParent.isDualPage
             let needsReload =
                 dataChanged
@@ -248,9 +247,6 @@ extension ReadingCollectionView {
             guard isConnected, size != lastBoundsSize else { return }
             lastBoundsSize = size
             collectionView?.collectionViewLayout.invalidateLayout()
-            collectionView?.visibleCells
-                .compactMap { $0 as? ReadingPageCell }
-                .forEach { $0.resetImages() }
             reconfigureVisibleCells()
             scheduleScrollToCurrentPage(animated: false)
         }
@@ -304,13 +300,23 @@ extension ReadingCollectionView {
                 return
             }
             let model = parent.pageModel(page)
+            let removedPages = cell.missingLocalPages(in: model)
+            if !removedPages.isEmpty, !parent.isDatabaseLoading {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, isConnected, let current = self.collectionView,
+                          current.cellForItem(at: indexPath) === cell,
+                          self.page(atDisplayIndex: indexPath.item) == page
+                    else { return }
+                    for index in removedPages { parent.fetchAction(index) }
+                }
+            }
             let pointWidth = collectionView.bounds.width
                 / (parent.isDualPage ? 2 : 1)
             let displayScale = max(collectionView.traitCollection.displayScale, 1)
             let targetPixelSize = CGSize(
-                width: max(pointWidth * displayScale, 1),
+                width: max((pointWidth * displayScale).rounded(), 1),
                 height: max(
-                    pointWidth / Defaults.ImageSize.contentAspect * displayScale,
+                    (pointWidth / Defaults.ImageSize.contentAspect * displayScale).rounded(),
                     1
                 )
             )
@@ -805,6 +811,16 @@ private final class ReadingPageCell: UICollectionViewCell {
         return model.first
     }
 
+    func missingLocalPages(in next: ReadingPageModel) -> [Int] {
+        guard let model else { return [] }
+        return next.images.compactMap { image in
+            guard image.imageURL == nil, image.loadingState == .idle,
+                  model.images.contains(where: { $0.index == image.index && $0.imageURL?.isFileURL == true })
+            else { return nil }
+            return image.index
+        }
+    }
+
     func cancelImageLoading() {
         firstSlot.cancelImageLoading()
         secondSlot.cancelImageLoading()
@@ -816,7 +832,7 @@ private final class ReadingPageCell: UICollectionViewCell {
     }
 }
 
-private final class ReadingImageSlotView: UIView {
+final class ReadingImageSlotView: UIView {
     private let imageView = AnimatedImageView()
     private let placeholderView = UIView()
     private let pageLabel = UILabel()
@@ -829,7 +845,7 @@ private final class ReadingImageSlotView: UIView {
     private var imageAnalysisTask: Task<Void, Never>?
     private var analyzedURL: URL?
     private var representedURL: URL?
-    private var imageLoadRequestGate = ReadingImageLoadRequestGate()
+    private(set) var imageLoadRequestGate = ReadingImageLoadRequestGate()
     private var model: ReadingImageModel?
     private var targetPixelSize = CGSize.zero
     private var retryHandler: (() -> Void)?
@@ -923,7 +939,6 @@ private final class ReadingImageSlotView: UIView {
     ) {
         let previousModel = self.model
         let sizeChanged = self.targetPixelSize != targetPixelSize
-        let backgroundChanged = self.backgroundColor != backgroundColor
         let liveTextChanged =
             previousModel?.enablesLiveText != model.enablesLiveText
             || previousModel?.imageURL != model.imageURL
@@ -944,50 +959,38 @@ private final class ReadingImageSlotView: UIView {
             updateLiveTextAnalysis()
         }
 
-        let needsImageLoad =
-            model.loadingState == .idle
-            && model.imageURL != nil
-            && (
-                representedURL != model.imageURL
-                || imageView.image == nil
-            )
-        guard previousModel != model
-                || sizeChanged
-                || backgroundChanged
-                || needsImageLoad
-        else {
-            return
-        }
-
         switch model.loadingState {
         case .failed:
+            if representedURL != nil { resetImage() }
             showFailure()
 
         case .loading:
-            if previousModel?.loadingState != .loading {
-                resetImage()
-            }
+            if representedURL != nil { resetImage() }
             showLoading(usesProgress: false)
 
         case .idle:
             guard let imageURL = model.imageURL else {
+                if representedURL != nil { resetImage() }
                 showLoading(usesProgress: false)
                 return
             }
-            if representedURL == imageURL,
-               imageView.image != nil,
-               !sizeChanged
-            {
-                showImage()
-            } else {
-                loadImage(from: imageURL)
+            // Idle describes URL resolution. Kingfisher may still be downloading or decoding.
+            if representedURL == imageURL, !sizeChanged {
+                if imageLoadRequestGate.activeRequestID != nil { return }
+                if imageView.image != nil {
+                    showImage()
+                    return
+                }
             }
+            loadImage(from: imageURL)
         }
     }
 
     func cancelImageLoading() {
+        guard imageLoadRequestGate.activeRequestID != nil else { return }
         imageLoadRequestGate.cancel()
         imageView.kf.cancelDownloadTask()
+        imageView.kf.setImage(with: Optional<URL>.none)
     }
 
     func resetImage() {
@@ -1039,8 +1042,10 @@ private final class ReadingImageSlotView: UIView {
             with: imageURL,
             options: options,
             progressBlock: { [weak self] received, total in
-                guard total > 0 else { return }
-                self?.progressView.progress = Float(received) / Float(total)
+                guard let self, total > 0,
+                      imageLoadRequestGate.activeRequestID == requestID
+                else { return }
+                progressView.progress = Float(received) / Float(total)
             },
             completionHandler: { [weak self] result in
                 guard let self,

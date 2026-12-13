@@ -187,7 +187,7 @@
 "general_setting_view.title.redirects_links_to_the_selected_host" = "リンクを選択されたホストへリダイレクト";
 "general_setting_view.title.detects_links_from_clipboard" = "クリップボードからリンクを探知";
 "general_setting_view.title.background_blur_radius" = "バッググラウンドぼかし度";
-"general_setting_view.title.enables_system_content_search" = "最近表示した漫画とキャッシュ済みの漫画をSpotlightに表示";
+"general_setting_view.title.enables_system_content_search" = "最近閲覧した漫画とダウンロードした漫画をSpotlightに表示";
 "general_setting_view.title.displays_covers_in_system_search" = "システム検索結果に漫画の表紙を表示";
 "general_setting_view.title.enables_visual_search" = "スクリーンショットから漫画を照合";
 "general_setting_view.description.system_search_privacy" = "タイトルにはセンシティブな内容が含まれる場合があります。システム検索と画像照合は、有効にするまでオフのままです。";
@@ -914,51 +914,51 @@
 "enum.browsing_country.name.zimbabwe" = "ジンバブエ";
 
 // キャッシュ
-"tab_item.title.cache" = "キャッシュ";
-"enum.setting_state_route.value.cache" = "キャッシュ";
+"tab_item.title.cache" = "ダウンロード";
+"enum.setting_state_route.value.cache" = "ダウンロード";
 
-"cache_setting_view.title.cache" = "キャッシュ";
-"cache_setting_view.title.image_quality" = "画像品質";
+"cache_setting_view.title.cache" = "ダウンロード";
+"cache_setting_view.title.image_quality" = "ダウンロード画質";
 "cache_setting_view.title.concurrent_downloads" = "同時ダウンロード数";
 "cache_setting_view.title.allows_cellular_access" = "モバイルデータ通信を使用";
-"cache_setting_view.title.resumes_automatically" = "起動時に未完了のキャッシュを再開";
+"cache_setting_view.title.resumes_automatically" = "起動時に未完了のダウンロードを再開";
 "cache_setting_view.title.location" = "ファイルの保存先";
-"cache_setting_view.title.refresh_library" = "キャッシュ一覧を更新";
+"cache_setting_view.title.refresh_library" = "ダウンロード一覧を更新";
 "cache_setting_view.section.title.download" = "ダウンロード";
 "cache_setting_view.section.title.storage" = "ストレージ";
-"cache_setting_view.section.footer.download" = "原寸画像はより多くのストレージを使用します。変更は新しくキャッシュするギャラリーに適用されます。";
-"cache_setting_view.section.footer.storage" = "キャッシュしたページは「ファイル > このiPhone内 > EhPanda > Downloads」で確認できます。更新すると、JHenTai のダウンロードを含む互換フォルダの追加や削除が同期されます。";
+"cache_setting_view.section.footer.download" = "原寸画像はより多くのストレージを使用します。変更は新しいダウンロードに適用されます。";
+"cache_setting_view.section.footer.storage" = "ダウンロードしたページは「ファイル > このiPhone内 > EhPanda > Downloads」で確認できます。更新すると、JHenTai のダウンロードを含む互換フォルダの追加や削除が同期されます。";
 "cache_setting_view.value.standard" = "標準";
 "cache_setting_view.value.original" = "原寸";
 
-"cache_view.title.cache" = "キャッシュ";
-"cache_view.empty.title.cache" = "キャッシュ済みのギャラリーはありません";
-"cache_view.empty.description.cache" = "ギャラリーの詳細ページにあるメニューからキャッシュできます。";
-"cache_view.search.prompt.cache" = "キャッシュ済みギャラリーを検索";
+"cache_view.title.cache" = "ダウンロード";
+"cache_view.empty.title.cache" = "ダウンロードはありません";
+"cache_view.empty.description.cache" = "ギャラリーの詳細ページにあるメニューからダウンロードできます。";
+"cache_view.search.prompt.cache" = "ダウンロードを検索";
 "cache_view.section.title.in_progress" = "進行中";
-"cache_view.section.title.completed" = "キャッシュ済み";
+"cache_view.section.title.completed" = "ダウンロード済み";
 "cache_view.button.pause" = "一時停止";
 "cache_view.button.resume" = "再開";
 "cache_view.button.retry" = "再試行";
-"cache_view.button.delete" = "キャッシュを削除";
-"cache_view.button.delete_all" = "すべてのキャッシュを削除";
+"cache_view.button.delete" = "ダウンロードを削除";
+"cache_view.button.delete_all" = "すべてのダウンロードを削除";
 "cache_view.button.resume_all" = "すべて再開";
 "cache_view.button.pause_all" = "すべて一時停止";
-"cache_view.button.more" = "その他のキャッシュ操作";
+"cache_view.button.more" = "その他のダウンロード操作";
 "cache_view.status.queued" = "待機中";
 "cache_view.status.resolving" = "ページを解析中";
-"cache_view.status.downloading" = "キャッシュ中";
+"cache_view.status.downloading" = "ダウンロード中";
 "cache_view.status.paused" = "一時停止中";
-"cache_view.status.completed" = "キャッシュ済み";
-"cache_view.status.failed" = "失敗";
-"cache_view.value.pages" = "%@ / %@ ページ";
-"cache_view.confirmation.delete_all.title" = "キャッシュ済みギャラリーをすべて削除しますか？";
+"cache_view.status.completed" = "ダウンロード済み";
+"cache_view.status.failed" = "ダウンロード失敗";
+"cache_view.value.pages" = "%@ / %@ ページをダウンロード済み";
+"cache_view.confirmation.delete_all.title" = "ダウンロードしたギャラリーをすべて削除しますか？";
 "cache_view.confirmation.delete_all.message" = "ダウンロードした画像ファイルも「ファイル」から削除されます。";
 
-"detail_view.cache.button.cache" = "ギャラリーをキャッシュ";
-"detail_view.cache.button.remove" = "キャッシュを削除";
-"detail_view.cache.status.cached" = "キャッシュ済み";
-"detail_view.cache.confirmation.delete.title" = "このギャラリーのキャッシュを削除しますか？";
+"detail_view.cache.button.cache" = "ギャラリーをダウンロード";
+"detail_view.cache.button.remove" = "ダウンロードを削除";
+"detail_view.cache.status.cached" = "ダウンロード済み";
+"detail_view.cache.confirmation.delete.title" = "このダウンロード済みギャラリーを削除しますか？";
 "detail_view.cache.confirmation.delete.message" = "ダウンロードした画像ファイルも「ファイル」から削除されます。";
 
 "tab_item.title.more" = "すべて";
@@ -969,6 +969,26 @@
 "navigation_editor.button.cancel" = "キャンセル";
 "navigation_editor.replace.title" = "%@ に置き換えるタブ";
 
+// MARK: Download Groups
+"download_groups.all" = "すべてのダウンロード";
+"download_groups.ungrouped" = "未分類";
+"download_groups.filter" = "グループで絞り込む";
+"download_groups.manage" = "グループを管理";
+"download_groups.create" = "新規グループ";
+"download_groups.name" = "グループ名";
+"download_groups.rename" = "グループ名を変更";
+"download_groups.save" = "保存";
+"download_groups.delete" = "グループを削除";
+"download_groups.delete_message" = "このグループのギャラリーは未分類になります。ダウンロードしたファイルは保持されます。";
+"download_groups.move" = "グループに移動";
+"download_groups.organize" = "ダウンロードを整理";
+"download_groups.select_all" = "すべて選択";
+"download_groups.empty" = "このグループにダウンロードはありません";
+"download_groups.error.title" = "グループを更新できません";
+"download_groups.error.invalid_name" = "グループ名を1〜80文字で入力してください。";
+"download_groups.error.duplicate_name" = "同じ名前のグループがすでに存在します。";
+"download_groups.error.missing_group" = "このグループはもう存在しません。";
+"download_groups.error.storage" = "グループのデータを読み込みまたは保存できません。既存のグループとダウンロードは保持されています。";
 // MARK: App Intents
 "Gallery" = "漫画";
 "Section" = "セクション";
@@ -976,7 +996,7 @@
 "Popular" = "人気";
 "History" = "履歴";
 "Favorites" = "お気に入り";
-"Cache" = "キャッシュ";
+"Cache" = "ダウンロード";
 "Search" = "検索";
 "Settings" = "設定";
 "Open Section" = "セクションを開く";
@@ -989,12 +1009,12 @@
 "Continue reading a recent gallery in EhPanda." = "EhPandaで最近の漫画の続きを読みます。";
 "There is no recent gallery to continue." = "続きから読める最近の漫画はありません。";
 "Continuing %@." = "%@の続きを読む。";
-"Refresh Cache Library" = "キャッシュ一覧を更新";
-"Synchronize the EhPanda cache library with files on disk." = "EhPandaのキャッシュ一覧をディスク上のファイルと同期します。";
-"The cache library now contains %lld galleries." = "キャッシュ一覧には%lld件の漫画があります。";
+"Refresh Cache Library" = "ダウンロード一覧を更新";
+"Synchronize the EhPanda cache library with files on disk." = "EhPandaのダウンロード一覧をディスク上のファイルと同期します。";
+"The cache library now contains %lld galleries." = "ダウンロード一覧には%lld件の漫画があります。";
 "Search Galleries from Image" = "画像から漫画を検索";
-"Open Cache" = "キャッシュを開く";
-"Refresh Cache" = "キャッシュを更新";
+"Open Cache" = "ダウンロードを開く";
+"Refresh Cache" = "ダウンロードを更新";
 "Navigate" = "移動";
 "Refresh" = "更新";
 "Open in New Window" = "新しいウインドウで開く";

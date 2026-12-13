@@ -37,11 +37,42 @@ struct PageNumber: Equatable {
     var isSinglePage: Bool {
         current == 0 && maximum == 0
     }
-    func hasNextPage(isNumericBased: Bool = false) -> Bool {
-        isNumericBased ? current < maximum : isNextButtonEnabled
+    func hasNextPage() -> Bool {
+        current < maximum || isNextButtonEnabled
     }
     mutating func resetPages() {
         self = Self()
+    }
+}
+
+struct GalleryCursorPagination: Equatable {
+    private(set) var revision = 0
+    private(set) var page = PageNumber()
+    private(set) var filter = Filter()
+    private(set) var keyword = ""
+    private(set) var nextID: String?
+    private var visited = Set<String>()
+
+    mutating func reset(filter: Filter, keyword: String = "") {
+        revision &+= 1
+        self.filter = filter
+        self.keyword = keyword
+        visited.removeAll()
+        page.resetPages()
+        nextID = nil
+    }
+
+    mutating func advance(to response: PageNumber, fallbackID: String?) {
+        if let nextID { visited.insert(nextID) }
+        page = response
+        guard response.hasNextPage(), let id = response.nextGalleryID ?? fallbackID,
+              !id.isEmpty, !visited.contains(id) else {
+            nextID = nil
+            page.isNextButtonEnabled = false
+            page.maximum = page.current
+            return
+        }
+        nextID = id
     }
 }
 

@@ -78,8 +78,8 @@ final class IntentGalleryService: @unchecked Sendable {
         await databaseClient.fetchGalleryState(gid: gid)?.readingProgress
     }
 
-    func refreshCacheLibrary() async -> Int {
-        await cacheClient.refresh()
+    func refreshCacheLibrary() async throws -> Int {
+        guard await cacheClient.refresh() else { throw CocoaError(.fileReadUnknown) }
         return await cacheClient.items().count
     }
 

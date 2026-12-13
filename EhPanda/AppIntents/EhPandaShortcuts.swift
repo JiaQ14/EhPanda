@@ -30,6 +30,8 @@ struct EhPandaShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: OpenSectionIntent(section: .cache),
             phrases: [
+                "Open \(.applicationName) downloads",
+                "打开\(.applicationName)下载",
                 "Open \(.applicationName) cache",
                 "打开\(.applicationName)缓存"
             ],
@@ -39,6 +41,8 @@ struct EhPandaShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: RefreshCacheLibraryIntent(),
             phrases: [
+                "Refresh \(.applicationName) downloads",
+                "刷新\(.applicationName)下载列表",
                 "Refresh \(.applicationName) cache",
                 "刷新\(.applicationName)缓存列表"
             ],

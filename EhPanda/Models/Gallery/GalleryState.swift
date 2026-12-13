@@ -82,9 +82,9 @@ extension PreviewConfig {
     var batchSize: Int {
         switch self {
         case .normal(let rows):
-            return 10 * rows
+            return 10 * max(rows, 1)
         case .large(let rows):
-            return 5 * rows
+            return 5 * max(rows, 1)
         }
     }
 

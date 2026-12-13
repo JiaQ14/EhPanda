@@ -71,7 +71,12 @@ struct WatchedView: View {
             setting: setting
         )
         .onSubmit(of: .search) {
-            store.send(.fetchGalleries())
+            store.send(.fetchGalleries(store.keyword))
+        }
+        .onChange(of: store.keyword) { _, keyword in
+            if keyword.isEmpty, !store.pagination.keyword.isEmpty {
+                store.send(.fetchGalleries(""))
+            }
         }
         .onAppear {
             if store.galleries.isEmpty && CookieUtil.didLogin {

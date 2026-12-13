@@ -15,7 +15,7 @@ struct TagSuggestionOverlay: View {
     private let isPresented: Bool
     private let maximumCount: Int?
 
-    @StateObject private var translationHandler = TagTranslationHandler()
+    @State private var suggestions = [TagSuggestion]()
 
     init(
         keyword: Binding<String>,
@@ -34,7 +34,7 @@ struct TagSuggestionOverlay: View {
     }
 
     private var showsSuggestions: Bool {
-        isEnabled && isPresented && !translationHandler.suggestions.isEmpty
+        isEnabled && isPresented && !suggestions.isEmpty
     }
 
     var body: some View {
@@ -42,11 +42,11 @@ struct TagSuggestionOverlay: View {
             if showsSuggestions {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(translationHandler.suggestions) { suggestion in
+                        ForEach(suggestions) { suggestion in
                             PlainSuggestionCell(
                                 suggestion: suggestion,
                                 showsImages: showsImages,
-                                action: { complete(suggestion) }
+                                action: { keyword = TagSuggestionEngine.completing(keyword, with: suggestion) }
                             )
                             .padding(.horizontal, 16)
                         }
@@ -72,20 +72,13 @@ struct TagSuggestionOverlay: View {
 
     private func analyze() {
         guard isEnabled else {
-            translationHandler.suggestions = []
+            suggestions = []
             return
         }
-        translationHandler.analyze(
-            text: &keyword,
+        suggestions = TagSuggestionEngine.suggestions(
+            for: keyword,
             translations: translations,
             maximumCount: maximumCount
-        )
-    }
-
-    private func complete(_ suggestion: TagSuggestion) {
-        translationHandler.autoComplete(
-            suggestion: suggestion,
-            keyword: &keyword
         )
     }
 }
@@ -115,7 +108,10 @@ private struct GallerySearchModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.searchable(
-            text: $text,
+            text: Binding(
+                get: { text },
+                set: { text = TagSuggestionEngine.normalizedText($0) }
+            ),
             isPresented: $isPresented,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: prompt
@@ -123,6 +119,11 @@ private struct GallerySearchModifier: ViewModifier {
         // Floating iPad tabs must not inherit Home's large-title height during search.
         .navigationBarTitleDisplayMode(DeviceUtil.isPad ? .inline : .automatic)
         .searchFocused($isFocused)
+        .onChange(of: isFocused) { _, focused in
+            if focused {
+                text = TagSuggestionEngine.textForContinuedEditing(text)
+            }
+        }
         .overlay {
             TagSuggestionOverlay(
                 keyword: $text,
@@ -204,37 +205,47 @@ private struct PlainSuggestionCell: View {
     }
 }
 
-// MARK: TagTranslationHandler
-final class TagTranslationHandler: ObservableObject {
-    @Published var suggestions = [TagSuggestion]()
-
-    func analyze(
-        text: inout String,
-        translations: [String: TagTranslation],
-        maximumCount: Int? = nil
-    ) {
-        let keyword = TagSuggestionEngine.normalizedText(text)
-        text = keyword
-        suggestions = TagSuggestionEngine.suggestions(
-            for: keyword,
-            translations: translations,
-            maximumCount: maximumCount
-        )
-    }
-
-    func autoComplete(suggestion: TagSuggestion, keyword: inout String) {
-        keyword = TagSuggestionEngine.completing(
-            keyword,
-            with: suggestion
-        )
-    }
-}
-
 // MARK: TagSuggestionEngine
 enum TagSuggestionEngine {
     static func normalizedText(_ text: String) -> String {
-        text.replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
+        let text = text.replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
             .replacingOccurrences(of: "：", with: ":")
+        var result = ""
+        var isQuoted = false
+        var needsSeparator = false
+        for character in text {
+            if needsSeparator && !character.isWhitespace {
+                result.append(" ")
+            }
+            needsSeparator = false
+            result.append(character)
+            if character == "\"" {
+                isQuoted.toggle()
+                needsSeparator = !isQuoted
+            } else if character == "$" && !isQuoted {
+                needsSeparator = true
+            }
+        }
+        return result
+    }
+
+    static func submittedText(_ text: String) -> String {
+        normalizedText(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func textForContinuedEditing(_ text: String) -> String {
+        let text = normalizedText(text)
+        guard let last = text.last, !last.isWhitespace,
+              text.filter({ $0 == "\"" }).count.isMultiple(of: 2),
+              let token = GalleryLocalSearchMatcher.tokens(in: text).last
+        else { return text }
+        let namespace = token.split(separator: ":", maxSplits: 1).first.map(String.init)
+        let hasNamespace = TagNamespace.abbreviations.contains {
+            $0.key.caseInsensitiveEqualsTo(namespace ?? "")
+                || $0.value.caseInsensitiveEqualsTo(namespace ?? "")
+        }
+        return last == "$" || last == "\"" || (last != ":" && token.contains(":") && hasNamespace)
+            ? text + " " : text
     }
 
     static func suggestions(
@@ -242,6 +253,7 @@ enum TagSuggestionEngine {
         translations: [String: TagTranslation],
         maximumCount: Int? = nil
     ) -> [TagSuggestion] {
+        let text = normalizedText(text)
         guard maximumCount.map({ $0 > 0 }) ?? true else { return [] }
         guard let regex = Defaults.Regex.tagSuggestion else { return [] }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
@@ -287,10 +299,10 @@ enum TagSuggestionEngine {
         _ keyword: String,
         with suggestion: TagSuggestion
     ) -> String {
-        guard keyword.hasSuffix(suggestion.originalKeyword) else { return keyword }
-        return String(keyword.dropLast(suggestion.originalKeyword.count))
-            + suggestion.tag.searchKeyword
-            + " "
+        let text = submittedText(keyword)
+        guard text.hasSuffix(suggestion.originalKeyword) else { return keyword }
+        let prefix = submittedText(String(text.dropLast(suggestion.originalKeyword.count)))
+        return (prefix.isEmpty ? "" : prefix + " ") + suggestion.tag.searchKeyword + " "
     }
 
     private static func rankedSuggestions(

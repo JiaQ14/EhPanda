@@ -93,7 +93,6 @@ enum GallerySceneActivity {
 private struct GallerySceneReducer {
     private enum CancelID {
         case loadEnvironment
-        case systemSearchIndex
     }
 
     @ObservableState
@@ -112,7 +111,7 @@ private struct GallerySceneReducer {
         case loadEnvironment
         case environmentLoaded(AppEnv)
         case onScenePhaseChange(ScenePhase)
-        case syncSystemSearchIndex
+        case settingChanged(SettingChange)
         case teardown
 
         case appLock(AppLockReducer.Action)
@@ -126,16 +125,9 @@ private struct GallerySceneReducer {
 
     var body: some Reducer<State, Action> {
         BindingReducer()
-            .onChange(of: \.setting) { _, newValue in
+            .onChange(of: \.setting) { before, after in
                 Reduce { _, _ in
-                    .merge(
-                        .run { _ in
-                            await databaseClient.updateSetting(newValue)
-                        },
-                        .run { _ in
-                            AppIntentPreferences.update(using: newValue)
-                        }
-                    )
+                    .run { _ in await databaseClient.updateSetting(from: before, to: after) }
                 }
             }
 
@@ -175,7 +167,7 @@ private struct GallerySceneReducer {
                     },
                     .run { _ in
                         dfClient.setActive(setting.bypassesSNIFiltering)
-                        AppIntentPreferences.update(using: setting)
+                        await MainActor.run { AppIntentPreferences.update(using: databaseClient.fetchSetting()) }
                     }
                 ]
                 let threshold = setting.autoLockPolicy.rawValue
@@ -206,26 +198,17 @@ private struct GallerySceneReducer {
                     return .none
                 }
 
-            case .syncSystemSearchIndex:
-                let setting = state.setting
-                return .run { _ in
-                    try await Task.sleep(for: .milliseconds(500))
-                    await SystemSearchIndexService.shared.synchronize(using: setting)
-                }
-                .cancellable(
-                    id: CancelID.systemSearchIndex,
-                    cancelInFlight: true
-                )
+            case .settingChanged(let change):
+                guard state.hasLoadedEnvironment else { return .none }
+                let updated = change.applying(to: state.setting)
+                if updated != state.setting { state.setting = updated }
+                return .none
 
             case .teardown:
                 return .merge(
                     .send(.detail(.teardown)),
-                    .cancel(id: CancelID.loadEnvironment),
-                    .cancel(id: CancelID.systemSearchIndex)
+                    .cancel(id: CancelID.loadEnvironment)
                 )
-
-            case .detail(.saveGalleryHistory):
-                return .send(.syncSystemSearchIndex)
 
             case .detail, .appLock:
                 return .none
@@ -347,6 +330,11 @@ private struct AppSceneRoot: View {
             .background(WindowTouchCaptureView().frame(width: 0, height: 0))
             .navigationViewStyle(.stack)
         }
+        .onReceive(NotificationCenter.default.publisher(for: SettingChange.didSave)) { note in
+            if let change = note.object as? SettingChange {
+                store.send(.settingChanged(change))
+            }
+        }
     }
 
     private func prepareScene() {
@@ -411,6 +399,11 @@ private struct GallerySceneRoot: View {
             .environment(\.windowSize, proxy.size)
             .background(WindowTouchCaptureView().frame(width: 0, height: 0))
             .navigationViewStyle(.stack)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SettingChange.didSave)) { note in
+            if let change = note.object as? SettingChange {
+                store.send(.settingChanged(change))
+            }
         }
         .onChange(of: scenePhase) { _, newValue in
             store.send(.onScenePhaseChange(newValue))

@@ -24,7 +24,8 @@ struct WatchedReducer {
         var keyword = ""
 
         var galleries = [Gallery]()
-        var pageNumber = PageNumber()
+        var pagination = GalleryCursorPagination()
+        var pageNumber: PageNumber { pagination.page }
         var loadingState: LoadingState = .idle
         var footerLoadingState: LoadingState = .idle
 
@@ -45,9 +46,9 @@ struct WatchedReducer {
 
         case teardown
         case fetchGalleries(String? = nil)
-        case fetchGalleriesDone(Result<(PageNumber, [Gallery]), AppError>)
+        case fetchGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int)
         case fetchMoreGalleries
-        case fetchMoreGalleriesDone(Result<(PageNumber, [Gallery]), AppError>)
+        case fetchMoreGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int)
 
         case filters(FiltersReducer.Action)
         case quickSearch(QuickSearchReducer.Action)
@@ -86,77 +87,81 @@ struct WatchedReducer {
                 return .none
 
             case .teardown:
+                state.pagination.reset(filter: state.pagination.filter, keyword: state.pagination.keyword)
+                state.loadingState = .idle
+                state.footerLoadingState = .idle
                 return .merge(CancelID.allCases.map(Effect.cancel(id:)))
 
             case .fetchGalleries(let keyword):
-                guard state.loadingState != .loading else { return .none }
-                if let keyword = keyword {
-                    state.keyword = keyword
-                }
-                state.loadingState = .loading
-                state.pageNumber.resetPages()
                 let filter = databaseClient.fetchFilterSynchronously(range: .watched)
-                return .run { [keyword = state.keyword] send in
-                    let response = await WatchedGalleriesRequest(filter: filter, keyword: keyword).response()
-                    await send(.fetchGalleriesDone(response))
-                }
-                .cancellable(id: CancelID.fetchGalleries)
+                let query = keyword.map(TagSuggestionEngine.submittedText) ?? state.pagination.keyword
+                if let keyword { state.keyword = keyword }
+                if query != state.pagination.keyword { state.galleries = [] }
+                state.pagination.reset(filter: filter, keyword: query)
+                state.loadingState = .loading
+                state.footerLoadingState = .idle
+                return .merge(
+                    .cancel(id: CancelID.fetchMoreGalleries),
+                    .run { [pagination = state.pagination] send in
+                        let response = await WatchedGalleriesRequest(
+                            filter: filter, keyword: pagination.keyword
+                        ).response()
+                        await send(.fetchGalleriesDone(response, revision: pagination.revision))
+                    }
+                    .cancellable(id: CancelID.fetchGalleries, cancelInFlight: true)
+                )
 
-            case .fetchGalleriesDone(let result):
+            case .fetchGalleriesDone(let result, let revision):
+                guard revision == state.pagination.revision else { return .none }
                 state.loadingState = .idle
                 switch result {
                 case .success(let (pageNumber, galleries)):
-                    guard !galleries.isEmpty else {
-                        state.loadingState = .failed(.notFound)
-                        guard pageNumber.hasNextPage() else { return .none }
-                        return .send(.fetchMoreGalleries)
-                    }
-                    state.pageNumber = pageNumber
                     state.galleries = galleries
-                    return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
+                    state.pagination.advance(to: pageNumber, fallbackID: galleries.last?.id)
+                    guard !galleries.isEmpty else {
+                        if state.pagination.nextID != nil { return .send(.fetchMoreGalleries) }
+                        state.loadingState = .failed(.notFound)
+                        return .none
+                    }
+                    return .run { _ in await databaseClient.cacheGalleries(galleries) }
                 case .failure(let error):
                     state.loadingState = .failed(error)
+                    return .none
                 }
-                return .none
 
             case .fetchMoreGalleries:
-                let pageNumber = state.pageNumber
-                guard pageNumber.hasNextPage(),
-                      state.footerLoadingState != .loading,
-                      let lastID = state.galleries.last?.id
+                let pagination = state.pagination
+                guard let lastID = pagination.nextID, state.footerLoadingState != .loading
                 else { return .none }
                 state.footerLoadingState = .loading
-                let filter = databaseClient.fetchFilterSynchronously(range: .watched)
-                return .run { [keyword = state.keyword] send in
+                return .run { send in
                     let response = await MoreWatchedGalleriesRequest(
-                        filter: filter, lastID: lastID, keyword: keyword
-                    )
-                    .response()
-                    await send(.fetchMoreGalleriesDone(response))
+                        filter: pagination.filter, lastID: lastID, keyword: pagination.keyword
+                    ).response()
+                    await send(.fetchMoreGalleriesDone(response, revision: pagination.revision))
                 }
-                .cancellable(id: CancelID.fetchMoreGalleries)
+                .cancellable(id: CancelID.fetchMoreGalleries, cancelInFlight: true)
 
-            case .fetchMoreGalleriesDone(let result):
+            case .fetchMoreGalleriesDone(let result, let revision):
+                guard revision == state.pagination.revision else { return .none }
                 state.footerLoadingState = .idle
                 switch result {
                 case .success(let (pageNumber, galleries)):
-                    state.pageNumber = pageNumber
+                    let previousCount = state.galleries.count
                     state.insertGalleries(galleries)
-
-                    var effects: [Effect<Action>] = [
-                        .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
-                    ]
-                    if galleries.isEmpty, pageNumber.hasNextPage() {
-                        effects.append(.send(.fetchMoreGalleries))
-                    } else if !galleries.isEmpty {
-                        state.loadingState = .idle
+                    state.pagination.advance(to: pageNumber, fallbackID: galleries.last?.id)
+                    if previousCount == state.galleries.count {
+                        if state.pagination.nextID != nil { return .send(.fetchMoreGalleries) }
+                        if state.galleries.isEmpty { state.loadingState = .failed(.notFound) }
+                        return .none
                     }
-                    return .merge(effects)
-
+                    state.loadingState = .idle
+                    return .run { _ in await databaseClient.cacheGalleries(galleries) }
                 case .failure(let error):
+                    if state.galleries.isEmpty { state.loadingState = .failed(error) }
                     state.footerLoadingState = .failed(error)
+                    return .none
                 }
-                return .none
 
             case .quickSearch:
                 return .none

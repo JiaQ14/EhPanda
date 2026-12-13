@@ -34,6 +34,8 @@ private extension DFStreamEventHandler {
                     request.request,
                     didFailWithError: err
                 )
+                request.stop()
+                return
             }
         }
 
@@ -47,23 +49,15 @@ private extension DFStreamEventHandler {
         }
 
         guard stream.hasBytesAvailable else { return }
-        let data = readData(from: stream)
-
-        request.delegate?.dfRequest(request, didLoad: data)
-    }
-
-    func readData(from stream: InputStream) -> Data {
-        var data = Data()
-
         let bufferSize = 1024 * 16
         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bufferSize)
-
+        defer { buffer.deallocate() }
         let readCount = stream.read(buffer, maxLength: bufferSize)
-        if readCount > 0 { data.append(buffer, count: readCount) }
-
-        buffer.deallocate()
-        buffer.deinitialize(count: bufferSize)
-        return data
+        if readCount > 0 {
+            request.delegate?.dfRequest(request, didLoad: Data(bytes: buffer, count: readCount))
+        } else if readCount < 0 {
+            errorOccurred(stream)
+        }
     }
 
     func evaluate(_ serverTrust: SecTrust?, domain: String?) -> Bool {
@@ -181,16 +175,12 @@ private extension DFStreamEventHandler {
     }
 
     func errorOccurred(_ stream: Stream) {
-        if let err = stream.streamError as NSError? {
-            if !request.request.urlContainsImageURL {
-                let urlString = request.request.url?.absoluteString ?? ""
-                Logger.error("\(stream) Occurred error: \(err) for: \(urlString).")
-            }
-            request.delegate?.dfRequest(
-                request.request,
-                didFailWithError: err
-            )
+        let error = stream.streamError ?? URLError(.networkConnectionLost)
+        if !request.request.urlContainsImageURL {
+            let urlString = request.request.url?.absoluteString ?? ""
+            Logger.error("\(stream) Occurred error: \(error) for: \(urlString).")
         }
+        request.delegate?.dfRequest(request.request, didFailWithError: error)
         request.stop()
     }
 

@@ -12,7 +12,7 @@ final class PageHandler: ObservableObject {
         }
     }
 
-    func mapFromPager(index: Int, pageCount: Int, setting: Setting, isLandscape: Bool = DeviceUtil.isLandscape) -> Int {
+    func mapFromPager(index: Int, pageCount: Int, setting: Setting, isLandscape: Bool) -> Int {
         guard isLandscape && setting.enablesDualPageMode
                 && setting.readingDirection != .vertical
         else { return index + 1 }
@@ -27,7 +27,7 @@ final class PageHandler: ObservableObject {
         }
     }
 
-    func mapToPager(index: Int, setting: Setting, isLandscape: Bool = DeviceUtil.isLandscape) -> Int {
+    func mapToPager(index: Int, setting: Setting, isLandscape: Bool) -> Int {
         guard isLandscape && setting.enablesDualPageMode
                 && setting.readingDirection != .vertical
         else { return index - 1 }

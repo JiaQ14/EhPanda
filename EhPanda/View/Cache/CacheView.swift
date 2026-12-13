@@ -15,6 +15,15 @@ struct CacheView: View {
     private let tagTranslator: TagTranslator
     private let embedsInNavigationStack: Bool
     @State private var showsDeleteAllConfirmation = false
+    @State private var groupSheet: GroupSheet?
+
+    private enum GroupSheet: Hashable, Identifiable {
+        case manage
+        case move(Set<String>)
+        case organize
+
+        var id: Self { self }
+    }
 
     init(
         store: StoreOf<CacheReducer>,
@@ -37,17 +46,16 @@ struct CacheView: View {
     }
 
     private var filteredItems: [GalleryCacheItem] {
-        guard !store.searchText.isEmpty else { return store.items }
-        return store.items.filter {
-            GalleryLocalSearchMatcher.matches(
-                gallery: $0.gallery,
-                query: store.searchText,
-                additionalText: [
-                    $0.detail.title,
-                    $0.detail.jpnTitle,
-                    $0.id
-                ].compactMap { $0 }
-            )
+        store.filteredItems
+    }
+
+    private var groupTitle: String {
+        switch store.groupFilter {
+        case .all: return L10n.Localizable.CacheView.Title.cache
+        case .ungrouped: return L10n.Localizable.DownloadGroups.ungrouped
+        case .group(let id):
+            return store.groups.groups.first(where: { $0.id == id })?.name
+                ?? L10n.Localizable.CacheView.Title.cache
         }
     }
 
@@ -105,12 +113,19 @@ struct CacheView: View {
                     description: Text(L10n.Localizable.CacheView.Empty.Description.cache)
                 )
             } else if filteredItems.isEmpty {
-                ContentUnavailableView.search(text: store.searchText)
+                if store.searchText.isEmpty {
+                    ContentUnavailableView(
+                        L10n.Localizable.DownloadGroups.empty,
+                        systemImage: "folder"
+                    )
+                } else {
+                    ContentUnavailableView.search(text: store.searchText)
+                }
             } else {
                 cacheList
             }
         }
-        .navigationTitle(L10n.Localizable.CacheView.Title.cache)
+        .navigationTitle(groupTitle)
         .gallerySearch(
             text: $store.searchText,
             isPresented: $isSearchPresented,
@@ -119,6 +134,24 @@ struct CacheView: View {
             prompt: Text(L10n.Localizable.CacheView.Search.Prompt.cache)
         )
         .toolbar { toolbarContent }
+        .sheet(item: $groupSheet) { sheet in
+            Group {
+                switch sheet {
+                case .manage:
+                    DownloadGroupManagerView(store: store)
+                case .move(let ids):
+                    DownloadGroupMoveView(store: store, initialSelection: ids)
+                case .organize:
+                    DownloadGroupMoveView(store: store, initialSelection: nil)
+                }
+            }
+            .autoBlur(radius: blurRadius)
+            .tint(setting.accentColor)
+        }
+        .downloadGroupErrorAlert(Binding(
+            get: { groupSheet == nil ? store.groupError : nil },
+            set: { store.groupError = $0 }
+        ))
         .confirmationDialog(
             L10n.Localizable.CacheView.Confirmation.DeleteAll.title,
             isPresented: $showsDeleteAllConfirmation,
@@ -146,7 +179,7 @@ struct CacheView: View {
             galleries: displayGalleries,
             setting: setting,
             translationRevision: tagTranslator.renderRevision,
-            datasetIdentity: "cache-library",
+            datasetIdentity: AnyHashable(store.groupFilter),
             presentations: listPresentations,
             actionsProvider: listActions,
             pageNumber: nil,
@@ -211,7 +244,9 @@ struct CacheView: View {
             setting.cacheImageQuality.rawValue,
             setting.cacheConcurrentDownloads,
             setting.cacheAllowsCellularAccess ? 1 : 0,
-            setting.bypassesSNIFiltering ? 1 : 0
+            setting.bypassesSNIFiltering ? 1 : 0,
+            store.hasLoadedGroups ? 1 : 0,
+            store.isSavingGroups ? 1 : 0
         ])
     }
 
@@ -245,6 +280,19 @@ struct CacheView: View {
                     edge: .leading,
                     tint: .green,
                     action: { store.send(.resume(gid, options)) }
+                )
+            )
+        }
+
+        if store.hasLoadedGroups && !store.isSavingGroups {
+            actions.append(
+                GalleryListAction(
+                    title: L10n.Localizable.DownloadGroups.move,
+                    systemImage: "folder",
+                    role: .normal,
+                    edge: .leading,
+                    tint: .accent,
+                    action: { groupSheet = .move([gid]) }
                 )
             )
         }
@@ -298,6 +346,35 @@ struct CacheView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                Picker(L10n.Localizable.DownloadGroups.filter, selection: $store.groupFilter) {
+                    Text(L10n.Localizable.DownloadGroups.all).tag(DownloadGroupFilter.all)
+                    Text(L10n.Localizable.DownloadGroups.ungrouped).tag(DownloadGroupFilter.ungrouped)
+                    ForEach(store.groups.groups) { group in
+                        Text(group.name).tag(DownloadGroupFilter.group(group.id))
+                    }
+                }
+                Divider()
+                Button {
+                    groupSheet = .manage
+                } label: {
+                    Label(L10n.Localizable.DownloadGroups.manage, systemImage: "folder.badge.gearshape")
+                }
+            } label: {
+                Image(systemName: "folder")
+            }
+            .disabled(!store.hasLoadedGroups)
+            .accessibilityLabel(L10n.Localizable.DownloadGroups.filter)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button {
+                    groupSheet = .organize
+                } label: {
+                    Label(L10n.Localizable.DownloadGroups.organize, systemImage: "checklist")
+                }
+                .disabled(!store.hasLoadedGroups || filteredItems.isEmpty)
+
+                Divider()
                 Button {
                     store.send(.resumeAll(options))
                 } label: {
@@ -324,6 +401,183 @@ struct CacheView: View {
                 Image(systemName: "ellipsis.circle")
             }
             .accessibilityLabel(L10n.Localizable.CacheView.Button.more)
+        }
+    }
+}
+
+struct DownloadGroupManagerView: View {
+    @Bindable var store: StoreOf<CacheReducer>
+    @Environment(\.dismiss) private var dismiss
+    @State private var newName = ""
+    @State private var editedGroup: DownloadGroup?
+    @State private var editedName = ""
+    @State private var deletedGroup: DownloadGroup?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(L10n.Localizable.DownloadGroups.create) {
+                    HStack {
+                        TextField(L10n.Localizable.DownloadGroups.name, text: $newName)
+                            .onSubmit(createGroup)
+                        Button(action: createGroup) {
+                            Image(systemName: "plus.circle.fill")
+                        }
+                        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityLabel(L10n.Localizable.DownloadGroups.create)
+                        .buttonStyle(.borderless)
+                    }
+                }
+                Section {
+                    ForEach(store.groups.groups) { group in
+                        HStack {
+                            Label(group.name, systemImage: "folder")
+                            Spacer()
+                            Text(store.items.filter { store.groups.assignments[$0.id] == group.id }.count.formatted())
+                                .foregroundStyle(.secondary)
+                            Menu {
+                                Button {
+                                    editedName = group.name
+                                    editedGroup = group
+                                } label: {
+                                    Label(L10n.Localizable.DownloadGroups.rename, systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    deletedGroup = group
+                                } label: {
+                                    Label(L10n.Localizable.DownloadGroups.delete, systemImage: "trash")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .accessibilityLabel(group.name)
+                        }
+                    }
+                }
+            }
+            .disabled(store.isSavingGroups)
+            .alert(L10n.Localizable.DownloadGroups.rename, isPresented: Binding(
+                get: { editedGroup != nil },
+                set: { if !$0 { editedGroup = nil } }
+            )) {
+                TextField(L10n.Localizable.DownloadGroups.name, text: $editedName)
+                Button(L10n.Localizable.DownloadGroups.save) {
+                    if let editedGroup { store.send(.mutateGroups(.rename(editedGroup.id, editedName))) }
+                }
+                Button(L10n.Localizable.NavigationEditor.Button.cancel, role: .cancel) { }
+            }
+            .confirmationDialog(L10n.Localizable.DownloadGroups.delete, isPresented: Binding(
+                get: { deletedGroup != nil },
+                set: { if !$0 { deletedGroup = nil } }
+            ), titleVisibility: .visible) {
+                Button(L10n.Localizable.DownloadGroups.delete, role: .destructive) {
+                    if let deletedGroup { store.send(.mutateGroups(.delete(deletedGroup.id))) }
+                }
+            } message: {
+                Text(L10n.Localizable.DownloadGroups.deleteMessage)
+            }
+            .navigationTitle(L10n.Localizable.DownloadGroups.manage)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.Localizable.EhSettingView.ToolbarItem.Button.done) { dismiss() }
+                }
+            }
+        }
+        .downloadGroupErrorAlert($store.groupError)
+    }
+
+    private func createGroup() {
+        guard !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !store.isSavingGroups else { return }
+        store.send(.mutateGroups(.create(UUID(), newName)))
+        newName = ""
+    }
+}
+
+struct DownloadGroupMoveView: View {
+    @Bindable var store: StoreOf<CacheReducer>
+    let initialSelection: Set<String>?
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection = Set<String>()
+
+    private var items: [GalleryCacheItem] {
+        store.filteredItems.sorted { $0.createdDate > $1.createdDate }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if initialSelection != nil {
+                    List { destinations }
+                } else {
+                    List(items, selection: $selection) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.displayTitle).lineLimit(2)
+                            if let id = store.groups.assignments[item.id],
+                               let group = store.groups.groups.first(where: { $0.id == id }) {
+                                Text(group.name).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .tag(item.id)
+                    }
+                    .environment(\.editMode, .constant(.active))
+                }
+            }
+            .navigationTitle(L10n.Localizable.DownloadGroups.move)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.Localizable.NavigationEditor.Button.cancel) { dismiss() }
+                }
+                if initialSelection == nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            selection = Set(items.map(\.id))
+                        } label: {
+                            Image(systemName: "checkmark.circle")
+                        }
+                        .accessibilityLabel(L10n.Localizable.DownloadGroups.selectAll)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Menu { destinations } label: {
+                            Label(L10n.Localizable.DownloadGroups.move, systemImage: "folder")
+                        }
+                        .disabled(selection.isEmpty || store.isSavingGroups)
+                    }
+                }
+            }
+        }
+        .downloadGroupErrorAlert($store.groupError)
+        .onChange(of: store.items.map(\.id)) { _, ids in
+            selection.formIntersection(ids)
+        }
+    }
+
+    @ViewBuilder private var destinations: some View {
+        Button(L10n.Localizable.DownloadGroups.ungrouped) { move(to: nil) }
+        ForEach(store.groups.groups) { group in
+            Button(group.name) { move(to: group.id) }
+        }
+    }
+
+    private func move(to groupID: UUID?) {
+        let ids = (initialSelection ?? selection).intersection(store.items.map(\.id))
+        guard !ids.isEmpty, !store.isSavingGroups else { return }
+        store.send(.mutateGroups(.assign(ids, groupID)))
+        dismiss()
+    }
+}
+
+private extension View {
+    func downloadGroupErrorAlert(_ error: Binding<DownloadGroupError?>) -> some View {
+        alert(L10n.Localizable.DownloadGroups.Error.title, isPresented: Binding(
+            get: { error.wrappedValue != nil },
+            set: { if !$0 { error.wrappedValue = nil } }
+        )) {
+            Button(L10n.Localizable.EhSettingView.ToolbarItem.Button.done) { error.wrappedValue = nil }
+        } message: {
+            Text(error.wrappedValue?.message ?? "")
         }
     }
 }

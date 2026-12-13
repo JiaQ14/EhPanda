@@ -71,6 +71,7 @@ struct HistoryReducer {
                     await databaseClient.clearHistoryGalleries()
                     let historyGalleries = await databaseClient.fetchHistoryGalleries()
                     await send(.fetchGalleriesDone(historyGalleries))
+                    await SystemSearchIndexService.shared.synchronizeCurrent(using: databaseClient)
                 }
 
             case .fetchGalleries:

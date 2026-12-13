@@ -85,6 +85,7 @@ struct ReadingReducer {
         var mpvKey: String?
         var mpvImageKeys = [Int: String]()
         var mpvSkipServerIdentifiers = [Int: String]()
+        var pendingImageIndices = Set<Int>()
         var cacheDirectoryIdentifier: UUID?
         var cachePageIdentifiers = [Int: UUID]()
         var prefetchLimitsByIndex = [Int: Int]()
@@ -118,8 +119,17 @@ struct ReadingReducer {
             }
             imageURLLoadingStates[index] = .failed(error)
         }
-        mutating func markImageURLsFailed(_ error: AppError, indices: ClosedRange<Int>) {
-            indices.forEach { markImageURLFailed(error, index: $0) }
+        func missingIndices(inBatchOf index: Int) -> [Int] {
+            previewConfig.batchRange(index: index).filter {
+                $0 <= gallery.pageCount && imageURLs[$0] == nil
+            }
+        }
+        mutating func finishImageBatch(_ index: Int, error: AppError? = nil) {
+            for page in previewConfig.batchRange(index: index) {
+                pendingImageIndices.remove(page)
+                guard imageURLLoadingStates[page] == .loading, imageURLs[page] == nil else { continue }
+                imageURLLoadingStates[page] = error.map { .failed($0) } ?? .idle
+            }
         }
         mutating func resetRemoteImageLoadingState() {
             previewURLs = .init()
@@ -134,11 +144,13 @@ struct ReadingReducer {
             mpvKey = nil
             mpvImageKeys = .init()
             mpvSkipServerIdentifiers = .init()
+            pendingImageIndices.removeAll()
             forceRefreshID = .init()
         }
 
         // Image
-        func containerDataSource(setting: Setting, isLandscape: Bool = DeviceUtil.isLandscape) -> [Int] {
+        func containerDataSource(setting: Setting, isLandscape: Bool) -> [Int] {
+            guard gallery.pageCount > 0 else { return [] }
             let defaultData = Array(1...gallery.pageCount)
             guard isLandscape && setting.enablesDualPageMode
                     && setting.readingDirection != .vertical
@@ -151,7 +163,7 @@ struct ReadingReducer {
             return data
         }
         func imageContainerConfigs(
-            index: Int, setting: Setting, isLandscape: Bool = DeviceUtil.isLandscape
+            index: Int, setting: Setting, isLandscape: Bool
         ) -> ImageStackConfig {
             let direction = setting.readingDirection
             let isReversed = direction == .rightToLeft
@@ -307,7 +319,6 @@ struct ReadingReducer {
                     state.imageURLs[index] = state.networkImageURLs[index]
                     state.imageURLLoadingStates[index] = .idle
                     state.webImageLoadSuccessIndices.remove(index)
-                    state.forceRefreshID = .init()
                     return .run { [gid = state.gallery.id] _ in
                         await cacheClient.invalidatePage(
                             gid,
@@ -450,7 +461,9 @@ struct ReadingReducer {
                 }
                 state.previewURLs = galleryState.previewURLs
                 state.networkImageURLs = galleryState.imageURLs.filter { !$0.value.isFileURL }
-                state.imageURLs = state.networkImageURLs
+                state.imageURLs = state.networkImageURLs.merging(
+                    state.imageURLs.filter(\.value.isFileURL)
+                ) { _, local in local }
                 state.thumbnailURLs = galleryState.thumbnailURLs
                 state.originalImageURLs =  galleryState.originalImageURLs
                 state.readingProgress = galleryState.readingProgress
@@ -460,8 +473,11 @@ struct ReadingReducer {
             case .observeCache(let gid):
                 return .run { send in
                     let stream = await cacheClient.updates()
+                    var lastSnapshot: GalleryCacheImageSnapshot?
                     for await _ in stream {
                         let snapshot = await cacheClient.localImageSnapshot(gid)
+                        guard snapshot != lastSnapshot else { continue }
+                        lastSnapshot = snapshot
                         await send(.cachedImageURLsUpdated(snapshot))
                     }
                 }
@@ -491,9 +507,6 @@ struct ReadingReducer {
                 removedLocalIndices.forEach {
                     state.imageURLLoadingStates[$0] = .idle
                     state.webImageLoadSuccessIndices.remove($0)
-                }
-                if !removedLocalIndices.isEmpty {
-                    state.forceRefreshID = .init()
                 }
                 return .none
 
@@ -525,10 +538,12 @@ struct ReadingReducer {
                 return .none
 
             case .fetchImageURLs(let index):
-                guard state.imageURLs[index]?.isFileURL != true else { return .none }
+                guard index > 0, index <= state.gallery.pageCount,
+                      state.imageURLs[index] == nil else { return .none }
                 if state.mpvKey != nil {
                     return .send(.fetchMPVImageURL(index, false))
                 } else {
+                    state.pendingImageIndices.insert(index)
                     return .send(.fetchThumbnailURLs(index))
                 }
 
@@ -589,13 +604,11 @@ struct ReadingReducer {
 
             case .fetchThumbnailURLs(let index):
                 guard state.imageURLLoadingStates[index] != .loading,
-                      state.imageURLs[index]?.isFileURL != true,
+                      state.imageURLs[index] == nil,
                       let galleryURL = state.gallery.galleryURL
                 else { return .none }
-                state.previewConfig.batchRange(index: index).forEach {
-                    if state.imageURLs[$0]?.isFileURL != true {
-                        state.imageURLLoadingStates[$0] = .loading
-                    }
+                for page in state.missingIndices(inBatchOf: index) {
+                    state.imageURLLoadingStates[page] = .loading
                 }
                 let pageNum = state.previewConfig.pageNumber(index: index)
                 return .run { send in
@@ -605,14 +618,13 @@ struct ReadingReducer {
                 .cancellable(id: cancelID(.fetchThumbnailURLs, state: state))
 
             case .fetchThumbnailURLsDone(let index, let result):
-                let batchRange = state.previewConfig.batchRange(index: index)
                 switch result {
                 case .success(let thumbnailURLs):
                     guard !thumbnailURLs.isEmpty else {
-                        state.markImageURLsFailed(.notFound, indices: batchRange)
+                        state.finishImageBatch(index, error: .notFound)
                         return .none
                     }
-                    if let url = thumbnailURLs[index], urlClient.checkIfMPVURL(url) {
+                    if let url = thumbnailURLs.values.first(where: { urlClient.checkIfMPVURL($0) }) {
                         return .send(.fetchMPVKeys(index, url))
                     } else {
                         state.updateThumbnailURLs(thumbnailURLs)
@@ -622,18 +634,21 @@ struct ReadingReducer {
                         )
                     }
                 case .failure(let error):
-                    state.markImageURLsFailed(error, indices: batchRange)
+                    state.finishImageBatch(index, error: error)
                 }
                 return .none
 
             case .fetchNormalImageURLs(let index, let thumbnailURLs):
                 let unresolvedThumbnailURLs = thumbnailURLs.filter {
-                    state.imageURLs[$0.key]?.isFileURL != true
+                    state.imageURLs[$0.key] == nil && $0.key > 0 && $0.key <= state.gallery.pageCount
                 }
-                guard !unresolvedThumbnailURLs.isEmpty else { return .none }
+                guard !unresolvedThumbnailURLs.isEmpty else {
+                    state.finishImageBatch(index, error: .notFound)
+                    return .none
+                }
                 return .run { [unresolvedThumbnailURLs] send in
                     let response = await GalleryNormalImageURLsRequest(
-                        thumbnailURLs: unresolvedThumbnailURLs
+                        thumbnailURLs: unresolvedThumbnailURLs, index: index
                     )
                     .response()
                     await send(.fetchNormalImageURLsDone(index, response))
@@ -641,20 +656,19 @@ struct ReadingReducer {
                 .cancellable(id: cancelID(.fetchNormalImageURLs, state: state))
 
             case .fetchNormalImageURLsDone(let index, let result):
-                let batchRange = state.previewConfig.batchRange(index: index)
                 switch result {
                 case .success(let (imageURLs, originalImageURLs)):
-                    guard !imageURLs.isEmpty else {
-                        state.markImageURLsFailed(.notFound, indices: batchRange)
-                        return .none
+                    state.finishImageBatch(index, error: .notFound)
+                    let resolved = imageURLs.filter { state.imageURLs[$0.key] == nil && !$0.value.isFileURL }
+                    guard !resolved.isEmpty else { return .none }
+                    let originals = originalImageURLs.filter { resolved[$0.key] != nil }
+                    for page in resolved.keys {
+                        state.imageURLLoadingStates[page] = .idle
                     }
-                    batchRange.forEach {
-                        state.imageURLLoadingStates[$0] = .idle
-                    }
-                    state.updateImageURLs(imageURLs, originalImageURLs)
-                    return .send(.syncImageURLs(imageURLs, originalImageURLs))
+                    state.updateImageURLs(resolved, originals)
+                    return .send(.syncImageURLs(resolved, originals))
                 case .failure(let error):
-                    state.markImageURLsFailed(error, indices: batchRange)
+                    state.finishImageBatch(index, error: error)
                 }
                 return .none
 
@@ -711,28 +725,27 @@ struct ReadingReducer {
                 case .success(let (mpvKey, mpvImageKeys)):
                     let pageCount = state.gallery.pageCount
                     guard mpvImageKeys.count == pageCount else {
-                        state.markImageURLsFailed(.notFound, indices: batchRange)
+                        state.finishImageBatch(index, error: .notFound)
                         return .none
                     }
-                    batchRange.forEach {
-                        state.imageURLLoadingStates[$0] = .idle
-                    }
+                    let requested = state.pendingImageIndices.filter(batchRange.contains).union([index])
+                    state.finishImageBatch(index)
                     state.mpvKey = mpvKey
                     state.mpvImageKeys = mpvImageKeys
                     return .merge(
-                        Array(1...min(3, max(1, pageCount))).map {
+                        requested.sorted().map {
                             .send(.fetchMPVImageURL($0, false))
                         }
                     )
                 case .failure(let error):
-                    state.markImageURLsFailed(error, indices: batchRange)
+                    state.finishImageBatch(index, error: error)
                 }
                 return .none
 
             case .fetchMPVImageURL(let index, let isRefresh):
                 guard let gidInteger = Int(state.gallery.id), let mpvKey = state.mpvKey,
                       let mpvImageKey = state.mpvImageKeys[index],
-                      state.imageURLs[index]?.isFileURL != true,
+                      state.imageURLs[index] == nil || (isRefresh && state.imageURLs[index]?.isFileURL != true),
                       state.imageURLLoadingStates[index] != .loading
                 else { return .none }
                 state.imageURLLoadingStates[index] = .loading

@@ -187,7 +187,7 @@
 "general_setting_view.title.redirects_links_to_the_selected_host" = "Redirects links to the selected host";
 "general_setting_view.title.detects_links_from_clipboard" = "Detects links from the clipboard";
 "general_setting_view.title.background_blur_radius" = "Background blur radius";
-"general_setting_view.title.enables_system_content_search" = "Show recent and cached galleries in Spotlight";
+"general_setting_view.title.enables_system_content_search" = "Show recent and downloaded galleries in Spotlight";
 "general_setting_view.title.displays_covers_in_system_search" = "Show gallery covers in system results";
 "general_setting_view.title.enables_visual_search" = "Allow matching galleries from screenshots";
 "general_setting_view.description.system_search_privacy" = "Titles may be sensitive. System search and visual matching remain off until you enable them.";
@@ -914,51 +914,51 @@
 "enum.browsing_country.name.zimbabwe" = "Zimbabwe";
 
 // Cache
-"tab_item.title.cache" = "Cache";
-"enum.setting_state_route.value.cache" = "Cache";
+"tab_item.title.cache" = "Downloads";
+"enum.setting_state_route.value.cache" = "Downloads";
 
-"cache_setting_view.title.cache" = "Cache";
-"cache_setting_view.title.image_quality" = "Image quality";
+"cache_setting_view.title.cache" = "Downloads";
+"cache_setting_view.title.image_quality" = "Download quality";
 "cache_setting_view.title.concurrent_downloads" = "Concurrent downloads";
 "cache_setting_view.title.allows_cellular_access" = "Use cellular data";
-"cache_setting_view.title.resumes_automatically" = "Resume unfinished caches at launch";
+"cache_setting_view.title.resumes_automatically" = "Resume unfinished downloads at launch";
 "cache_setting_view.title.location" = "Files folder";
-"cache_setting_view.title.refresh_library" = "Refresh Cache Library";
+"cache_setting_view.title.refresh_library" = "Refresh Downloads";
 "cache_setting_view.section.title.download" = "Download";
 "cache_setting_view.section.title.storage" = "Storage";
-"cache_setting_view.section.footer.download" = "Original images use more storage. Changes apply to newly cached galleries.";
-"cache_setting_view.section.footer.storage" = "Cached pages are available in Files > On My iPhone > EhPanda > Downloads. Refresh to sync compatible folders added or removed in Files, including JHenTai downloads.";
+"cache_setting_view.section.footer.download" = "Original images use more storage. Changes apply to new downloads.";
+"cache_setting_view.section.footer.storage" = "Downloaded pages are available in Files > On My iPhone > EhPanda > Downloads. Refresh to sync compatible folders added or removed in Files, including JHenTai downloads.";
 "cache_setting_view.value.standard" = "Standard";
 "cache_setting_view.value.original" = "Original";
 
-"cache_view.title.cache" = "Cache";
-"cache_view.empty.title.cache" = "No Cached Galleries";
-"cache_view.empty.description.cache" = "Cache a gallery from the menu on its details page.";
-"cache_view.search.prompt.cache" = "Search cached galleries";
+"cache_view.title.cache" = "Downloads";
+"cache_view.empty.title.cache" = "No Downloads";
+"cache_view.empty.description.cache" = "Download a gallery from the menu on its details page.";
+"cache_view.search.prompt.cache" = "Search downloads";
 "cache_view.section.title.in_progress" = "In Progress";
-"cache_view.section.title.completed" = "Cached";
+"cache_view.section.title.completed" = "Downloaded";
 "cache_view.button.pause" = "Pause";
 "cache_view.button.resume" = "Resume";
 "cache_view.button.retry" = "Retry";
-"cache_view.button.delete" = "Delete Cache";
-"cache_view.button.delete_all" = "Delete All Caches";
+"cache_view.button.delete" = "Delete Download";
+"cache_view.button.delete_all" = "Delete All Downloads";
 "cache_view.button.resume_all" = "Resume All";
 "cache_view.button.pause_all" = "Pause All";
-"cache_view.button.more" = "More Cache Actions";
+"cache_view.button.more" = "More Download Actions";
 "cache_view.status.queued" = "Queued";
 "cache_view.status.resolving" = "Resolving pages";
-"cache_view.status.downloading" = "Caching";
+"cache_view.status.downloading" = "Downloading";
 "cache_view.status.paused" = "Paused";
-"cache_view.status.completed" = "Cached";
-"cache_view.status.failed" = "Failed";
-"cache_view.value.pages" = "%@ of %@ pages";
-"cache_view.confirmation.delete_all.title" = "Delete all cached galleries?";
+"cache_view.status.completed" = "Downloaded";
+"cache_view.status.failed" = "Download failed";
+"cache_view.value.pages" = "%@ of %@ pages downloaded";
+"cache_view.confirmation.delete_all.title" = "Delete all downloaded galleries?";
 "cache_view.confirmation.delete_all.message" = "The downloaded image files will also be removed from Files.";
 
-"detail_view.cache.button.cache" = "Cache Gallery";
-"detail_view.cache.button.remove" = "Remove Cache";
-"detail_view.cache.status.cached" = "Cached";
-"detail_view.cache.confirmation.delete.title" = "Remove this cached gallery?";
+"detail_view.cache.button.cache" = "Download Gallery";
+"detail_view.cache.button.remove" = "Delete Download";
+"detail_view.cache.status.cached" = "Downloaded";
+"detail_view.cache.confirmation.delete.title" = "Delete this downloaded gallery?";
 "detail_view.cache.confirmation.delete.message" = "The downloaded image files will also be removed from Files.";
 
 "tab_item.title.more" = "All";
@@ -969,6 +969,26 @@
 "navigation_editor.button.cancel" = "Cancel";
 "navigation_editor.replace.title" = "Replace a tab with %@";
 
+// MARK: Download Groups
+"download_groups.all" = "All Downloads";
+"download_groups.ungrouped" = "Ungrouped";
+"download_groups.filter" = "Filter by Group";
+"download_groups.manage" = "Manage Groups";
+"download_groups.create" = "New Group";
+"download_groups.name" = "Group name";
+"download_groups.rename" = "Rename Group";
+"download_groups.save" = "Save";
+"download_groups.delete" = "Delete Group";
+"download_groups.delete_message" = "Galleries in this group will become ungrouped. Downloaded files will be kept.";
+"download_groups.move" = "Move to Group";
+"download_groups.organize" = "Organize Downloads";
+"download_groups.select_all" = "Select All";
+"download_groups.empty" = "No Downloads in This Group";
+"download_groups.error.title" = "Could Not Update Groups";
+"download_groups.error.invalid_name" = "Enter a group name of 1 to 80 characters.";
+"download_groups.error.duplicate_name" = "A group with this name already exists.";
+"download_groups.error.missing_group" = "This group no longer exists.";
+"download_groups.error.storage" = "Group data could not be read or saved. Your existing groups and downloads have been kept.";
 // MARK: App Intents
 "Gallery" = "Gallery";
 "Section" = "Section";
@@ -976,7 +996,7 @@
 "Popular" = "Popular";
 "History" = "History";
 "Favorites" = "Favorites";
-"Cache" = "Cache";
+"Cache" = "Downloads";
 "Search" = "Search";
 "Settings" = "Settings";
 "Open Section" = "Open Section";
@@ -989,12 +1009,12 @@
 "Continue reading a recent gallery in EhPanda." = "Continue reading a recent gallery in EhPanda.";
 "There is no recent gallery to continue." = "There is no recent gallery to continue.";
 "Continuing %@." = "Continuing %@.";
-"Refresh Cache Library" = "Refresh Cache Library";
-"Synchronize the EhPanda cache library with files on disk." = "Synchronize the EhPanda cache library with files on disk.";
-"The cache library now contains %lld galleries." = "The cache library now contains %lld galleries.";
+"Refresh Cache Library" = "Refresh Downloads";
+"Synchronize the EhPanda cache library with files on disk." = "Synchronize EhPanda downloads with files on disk.";
+"The cache library now contains %lld galleries." = "Downloads now contains %lld galleries.";
 "Search Galleries from Image" = "Search Galleries from Image";
-"Open Cache" = "Open Cache";
-"Refresh Cache" = "Refresh Cache";
+"Open Cache" = "Open Downloads";
+"Refresh Cache" = "Refresh Downloads";
 "Navigate" = "Navigate";
 "Refresh" = "Refresh";
 "Open in New Window" = "Open in New Window";

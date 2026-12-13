@@ -12,7 +12,7 @@ import ComposableArchitecture
 struct CacheClient {
     let items: () async -> [GalleryCacheItem]
     let updates: () async -> AsyncStream<[GalleryCacheItem]>
-    let refresh: () async -> Void
+    let refresh: () async -> Bool
     let item: (String) async -> GalleryCacheItem?
     let enqueue: (Gallery, GalleryDetail, CacheDownloadOptions) async -> Void
     let pause: (String) async -> Void
@@ -30,7 +30,7 @@ extension CacheClient {
     static let live: Self = .init(
         items: { await GalleryCacheManager.shared.allItems() },
         updates: { await GalleryCacheManager.shared.updates() },
-        refresh: { await GalleryCacheManager.shared.refresh() },
+        refresh: { await GalleryCacheManager.shared.refresh(manual: true) },
         item: { await GalleryCacheManager.shared.item(gid: $0) },
         enqueue: {
             let operation = await GalleryCacheManager.shared.enqueue(
@@ -93,7 +93,7 @@ extension CacheClient {
     static let noop: Self = .init(
         items: { [] },
         updates: { AsyncStream { $0.finish() } },
-        refresh: {},
+        refresh: { true },
         item: { _ in nil },
         enqueue: { _, _, _ in },
         pause: { _ in },
@@ -121,13 +121,115 @@ extension DependencyValues {
     }
 }
 
-private struct GalleryCacheOperation {
+struct DownloadGroupsClient {
+    var updates: () async -> AsyncStream<Result<DownloadGroupLibrary, DownloadGroupError>>
+    var mutate: (DownloadGroupMutation) async throws -> Void
+}
+
+extension DownloadGroupsClient: DependencyKey {
+    static let liveValue = Self(
+        updates: { await DownloadGroupStore.shared.updates() },
+        mutate: { try await DownloadGroupStore.shared.mutate($0) }
+    )
+    static let testValue = Self(
+        updates: { AsyncStream { $0.yield(.success(.init())); $0.finish() } },
+        mutate: { _ in }
+    )
+    static let previewValue = testValue
+}
+
+extension DependencyValues {
+    var downloadGroupsClient: DownloadGroupsClient {
+        get { self[DownloadGroupsClient.self] }
+        set { self[DownloadGroupsClient.self] = newValue }
+    }
+}
+
+actor DownloadGroupStore {
+    static let shared = DownloadGroupStore(
+        fileURL: FileUtil.url(for: .applicationSupportDirectory)?
+            .appendingPathComponent("DownloadGroups-v1.json")
+    )
+
+    private let fileURL: URL?
+    private var library: DownloadGroupLibrary?
+    private var continuations = [
+        UUID: AsyncStream<Result<DownloadGroupLibrary, DownloadGroupError>>.Continuation
+    ]()
+
+    init(fileURL: URL?) {
+        self.fileURL = fileURL
+    }
+
+    func snapshot() throws -> DownloadGroupLibrary {
+        if let library { return library }
+        guard let fileURL else { throw DownloadGroupError.storage }
+        do {
+            let loaded: DownloadGroupLibrary
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                loaded = try JSONDecoder().decode(
+                    DownloadGroupLibrary.self, from: Data(contentsOf: fileURL)
+                )
+                let ids = Set(loaded.groups.map(\.id))
+                guard loaded.schemaVersion == 1, ids.count == loaded.groups.count,
+                      loaded.assignments.values.allSatisfy({ ids.contains($0) })
+                else { throw DownloadGroupError.storage }
+            } else {
+                loaded = .init()
+            }
+            library = loaded
+            return loaded
+        } catch {
+            // Never overwrite unreadable user metadata with an empty library.
+            throw DownloadGroupError.storage
+        }
+    }
+
+    func updates() -> AsyncStream<Result<DownloadGroupLibrary, DownloadGroupError>> {
+        let result: Result<DownloadGroupLibrary, DownloadGroupError>
+        do {
+            result = .success(try snapshot())
+        } catch {
+            result = .failure(.storage)
+        }
+        let id = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            continuations[id] = continuation
+            continuation.yield(result)
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeContinuation(id) }
+            }
+        }
+    }
+
+    func mutate(_ mutation: DownloadGroupMutation) throws {
+        var updated = try snapshot()
+        try updated.apply(mutation)
+        guard let fileURL else { throw DownloadGroupError.storage }
+        do {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try JSONEncoder().encode(updated).write(to: fileURL, options: .atomic)
+        } catch {
+            throw DownloadGroupError.storage
+        }
+        library = updated
+        continuations.values.forEach { $0.yield(.success(updated)) }
+    }
+
+    private func removeContinuation(_ id: UUID) {
+        continuations.removeValue(forKey: id)
+    }
+}
+
+struct GalleryCacheOperation {
     let gid: String
     let id: UUID
     let options: CacheDownloadOptions
 }
 
-private enum GalleryCacheOperationEvent {
+enum GalleryCacheOperationEvent {
     case progress(GalleryCacheItem)
     case finished(success: Bool)
 }
@@ -153,7 +255,33 @@ private func startUserInitiatedCacheOperations(
 
 private enum GalleryCacheManagerError: Error {
     case invalidMetadata
+    case requestRejected(Int)
     case page(index: Int, underlying: Error)
+}
+
+enum GalleryPageFile {
+    static func destination(
+        in directory: URL, item: GalleryCacheItem, index: Int, extension fileExtension: String
+    ) throws -> URL {
+        guard index > 0, index <= item.pageCount, item.pageFiles[index] == nil else {
+            throw GalleryCacheManagerError.invalidMetadata
+        }
+        let zeroBased = FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent(JHenTaiCacheImporter.metadataFileName).path
+        )
+        let number = zeroBased ? index - 1 : index
+        var stem = String(format: "%0*d", max(String(item.pageCount).count, 3), number)
+        // Extra leading zeros keep the number recoverable even without a manifest.
+        while stem.count <= 32 {
+            let name = "\(stem).\(fileExtension)"
+            let url = directory.appendingPathComponent(name)
+            if !item.pageFiles.values.contains(name), !FileManager.default.fileExists(atPath: url.path) {
+                return url
+            }
+            stem = "0" + stem
+        }
+        throw CocoaError(.fileWriteFileExists)
+    }
 }
 
 struct JHenTaiCacheImporter {
@@ -433,7 +561,7 @@ private extension JHenTaiCacheImporter {
     }
 }
 
-private final class DownloadedCachePage: @unchecked Sendable {
+final class DownloadedCachePage: @unchecked Sendable {
     let index: Int
     let sourceURL: URL
     let response: URLResponse
@@ -459,6 +587,327 @@ private final class DownloadedCachePage: @unchecked Sendable {
 
     deinit {
         try? FileManager.default.removeItem(at: temporaryFileURL)
+    }
+}
+
+struct GalleryPageDownloader {
+    let session: URLSession
+    let concurrency: Int
+
+    private enum Source: Sendable {
+        case direct(URL, URL?)
+        case normal(URL, skip: String? = nil)
+        case mpv(gid: Int, key: String, imageKey: String, skip: String? = nil)
+    }
+
+    private enum Outcome {
+        case downloaded(DownloadedCachePage)
+        case failed(Int, Error, Source?)
+    }
+
+    func downloadMissingPages(
+        of item: GalleryCacheItem,
+        store: (DownloadedCachePage) async throws -> Void
+    ) async throws {
+        guard GalleryCacheItem.isValidPageCount(item.pageCount), concurrency > 0 else {
+            throw GalleryCacheManagerError.invalidMetadata
+        }
+        var pending = (1...item.pageCount).filter { item.pageFiles[$0] == nil }
+        var sources = [Int: Source]()
+        for index in pending {
+            if let url = item.remoteImageURLs[index] {
+                sources[index] = .direct(url, item.originalImageURLs[index])
+            }
+        }
+
+        // Resolve short-lived image links only when a worker is ready to use them.
+        for attempt in 0..<3 {
+            guard !pending.isEmpty else { return }
+            try Task.checkCancellation()
+            if attempt > 0 {
+                try await Task.sleep(for: .milliseconds(500 * attempt))
+            }
+            let missing = pending.filter { sources[$0] == nil }
+            if !missing.isEmpty {
+                let found = try await pageSources(for: missing, item: item)
+                sources.merge(found) { _, new in new }
+            }
+            let failures = try await downloadPass(
+                indices: pending, sources: sources, quality: item.imageQuality, store: store
+            )
+            pending = pending.filter { failures[$0] != nil }
+            guard let first = pending.first, let failure = failures[first] else { return }
+            if attempt == 2 {
+                throw GalleryCacheManagerError.page(index: first, underlying: failure.error)
+            }
+            for (index, failure) in failures {
+                if case .direct = failure.retry, item.gallery.galleryURL != nil {
+                    sources[index] = nil
+                } else {
+                    sources[index] = failure.retry
+                }
+            }
+        }
+    }
+
+    private func pageSources(for indices: [Int], item: GalleryCacheItem) async throws -> [Int: Source] {
+        guard let galleryURL = item.gallery.galleryURL, let gid = Int(item.id),
+              let last = indices.last else { throw GalleryCacheManagerError.invalidMetadata }
+        let wanted = Set(indices)
+        var sources = [Int: Source]()
+        var highest = 0
+        for pageNumber in 0..<max(item.pageCount / 5 + 5, 10) {
+            try Task.checkCancellation()
+            let thumbnails = try await fetchThumbnailURLs(galleryURL: galleryURL, pageNumber: pageNumber)
+            if let mpvURL = thumbnails.values.first(where: { URLClient.live.checkIfMPVURL($0) }) {
+                let (key, imageKeys) = try await fetchMPVKeys(mpvURL: mpvURL)
+                for index in indices {
+                    if let imageKey = imageKeys[index] {
+                        sources[index] = .mpv(gid: gid, key: key, imageKey: imageKey)
+                    }
+                }
+                break
+            }
+            guard let next = thumbnails.keys.max(), next > highest else { break }
+            highest = next
+            for (index, url) in thumbnails where wanted.contains(index) {
+                sources[index] = .normal(url)
+            }
+            if highest >= last { break }
+        }
+        return sources
+    }
+
+    private func downloadPass(
+        indices: [Int],
+        sources: [Int: Source],
+        quality: CacheImageQuality,
+        store: (DownloadedCachePage) async throws -> Void
+    ) async throws -> [Int: (error: Error, retry: Source?)] {
+        try await withThrowingTaskGroup(of: Outcome.self) { group in
+            var failures = [Int: (error: Error, retry: Source?)]()
+            var iterator = indices.makeIterator()
+            var consecutiveFailures = 0
+            var refreshDirectLinks = false
+            // Refill each freed slot immediately, even if another host is stalling.
+            var running = 0
+            while true {
+                try Task.checkCancellation()
+                while running < concurrency, let index = iterator.next() {
+                    let source = sources[index]
+                    if refreshDirectLinks, case .direct = source {
+                        failures[index] = (URLError(.badServerResponse), source)
+                        continue
+                    }
+                    group.addTask {
+                        do {
+                            guard let source else { throw AppError.notFound }
+                            return try await download(index: index, source: source, quality: quality)
+                        } catch {
+                            try Task.checkCancellation()
+                            if Self.isTerminal(error) { throw error }
+                            return .failed(index, error, source)
+                        }
+                    }
+                    running += 1
+                }
+                guard let outcome = try await group.next() else { break }
+                running -= 1
+                try Task.checkCancellation()
+                switch outcome {
+                case .downloaded(let page):
+                    try await store(page)
+                    consecutiveFailures = 0
+                case .failed(let index, let error, let retry):
+                    failures[index] = (error, retry)
+                    consecutiveFailures += 1
+                    if consecutiveFailures >= max(8, concurrency * 2) {
+                        if case .direct = sources[index] {
+                            refreshDirectLinks = true
+                            consecutiveFailures = 0
+                            continue
+                        }
+                        throw GalleryCacheManagerError.page(index: index, underlying: error)
+                    }
+                }
+            }
+            return failures
+        }
+    }
+
+    private func download(
+        index: Int, source: Source, quality: CacheImageQuality
+    ) async throws -> Outcome {
+        try Task.checkCancellation()
+        let standard: URL
+        let original: URL?
+        let retry: Source
+        switch source {
+        case .direct(let url, let originalURL):
+            (standard, original) = (url, originalURL)
+            retry = source
+        case .normal(let thumbnail, let skip):
+            let url = skip.map { thumbnail.appending(queryItems: [.skipServerIdentifier: $0]) } ?? thumbnail
+            let data = try await fetchData(URLRequest(url: url))
+            let document = try Kanna.HTML(html: data, encoding: .utf8)
+            (_, standard, original) = try Parser.parseGalleryNormalImageURL(doc: document, index: index)
+            retry = .normal(thumbnail, skip: try? Parser.parseSkipServerIdentifier(doc: document))
+        case .mpv(let gid, let key, let imageKey, let skip):
+            let server: String?
+            (standard, original, server) = try await fetchMPVImageURL(
+                gid: gid, index: index, mpvKey: key, mpvImageKey: imageKey, skip: skip
+            )
+            retry = .mpv(gid: gid, key: key, imageKey: imageKey, skip: server)
+        }
+
+        if quality == .original, let original, original != standard {
+            do {
+                return .downloaded(try await Self.downloadFile(index: index, url: original, session: session))
+            } catch {
+                try Task.checkCancellation()
+                if Self.isTerminal(error) { throw error }
+            }
+        }
+        do {
+            return .downloaded(try await Self.downloadFile(index: index, url: standard, session: session))
+        } catch {
+            try Task.checkCancellation()
+            if Self.isTerminal(error) { throw error }
+            return .failed(index, error, retry)
+        }
+    }
+
+    private static func isTerminal(_ error: Error) -> Bool {
+        if case GalleryCacheManagerError.requestRejected = error { return true }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff,
+                 .cannotWriteToFile, .cannotCreateFile, .cancelled:
+                return true
+            default:
+                return false
+            }
+        }
+        return (error as? CocoaError)?.code == .fileWriteOutOfSpace
+    }
+
+    private static func validate(_ response: URLResponse) throws {
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        switch http.statusCode {
+        case 200..<300: return
+        case 401, 429, 509: throw GalleryCacheManagerError.requestRejected(http.statusCode)
+        default: throw URLError(.badServerResponse)
+        }
+    }
+
+    static func downloadFile(
+        index: Int,
+        url: URL,
+        session: URLSession
+    ) async throws -> DownloadedCachePage {
+        try Task.checkCancellation()
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil
+        else { throw URLError(.badURL) }
+        let (temporaryFileURL, response) = try await session.download(from: url)
+        var transfersTemporaryFileOwnership = false
+        defer {
+            if !transfersTemporaryFileOwnership {
+                try? FileManager.default.removeItem(at: temporaryFileURL)
+            }
+        }
+        try Task.checkCancellation()
+        try validate(response)
+        guard let resourceValues = try? temporaryFileURL.resourceValues(
+            forKeys: [.fileSizeKey, .isRegularFileKey]
+        ),
+              resourceValues.isRegularFile == true,
+              let fileSize = resourceValues.fileSize,
+              fileSize > 0
+        else { throw AppError.notFound }
+        guard response.mimeType?.lowercased().hasPrefix("image/") != false,
+              let source = CGImageSourceCreateWithURL(temporaryFileURL as CFURL, nil),
+              CGImageSourceGetCount(source) > 0,
+              CGImageSourceGetStatus(source) == .statusComplete
+        else { throw URLError(.cannotDecodeContentData) }
+        let download = DownloadedCachePage(
+            index: index,
+            sourceURL: url,
+            response: response,
+            temporaryFileURL: temporaryFileURL,
+            byteCount: Int64(fileSize),
+            typeIdentifier: CGImageSourceGetType(source) as String?
+        )
+        transfersTemporaryFileOwnership = true
+        return download
+    }
+
+    private func fetchThumbnailURLs(
+        galleryURL: URL,
+        pageNumber: Int
+    ) async throws -> [Int: URL] {
+        let url = URLUtil.detailPage(url: galleryURL, pageNum: pageNumber)
+        let data = try await fetchData(URLRequest(url: url), attempts: 3)
+        let document = try Kanna.HTML(html: data, encoding: .utf8)
+        return try Parser.parseThumbnailURLs(doc: document)
+    }
+
+    private func fetchMPVKeys(
+        mpvURL: URL
+    ) async throws -> (String, [Int: String]) {
+        let data = try await fetchData(URLRequest(url: mpvURL), attempts: 3)
+        let document = try Kanna.HTML(html: data, encoding: .utf8)
+        return try Parser.parseMPVKeys(doc: document)
+    }
+
+    private func fetchMPVImageURL(
+        gid: Int,
+        index: Int,
+        mpvKey: String,
+        mpvImageKey: String,
+        skip: String?
+    ) async throws -> (URL, URL?, String?) {
+        var params: [String: Any] = [
+            "method": "imagedispatch",
+            "gid": gid,
+            "page": index,
+            "imgkey": mpvImageKey,
+            "mpvkey": mpvKey
+        ]
+        if let skip { params["nl"] = skip }
+        var request = URLRequest(url: Defaults.URL.api)
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: params)
+
+        let data = try await fetchData(request)
+        guard let dictionary = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let imageURLString = dictionary["i"] as? String,
+              let imageURL = URL(string: imageURLString)
+        else { throw AppError.parseFailed }
+
+        let originalImageURL = (dictionary["lf"] as? String).map {
+            Defaults.URL.host.appendingPathComponent($0)
+        }
+        let server = (dictionary["s"] as? String) ?? (dictionary["s"] as? Int)?.description
+        return (imageURL, originalImageURL, server)
+    }
+
+    private func fetchData(_ request: URLRequest, attempts: Int = 1) async throws -> Data {
+        guard let url = request.url, let scheme = url.scheme?.lowercased(),
+              ["http", "https"].contains(scheme), url.host != nil else { throw URLError(.badURL) }
+        for attempt in 1...attempts {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await session.data(for: request)
+                try Self.validate(response)
+                guard !data.isEmpty else { throw AppError.notFound }
+                return data
+            } catch {
+                try Task.checkCancellation()
+                if attempt == attempts || Self.isTerminal(error) { throw error }
+                try await Task.sleep(for: .milliseconds(500 * attempt))
+            }
+        }
+        throw AppError.notFound
     }
 }
 
@@ -638,8 +1087,9 @@ private enum ManagedCacheDirectoryResolution {
     case conflict
 }
 
-private actor GalleryCacheManager {
+actor GalleryCacheManager {
     static let shared = GalleryCacheManager()
+    private init() {}
     private static let maximumManifestByteCount = 16 * 1024 * 1024
     private static let maximumLibraryIndexByteCount = 64 * 1024 * 1024
 
@@ -665,6 +1115,7 @@ private actor GalleryCacheManager {
     private var localImageURLsByGID = [String: [Int: URL]]()
     private var managedDirectoriesByGID = [String: [URL: ManagedCacheDirectory]]()
     private var needsRefresh = false
+    private var deferredManualGIDs = Set<String>()
     private var continuations = [UUID: AsyncStream<[GalleryCacheItem]>.Continuation]()
     private var directoryPresenter: GalleryCacheDirectoryPresenter?
     private var directoryRefreshTask: Task<Void, Never>?
@@ -788,17 +1239,17 @@ private actor GalleryCacheManager {
         }
     }
 
-    func refresh() {
+    @discardableResult
+    func refresh(manual: Bool = false) -> Bool {
         loadItemsIfNeeded()
-        guard tasks.isEmpty,
-              pendingGIDs.isEmpty,
-              operationGIDsByID.isEmpty
-        else {
-            needsRefresh = true
-            return
-        }
-        _ = reconcileLibrary()
+        let busy = Set(tasks.keys).union(pendingGIDs).union(operationGIDsByID.values)
+        needsRefresh = !busy.isEmpty
+        if manual { deferredManualGIDs.formUnion(busy) }
+        guard manual || busy.isEmpty else { return false }
+        guard reconcileLibrary(preserving: busy) else { return false }
+        deferredManualGIDs.formIntersection(busy)
         publish()
+        return true
     }
 
     func enqueue(
@@ -1117,7 +1568,7 @@ private actor GalleryCacheManager {
     }
 
     private func finishOperation(_ operationID: UUID, success: Bool) {
-        guard operationGIDsByID[operationID] != nil else { return }
+        guard let gid = operationGIDsByID[operationID] else { return }
         let wasPrioritized = prioritizedOperationIDs.remove(operationID) != nil
         let shouldDiscardOutcome = discardedOutcomeOperationIDs.remove(operationID) != nil
         if let subscribers = operationContinuations.removeValue(forKey: operationID) {
@@ -1129,6 +1580,9 @@ private actor GalleryCacheManager {
             operationOutcomes[operationID] = success
         }
         operationGIDsByID.removeValue(forKey: operationID)
+        if operationIDsByGID[gid] == operationID {
+            operationIDsByGID.removeValue(forKey: gid)
+        }
         performDeferredRefreshIfPossible()
     }
 
@@ -1154,7 +1608,8 @@ private actor GalleryCacheManager {
 
         indexedDirectories = index.directories.reduce(into: [:]) { result, element in
             let (folderName, entry) = element
-            guard let item = normalizedIndexedItem(entry.item, folderName: folderName)
+            guard Set(entry.item.pageFiles.values).count == entry.item.pageFiles.count,
+                  let item = normalizedIndexedItem(entry.item, folderName: folderName)
             else { return }
             result[folderName] = .init(
                 fingerprint: entry.fingerprint,
@@ -1169,7 +1624,7 @@ private actor GalleryCacheManager {
     }
 
     @discardableResult
-    private func reconcileLibrary() -> Bool {
+    private func reconcileLibrary(preserving busy: Set<String> = []) -> Bool {
         guard let rootURL = prepareRootDirectory(),
               let directoryURLs = try? FileManager.default.contentsOfDirectory(
                 at: rootURL,
@@ -1184,15 +1639,16 @@ private actor GalleryCacheManager {
         ensureDirectoryPresenter(for: rootURL)
 
         let previousDirectories = indexedDirectories
-        var reconciledDirectories = [
-            String: GalleryCacheLibraryIndex.DirectoryEntry
-        ]()
-        var reconciledManagedDirectories = [
-            String: [URL: ManagedCacheDirectory]
-        ]()
+        // A manual refresh can import other folders while a long download owns its files.
+        var reconciledDirectories = previousDirectories.filter { busy.contains($0.value.item.id) }
+        var reconciledManagedDirectories = managedDirectoriesByGID.filter { busy.contains($0.key) }
+        let busyFolders = Set(reconciledDirectories.keys)
+            .union(reconciledManagedDirectories.values.flatMap { $0.keys.map(\.lastPathComponent) })
+            .union(busy.compactMap { storedItems[$0]?.folderName })
 
         for directoryURL in directoryURLs {
             let standardizedDirectoryURL = directoryURL.standardizedFileURL
+            guard !busyFolders.contains(standardizedDirectoryURL.lastPathComponent) else { continue }
             guard let resourceValues = try? standardizedDirectoryURL.resourceValues(
                 forKeys: [
                     .isDirectoryKey,
@@ -1209,7 +1665,9 @@ private actor GalleryCacheManager {
 
             let folderName = standardizedDirectoryURL.lastPathComponent
             let item: GalleryCacheItem
+            // A later progress write may have refreshed the fingerprint after an external edit.
             if let previousEntry = previousDirectories[folderName],
+               !deferredManualGIDs.contains(previousEntry.item.id),
                previousEntry.fingerprint == initialFingerprint,
                let indexedItem = normalizedIndexedItem(
                 previousEntry.item,
@@ -1225,7 +1683,8 @@ private actor GalleryCacheManager {
                 continue
             }
 
-            guard let directoryIdentifier = item.directoryIdentifier,
+            guard !busy.contains(item.id),
+                  let directoryIdentifier = item.directoryIdentifier,
                   let finalFingerprint = GalleryCacheDirectoryFingerprint.capture(
                     at: standardizedDirectoryURL
                   )
@@ -1244,7 +1703,7 @@ private actor GalleryCacheManager {
 
         indexedDirectories = reconciledDirectories
         managedDirectoriesByGID = reconciledManagedDirectories
-        rebuildStoredItems()
+        rebuildStoredItems(preserving: busy)
         didReconcileLibrary = true
         writeLibraryIndexNow()
         return true
@@ -1345,10 +1804,10 @@ private actor GalleryCacheManager {
         return item
     }
 
-    private func rebuildStoredItems() {
-        storedItems.removeAll()
-        localImageURLsByGID.removeAll()
-        for entry in indexedDirectories.values {
+    private func rebuildStoredItems(preserving busy: Set<String> = []) {
+        storedItems = storedItems.filter { busy.contains($0.key) }
+        localImageURLsByGID = localImageURLsByGID.filter { busy.contains($0.key) }
+        for entry in indexedDirectories.values where !busy.contains(entry.item.id) {
             let item = entry.item
             let shouldUseItem: Bool
             if let existing = storedItems[item.id] {
@@ -1725,9 +2184,9 @@ private actor GalleryCacheManager {
                         item.status = .paused
                     }
                 } else {
-                    if case GalleryCacheManagerError.page(_, _) = error {
-                        item.remoteImageURLs.removeAll()
-                        item.originalImageURLs.removeAll()
+                    if case let GalleryCacheManagerError.page(index, _) = error {
+                        item.remoteImageURLs.removeValue(forKey: index)
+                        item.originalImageURLs.removeValue(forKey: index)
                     }
                     item.status = .failed
                     item.errorDescription = errorDescription(error)
@@ -1767,17 +2226,14 @@ private actor GalleryCacheManager {
             configuration.protocolClasses = [DFURLProtocol.self]
                 + (configuration.protocolClasses ?? [])
         }
-        configuration.timeoutIntervalForRequest = 60
-        configuration.timeoutIntervalForResource = 300
-        configuration.waitsForConnectivity = true
+        configuration.timeoutIntervalForRequest = 25
+        configuration.timeoutIntervalForResource = 120
+        configuration.waitsForConnectivity = false
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
 
         try await cacheCoverIfNeeded(gid: gid, session: session)
         try Task.checkCancellation()
-        try await resolveImageURLs(gid: gid, options: options, session: session)
-        try Task.checkCancellation()
-
         try setStatus(.downloading, gid: gid)
         try await downloadPages(gid: gid, options: options, session: session)
         try Task.checkCancellation()
@@ -1817,7 +2273,7 @@ private actor GalleryCacheManager {
         else { return }
 
         do {
-            let download = try await downloadFile(index: 0, url: coverURL, session: session)
+            let download = try await GalleryPageDownloader.downloadFile(index: 0, url: coverURL, session: session)
             try Task.checkCancellation()
             guard var updatedItem = storedItems[gid] else {
                 throw GalleryCacheManagerError.invalidMetadata
@@ -1843,294 +2299,37 @@ private actor GalleryCacheManager {
         }
     }
 
-    private func resolveImageURLs(
-        gid: String,
-        options: CacheDownloadOptions,
-        session: URLSession
-    ) async throws {
-        guard let initialItem = storedItems[gid],
-              let galleryURL = initialItem.gallery.galleryURL
-        else { throw GalleryCacheManagerError.invalidMetadata }
-        if hasAllRemoteImageURLs(initialItem) {
-            return
-        }
-
-        var pageNumber = 0
-        let maximumPageRequests = max(initialItem.pageCount / 5 + 5, 10)
-        while let item = storedItems[gid], !hasAllRemoteImageURLs(item) {
-            try Task.checkCancellation()
-            guard pageNumber < maximumPageRequests else { throw AppError.notFound }
-
-            let thumbnailURLs = try await fetchThumbnailURLs(
-                galleryURL: galleryURL,
-                pageNumber: pageNumber,
-                session: session
-            )
-            try Task.checkCancellation()
-
-            if let mpvURL = thumbnailURLs.values.first(where: isMPVURL) {
-                try await resolveMPVImageURLs(
-                    gid: gid,
-                    mpvURL: mpvURL,
-                    concurrency: options.concurrentDownloads,
-                    session: session
-                )
-                return
-            }
-
-            let unresolvedThumbnailURLs = thumbnailURLs.filter {
-                item.pageFiles[$0.key] == nil && item.remoteImageURLs[$0.key] == nil
-            }
-            if !unresolvedThumbnailURLs.isEmpty {
-                let resolved = try await fetchNormalImageURLs(
-                    thumbnailURLs: unresolvedThumbnailURLs,
-                    concurrency: options.concurrentDownloads,
-                    session: session
-                )
-                try Task.checkCancellation()
-                try mergeResolvedURLs(
-                    gid: gid,
-                    imageURLs: resolved.0,
-                    originalImageURLs: resolved.1
-                )
-            }
-            pageNumber += 1
-        }
-    }
-
-    private func resolveMPVImageURLs(
-        gid: String,
-        mpvURL: URL,
-        concurrency: Int,
-        session: URLSession
-    ) async throws {
-        guard let item = storedItems[gid],
-              let gidInteger = Int(gid)
-        else { throw GalleryCacheManagerError.invalidMetadata }
-
-        let (mpvKey, imageKeys) = try await fetchMPVKeys(mpvURL: mpvURL, session: session)
-        try Task.checkCancellation()
-        let indices = Array(1...item.pageCount).filter {
-            item.pageFiles[$0] == nil && item.remoteImageURLs[$0] == nil
-        }
-
-        for chunk in indices.chunked(into: concurrency) {
-            let resolved = try await withThrowingTaskGroup(
-                of: (Int, URL, URL?).self,
-                returning: [(Int, URL, URL?)].self
-            ) { group in
-                for index in chunk {
-                    guard let imageKey = imageKeys[index] else {
-                        throw AppError.notFound
-                    }
-                    group.addTask {
-                        let response = try await self.fetchMPVImageURL(
-                            gid: gidInteger,
-                            index: index,
-                            mpvKey: mpvKey,
-                            mpvImageKey: imageKey,
-                            session: session
-                        )
-                        return (index, response.0, response.1)
-                    }
-                }
-                var values = [(Int, URL, URL?)]()
-                for try await value in group {
-                    values.append(value)
-                }
-                return values
-            }
-            try Task.checkCancellation()
-
-            var imageURLs = [Int: URL]()
-            var originalImageURLs = [Int: URL]()
-            resolved.forEach { index, imageURL, originalImageURL in
-                imageURLs[index] = imageURL
-                originalImageURLs[index] = originalImageURL
-            }
-            try mergeResolvedURLs(
-                gid: gid,
-                imageURLs: imageURLs,
-                originalImageURLs: originalImageURLs
-            )
-        }
-    }
-
-    private func mergeResolvedURLs(
-        gid: String,
-        imageURLs: [Int: URL],
-        originalImageURLs: [Int: URL]
-    ) throws {
-        guard var item = storedItems[gid] else {
-            throw GalleryCacheManagerError.invalidMetadata
-        }
-        let validImageURLs = imageURLs.filter {
-            (1...item.pageCount).contains($0.key) && isValidRemoteURL($0.value)
-        }
-        let validOriginalImageURLs = originalImageURLs.filter {
-            (1...item.pageCount).contains($0.key) && isValidRemoteURL($0.value)
-        }
-        item.remoteImageURLs.merge(validImageURLs, uniquingKeysWith: { _, new in new })
-        item.originalImageURLs.merge(
-            validOriginalImageURLs,
-            uniquingKeysWith: { _, new in new }
-        )
-        item.updatedDate = .now
-        storedItems[gid] = item
-        if let error = persist(gid: gid) {
-            throw error
-        }
-        publish()
-    }
-
     private func downloadPages(
         gid: String,
         options: CacheDownloadOptions,
         session: URLSession
     ) async throws {
-        guard let item = storedItems[gid] else {
-            throw GalleryCacheManagerError.invalidMetadata
-        }
-        guard item.pageCount > 0 else {
-            throw GalleryCacheManagerError.invalidMetadata
-        }
-        var repairPassesRemaining = 3
-        var isInitialPass = true
-        while true {
-            guard let latestItem = storedItems[gid] else {
-                throw GalleryCacheManagerError.invalidMetadata
-            }
-            let indices = Array(1...latestItem.pageCount).filter {
-                latestItem.pageFiles[$0] == nil
-            }
-            guard !indices.isEmpty else { return }
-            if isInitialPass {
-                isInitialPass = false
-            } else {
-                guard repairPassesRemaining > 0 else {
-                    throw GalleryCacheManagerError.page(
-                        index: indices[0],
-                        underlying: URLError(.cannotDecodeContentData)
-                    )
-                }
-                repairPassesRemaining -= 1
-            }
-
-            if indices.contains(where: { latestItem.remoteImageURLs[$0] == nil }) {
-                try await resolveImageURLs(gid: gid, options: options, session: session)
-            }
-
-            for chunk in indices.chunked(into: options.concurrentDownloads) {
-                try Task.checkCancellation()
-                try await withThrowingTaskGroup(
-                    of: DownloadedCachePage.self,
-                    returning: Void.self
-                ) { group in
-                    for index in chunk {
-                        guard let latestItem = storedItems[gid],
-                              let standardURL = latestItem.remoteImageURLs[index]
-                        else {
-                            throw GalleryCacheManagerError.page(
-                                index: index,
-                                underlying: AppError.notFound
-                            )
-                        }
-                        let preferredURL = latestItem.imageQuality == .original
-                            ? latestItem.originalImageURLs[index] ?? standardURL
-                            : standardURL
-
-                        group.addTask {
-                            do {
-                                return try await self.downloadFile(
-                                    index: index,
-                                    url: preferredURL,
-                                    session: session
-                                )
-                            } catch {
-                                if preferredURL != standardURL {
-                                    do {
-                                        return try await self.downloadFile(
-                                            index: index,
-                                            url: standardURL,
-                                            session: session
-                                        )
-                                    } catch {
-                                        throw GalleryCacheManagerError.page(
-                                            index: index,
-                                            underlying: error
-                                        )
-                                    }
-                                }
-                                throw GalleryCacheManagerError.page(
-                                    index: index,
-                                    underlying: error
-                                )
-                            }
-                        }
-                    }
-                    for try await download in group {
-                        try Task.checkCancellation()
-                        try write(download: download, gid: gid)
-                    }
-                }
+        let downloader = GalleryPageDownloader(session: session, concurrency: options.concurrentDownloads)
+        // A reader can invalidate a corrupt local file while a download is in progress.
+        for _ in 0...3 {
+            try Task.checkCancellation()
+            guard let item = storedItems[gid] else { throw GalleryCacheManagerError.invalidMetadata }
+            if item.hasAllPages { return }
+            try await downloader.downloadMissingPages(of: item) { page in
+                try self.write(download: page, gid: gid)
             }
         }
-    }
-
-    private nonisolated func downloadFile(
-        index: Int,
-        url: URL,
-        session: URLSession
-    ) async throws -> DownloadedCachePage {
-        let (temporaryFileURL, response) = try await session.download(from: url)
-        var transfersTemporaryFileOwnership = false
-        defer {
-            if !transfersTemporaryFileOwnership {
-                try? FileManager.default.removeItem(at: temporaryFileURL)
-            }
-        }
-        if let response = response as? HTTPURLResponse,
-           !(200..<300).contains(response.statusCode)
-        {
-            throw URLError(.badServerResponse)
-        }
-        guard let resourceValues = try? temporaryFileURL.resourceValues(
-            forKeys: [.fileSizeKey, .isRegularFileKey]
-        ),
-              resourceValues.isRegularFile == true,
-              let fileSize = resourceValues.fileSize,
-              fileSize > 0
-        else { throw AppError.notFound }
-        guard response.mimeType?.lowercased().hasPrefix("image/") != false,
-              let source = CGImageSourceCreateWithURL(temporaryFileURL as CFURL, nil),
-              CGImageSourceGetCount(source) > 0
-        else { throw URLError(.cannotDecodeContentData) }
-        let download = DownloadedCachePage(
-            index: index,
-            sourceURL: url,
-            response: response,
-            temporaryFileURL: temporaryFileURL,
-            byteCount: Int64(fileSize),
-            typeIdentifier: CGImageSourceGetType(source) as String?
-        )
-        transfersTemporaryFileOwnership = true
-        return download
     }
 
     private func write(download: DownloadedCachePage, gid: String) throws {
+        try Task.checkCancellation()
         guard var item = storedItems[gid] else {
             throw GalleryCacheManagerError.invalidMetadata
         }
         let directoryURL = try verifiedDirectoryURL(gid: gid)
-        let digits = max(String(item.pageCount).count, 3)
-        let pageNumber = String(format: "%0*d", digits, download.index)
-        let fileName = "\(pageNumber).\(fileExtension(for: download))"
-        let destinationURL = directoryURL.appendingPathComponent(fileName)
+        let destinationURL = try GalleryPageFile.destination(
+            in: directoryURL, item: item, index: download.index, extension: fileExtension(for: download)
+        )
         try storeDownloadedFile(
             download.temporaryFileURL,
             at: destinationURL
         )
-        item.pageFiles[download.index] = fileName
+        item.pageFiles[download.index] = destinationURL.lastPathComponent
         var pageIdentifiers = item.pageIdentifiers ?? [:]
         pageIdentifiers[download.index] = UUID()
         item.pageIdentifiers = pageIdentifiers
@@ -2183,17 +2382,6 @@ private actor GalleryCacheManager {
             break
         }
         return "jpg"
-    }
-
-    private func hasAllRemoteImageURLs(_ item: GalleryCacheItem) -> Bool {
-        GalleryCacheItem.isValidPageCount(item.pageCount)
-            && (1...item.pageCount).allSatisfy {
-                item.pageFiles[$0] != nil || item.remoteImageURLs[$0] != nil
-            }
-    }
-
-    private func isMPVURL(_ url: URL) -> Bool {
-        url.pathComponents.count > 1 && url.pathComponents[1] == "mpv"
     }
 
     private func availableFolderName(gid: String, title: String) -> String {
@@ -2622,118 +2810,6 @@ private actor GalleryCacheManager {
         }
     }
 
-    private nonisolated func fetchThumbnailURLs(
-        galleryURL: URL,
-        pageNumber: Int,
-        session: URLSession
-    ) async throws -> [Int: URL] {
-        let url = URLUtil.detailPage(url: galleryURL, pageNum: pageNumber)
-        let data = try await fetchData(URLRequest(url: url), session: session)
-        let document = try Kanna.HTML(html: data, encoding: .utf8)
-        return try Parser.parseThumbnailURLs(doc: document)
-    }
-
-    private nonisolated func fetchNormalImageURLs(
-        thumbnailURLs: [Int: URL],
-        concurrency: Int,
-        session: URLSession
-    ) async throws -> ([Int: URL], [Int: URL]) {
-        var imageURLs = [Int: URL]()
-        var originalImageURLs = [Int: URL]()
-        let entries = thumbnailURLs.sorted(by: { $0.key < $1.key })
-
-        for chunk in entries.chunked(into: concurrency) {
-            let resolved = try await withThrowingTaskGroup(
-                of: (Int, URL, URL?).self,
-                returning: [(Int, URL, URL?)].self
-            ) { group in
-                for (index, url) in chunk {
-                    group.addTask {
-                        let data = try await self.fetchData(URLRequest(url: url), session: session)
-                        let document = try Kanna.HTML(html: data, encoding: .utf8)
-                        return try Parser.parseGalleryNormalImageURL(doc: document, index: index)
-                    }
-                }
-                var values = [(Int, URL, URL?)]()
-                for try await value in group {
-                    values.append(value)
-                }
-                return values
-            }
-            try Task.checkCancellation()
-            for (index, imageURL, originalImageURL) in resolved {
-                imageURLs[index] = imageURL
-                originalImageURLs[index] = originalImageURL
-            }
-        }
-        return (imageURLs, originalImageURLs)
-    }
-
-    private nonisolated func fetchMPVKeys(
-        mpvURL: URL,
-        session: URLSession
-    ) async throws -> (String, [Int: String]) {
-        let data = try await fetchData(URLRequest(url: mpvURL), session: session)
-        let document = try Kanna.HTML(html: data, encoding: .utf8)
-        return try Parser.parseMPVKeys(doc: document)
-    }
-
-    private nonisolated func fetchMPVImageURL(
-        gid: Int,
-        index: Int,
-        mpvKey: String,
-        mpvImageKey: String,
-        session: URLSession
-    ) async throws -> (URL, URL?) {
-        let params: [String: Any] = [
-            "method": "imagedispatch",
-            "gid": gid,
-            "page": index,
-            "imgkey": mpvImageKey,
-            "mpvkey": mpvKey
-        ]
-        var request = URLRequest(url: Defaults.URL.api)
-        request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: params)
-
-        let data = try await fetchData(request, session: session)
-        guard let dictionary = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let imageURLString = dictionary["i"] as? String,
-              let imageURL = URL(string: imageURLString)
-        else { throw AppError.parseFailed }
-
-        let originalImageURL = (dictionary["lf"] as? String).map {
-            Defaults.URL.host.appendingPathComponent($0)
-        }
-        return (imageURL, originalImageURL)
-    }
-
-    private nonisolated func fetchData(
-        _ request: URLRequest,
-        session: URLSession
-    ) async throws -> Data {
-        var lastError: Error = URLError(.unknown)
-        for attempt in 0..<3 {
-            do {
-                let (data, response) = try await session.data(for: request)
-                if let response = response as? HTTPURLResponse,
-                   !(200..<300).contains(response.statusCode)
-                {
-                    throw URLError(.badServerResponse)
-                }
-                guard !data.isEmpty else { throw AppError.notFound }
-                return data
-            } catch {
-                if Task.isCancelled { throw CancellationError() }
-                lastError = error
-                if attempt < 2 {
-                    try await Task.sleep(for: .milliseconds(250 * (1 << attempt)))
-                }
-            }
-        }
-        throw lastError
-    }
-
     private nonisolated func storeDownloadedFile(
         _ temporaryFileURL: URL,
         at destinationURL: URL
@@ -2745,11 +2821,7 @@ private actor GalleryCacheManager {
             .appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).partial")
         do {
             try fileManager.moveItem(at: temporaryFileURL, to: stagingURL)
-            if fileManager.fileExists(atPath: destinationURL.path) {
-                _ = try fileManager.replaceItemAt(destinationURL, withItemAt: stagingURL)
-            } else {
-                try fileManager.moveItem(at: stagingURL, to: destinationURL)
-            }
+            try fileManager.moveItem(at: stagingURL, to: destinationURL)
         } catch {
             try? fileManager.removeItem(at: stagingURL)
             throw error
@@ -2770,8 +2842,10 @@ private actor GalleryCacheManager {
 
     private func errorDescription(_ error: Error) -> String {
         switch error {
-        case let GalleryCacheManagerError.page(_, underlying):
-            return errorDescription(underlying)
+        case let GalleryCacheManagerError.page(index, underlying):
+            return "#\(index) · \(errorDescription(underlying))"
+        case let GalleryCacheManagerError.requestRejected(status):
+            return "HTTP \(status)"
         case let appError as AppError:
             return appError.localizedDescription
         default:
@@ -3247,15 +3321,6 @@ private actor GalleryCacheBackgroundTaskCoordinator {
             "cache",
             operationIdentifier
         ].joined(separator: ".")
-    }
-}
-
-private extension Array {
-    func chunked(into size: Int) -> [[Element]] {
-        guard size > 0 else { return [self] }
-        return stride(from: 0, to: count, by: size).map {
-            Array(self[$0..<Swift.min($0 + size, count)])
-        }
     }
 }
 

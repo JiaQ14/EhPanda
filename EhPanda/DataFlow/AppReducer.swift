@@ -71,6 +71,7 @@ struct AppReducer {
         case consumePendingIntentRoute
         case handleIntentRoute(AppIntentRoute)
         case syncSystemSearchIndex
+        case settingChanged(SettingChange)
 
         case appRoute(AppRouteReducer.Action)
         case appLock(AppLockReducer.Action)
@@ -86,6 +87,7 @@ struct AppReducer {
         case setting(SettingReducer.Action)
     }
 
+    @Dependency(\.databaseClient) private var databaseClient
     @Dependency(\.hapticsClient) private var hapticsClient
     @Dependency(\.cookieClient) private var cookieClient
     @Dependency(\.deviceClient) private var deviceClient
@@ -96,19 +98,9 @@ struct AppReducer {
                 .onChange(of: \.appRouteState.route) { _, newValue in
                     Reduce({ _, _ in newValue == nil ? .send(.appRoute(.clearSubStates)) : .none })
                 }
-                .onChange(of: \.settingState.setting) { oldValue, newValue in
+                .onChange(of: \.settingState.setting) { before, after in
                     Reduce { _, _ in
-                        var effects: [Effect<Action>] = [
-                            .send(.setting(.syncSetting)),
-                            .run { _ in AppIntentPreferences.update(using: newValue) }
-                        ]
-                        if oldValue.enablesSystemContentSearch
-                            != newValue.enablesSystemContentSearch
-                            || oldValue.displaysCoversInSystemSearch
-                            != newValue.displaysCoversInSystemSearch {
-                            effects.append(.send(.syncSystemSearchIndex))
-                        }
-                        return .merge(effects)
+                        .run { _ in await databaseClient.updateSetting(from: before, to: after) }
                     }
                 }
 
@@ -178,19 +170,27 @@ struct AppReducer {
                             .search,
                             usesNativeTabs: deviceClient.isPad()
                         )
-                        state.searchRootState.keyword = query
-                        state.searchRootState.route = .search
-                        return .send(.searchRoot(.search(.fetchGalleries(query))))
+                        return .send(.searchRoot(.submitSearch(query)))
 
                     case .gallery(let gid, let readingProgress):
                         return .send(.appRoute(.openGallery(gid, readingProgress)))
                     }
 
+                case .settingChanged(let change):
+                    guard state.settingState.hasLoadedInitialSetting else { return .none }
+                    let current = state.settingState.setting
+                    let updated = change.applying(to: current)
+                    guard updated != current else { return .none }
+                    state.settingState.setting = updated
+                    if current.tabBarItems != updated.tabBarItems {
+                        state.reconcileNavigationSelection(usesNativeTabs: deviceClient.isPad())
+                    }
+                    return .none
+
                 case .syncSystemSearchIndex:
-                    let setting = state.settingState.setting
                     return .run { _ in
                         try await Task.sleep(for: .milliseconds(500))
-                        await SystemSearchIndexService.shared.synchronize(using: setting)
+                        await SystemSearchIndexService.shared.synchronizeCurrent(using: databaseClient)
                     }
                     .cancellable(id: CancelID.systemSearchIndex, cancelInFlight: true)
 
@@ -201,9 +201,6 @@ struct AppReducer {
                         effects.append(.send(.setting(.clearSubStates)))
                     }
                     return effects.isEmpty ? .none : .merge(effects)
-
-                case .appRoute(.detail(.saveGalleryHistory)):
-                    return .send(.syncSystemSearchIndex)
 
                 case .appRoute:
                     return .none
@@ -221,13 +218,14 @@ struct AppReducer {
                     return .none
 
                 case .setNavigationItems(let tabBarItems):
+                    let before = state.settingState.setting
                     state.settingState.setting.tabBarItems = tabBarItems
                     state.settingState.setting.normalizeNavigationItems()
                     state.reconcileNavigationSelection(usesNativeTabs: deviceClient.isPad())
-                    return .merge(
-                        .send(.setting(.syncSetting)),
-                        .run { _ in hapticsClient.generateFeedback(.soft) }
-                    )
+                    return .run { [after = state.settingState.setting] _ in
+                        hapticsClient.generateFeedback(.soft)
+                        await databaseClient.updateSetting(from: before, to: after)
+                    }
 
                 case .tabBar(.setTabBarItemType(let type)):
                     var effects = [Effect<Action>]()
@@ -339,8 +337,8 @@ struct AppReducer {
                     effects.append(.send(.consumePendingIntentRoute))
                     effects.append(.send(.syncSystemSearchIndex))
                     effects.append(
-                        .run { [setting = state.settingState.setting] _ in
-                            AppIntentPreferences.update(using: setting)
+                        .run { _ in
+                            await MainActor.run { AppIntentPreferences.update(using: databaseClient.fetchSetting()) }
                         }
                     )
                     return effects.isEmpty ? .none : .merge(effects)

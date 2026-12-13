@@ -14,6 +14,7 @@ struct CacheReducer {
 
     private enum CancelID {
         case observeUpdates
+        case observeGroups
     }
 
     @ObservableState
@@ -24,13 +25,20 @@ struct CacheReducer {
         var hasStartedObservation = false
         var hasRefreshedLibrary = false
         var hasRestoredDownloads = false
+        var groups = DownloadGroupLibrary()
+        var groupFilter: DownloadGroupFilter = .all
+        var hasLoadedGroups = false
+        var isSavingGroups = false
+        var groupError: DownloadGroupError?
 
         var filteredItems: [GalleryCacheItem] {
-            guard !searchText.isEmpty else { return items }
-            return items.filter {
-                $0.displayTitle.localizedCaseInsensitiveContains(searchText)
-                    || $0.gallery.uploader?.localizedCaseInsensitiveContains(searchText) == true
-                    || $0.id.localizedCaseInsensitiveContains(searchText)
+            items.filter {
+                groupFilter.includes($0.id, in: groups)
+                    && GalleryLocalSearchMatcher.matches(
+                        gallery: $0.gallery,
+                        query: searchText,
+                        additionalText: [$0.detail.title, $0.detail.jpnTitle, $0.id].compactMap { $0 }
+                    )
             }
         }
     }
@@ -41,6 +49,10 @@ struct CacheReducer {
         case observeUpdates
         case itemsUpdated([GalleryCacheItem])
         case refresh
+        case observeGroups
+        case groupsUpdated(Result<DownloadGroupLibrary, DownloadGroupError>)
+        case mutateGroups(DownloadGroupMutation)
+        case groupMutationFinished(DownloadGroupError?)
 
         case setNavigation(Route?)
         case openDetail(String)
@@ -58,6 +70,7 @@ struct CacheReducer {
 
     @Dependency(\.cacheClient) private var cacheClient
     @Dependency(\.databaseClient) private var databaseClient
+    @Dependency(\.downloadGroupsClient) private var downloadGroupsClient
 
     var body: some Reducer<State, Action> {
         BindingReducer()
@@ -72,6 +85,7 @@ struct CacheReducer {
                 if !state.hasStartedObservation {
                     state.hasStartedObservation = true
                     effects.append(.send(.observeUpdates))
+                    effects.append(.send(.observeGroups))
                 }
                 let shouldRefreshLibrary = !state.hasRefreshedLibrary
                 if shouldRefreshLibrary {
@@ -85,7 +99,7 @@ struct CacheReducer {
                     effects.append(.run { send in
                         await send(.itemsUpdated(await cacheClient.items()))
                         if shouldRefreshLibrary {
-                            await cacheClient.refresh()
+                            _ = await cacheClient.refresh()
                         }
                         if shouldRestoreDownloads {
                             await cacheClient.restoreInterrupted(options)
@@ -107,8 +121,47 @@ struct CacheReducer {
                 state.items = items
                 return .none
 
+            case .observeGroups:
+                return .run { send in
+                    for await result in await downloadGroupsClient.updates() {
+                        await send(.groupsUpdated(result))
+                    }
+                }
+                .cancellable(id: CancelID.observeGroups, cancelInFlight: true)
+
+            case .groupsUpdated(.success(let library)):
+                state.groups = library
+                state.hasLoadedGroups = true
+                if case .group(let id) = state.groupFilter,
+                   !library.groups.contains(where: { $0.id == id }) {
+                    state.groupFilter = .all
+                }
+                return .none
+
+            case .groupsUpdated(.failure(let error)):
+                state.hasLoadedGroups = false
+                state.groupError = error
+                return .none
+
+            case .mutateGroups(let mutation):
+                guard state.hasLoadedGroups, !state.isSavingGroups else { return .none }
+                state.isSavingGroups = true
+                return .run { send in
+                    do {
+                        try await downloadGroupsClient.mutate(mutation)
+                        await send(.groupMutationFinished(nil))
+                    } catch {
+                        await send(.groupMutationFinished(error as? DownloadGroupError ?? .storage))
+                    }
+                }
+
+            case .groupMutationFinished(let error):
+                state.isSavingGroups = false
+                state.groupError = error
+                return .none
+
             case .refresh:
-                return .run { _ in await cacheClient.refresh() }
+                return .run { _ in _ = await cacheClient.refresh() }
 
             case .setNavigation(let route):
                 state.route = route

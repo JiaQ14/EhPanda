@@ -14,6 +14,112 @@ private let waterfallTestWidth: CGFloat = 390
 
 final class WaterfallLayoutTests: XCTestCase {
     @MainActor
+    func testSearchRootSubmitsCompletedTag() async throws {
+        try await checkSearchSubmission(tags: ["中文"], expected: "Title l:chinese$")
+    }
+
+    @MainActor
+    func testSearchRootSubmitsMultipleTagsWithExistingHistory() async throws {
+        try await checkSearchSubmission(
+            tags: ["中文", "画师"], expected: #"Title l:chinese$ a:"first artist$""#, history: ["Previous"]
+        )
+    }
+
+    @MainActor
+    func testSearchRootSubmitsPlainTextAfterClearingTag() async throws {
+        try await checkSearchSubmission(tags: [], expected: "Title", clearFirst: true)
+    }
+
+    @MainActor
+    private func checkSearchSubmission(
+        tags: [String], expected: String, history: [String] = [], clearFirst: Bool = false
+    ) async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
+            .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)
+        let window = try XCTUnwrap(scene.keyWindow)
+        let previous = window.rootViewController
+        var setting = Setting()
+        setting.showsTagsSearchSuggestion = true
+        setting.enablesTagsExtension = true
+        let translator = TagTranslator(translations: [
+            "languagechinese": TagTranslation(namespace: .language, key: "chinese", value: "中文"),
+            "artistfirst artist": TagTranslation(namespace: .artist, key: "first artist", value: "画师")
+        ])
+        var initial = SearchRootReducer.State()
+        initial.historyKeywords = history
+        let reducer = SearchRootReducer()
+        let store = Store(initialState: initial) {
+            Reduce<SearchRootReducer.State, SearchRootReducer.Action> { state, action in
+                // Exercise the real state changes but don't run the database or network effects.
+                let effect = reducer._reduce(into: &state, action: action)
+                switch action {
+                case .fetchDatabaseInfos, .fetchHistoryGalleries, .search(.fetchGalleries):
+                    return .none
+                default:
+                    return effect
+                }
+            }
+        } withDependencies: {
+            $0.databaseClient = .noop
+        }
+        let host = UIHostingController(rootView: SearchRootView(
+            store: store, user: .init(), setting: .constant(setting),
+            blurRadius: 0, tagTranslator: translator
+        ))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.endEditing(true)
+            window.rootViewController = previous
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        let search = try XCTUnwrap(findSearchController(in: host))
+        let field = search.searchBar.searchTextField
+        XCTAssertTrue(field.becomeFirstResponder())
+        try await Task.sleep(for: .milliseconds(500))
+        func complete(_ tag: String) async throws {
+            field.insertText(" " + tag)
+            try await Task.sleep(for: .milliseconds(200))
+            let suggestion = try XCTUnwrap(TagSuggestionEngine.suggestions(
+                for: store.keyword, translations: translator.translations
+            ).first)
+            let completion = TagSuggestionEngine.completing(store.keyword, with: suggestion)
+            store.send(.binding(.set(\.keyword, completion)))
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(field.text, completion)
+            XCTAssertTrue(field.isFirstResponder)
+            XCTAssertNil(store.route)
+            XCTAssertEqual(store.searchState.requestRevision, 0)
+        }
+        if clearFirst {
+            field.insertText("Discard")
+            try await complete("中文")
+            field.selectAll(nil)
+            field.deleteBackward()
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(store.keyword, "")
+            XCTAssertNil(store.route)
+            XCTAssertEqual(store.historyKeywords, history)
+        }
+        field.insertText("Title")
+        for tag in tags {
+            try await complete(tag)
+        }
+        XCTAssertEqual(field.text, tags.isEmpty ? expected : expected + " ")
+        field.insertText("\n")
+        try await Task.sleep(for: .milliseconds(900))
+        let nav = try XCTUnwrap(findSubview(UINavigationBar.self, in: host.view))
+        XCTAssertEqual(nav.items?.count, 2)
+        XCTAssertFalse(search.isActive)
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertEqual(nav.topItem?.title, expected)
+        XCTAssertEqual(store.route, .search)
+        XCTAssertEqual(store.searchState.lastKeyword, expected)
+        XCTAssertEqual(store.searchState.requestRevision, 1)
+        XCTAssertEqual(store.historyKeywords, history + [expected])
+    }
+
+    @MainActor
     func testSearchActivationDoesNotJumpWaterfallToTop() async throws {
         try await checkSearchTransition(startingAtTop: false)
     }
@@ -1211,6 +1317,26 @@ final class JHenTaiCacheImporterTests: XCTestCase {
         XCTAssertEqual(item.imageQuality, .standard)
     }
 
+    func testFillingImportedHoleDoesNotOverwriteFollowingPage() throws {
+        try writeMetadata(pageCount: 3, downloadsOriginalImages: false)
+        let next = directoryURL.appendingPathComponent("002.jpg")
+        try Data([1]).write(to: directoryURL.appendingPathComponent("000.jpg"))
+        try Data([3]).write(to: next)
+        let item = try XCTUnwrap(JHenTaiCacheImporter.importItem(
+            from: directoryURL, maximumMetadataByteCount: 1_000_000
+        ))
+        let destination = try GalleryPageFile.destination(in: directoryURL, item: item, index: 2, extension: "jpg")
+        XCTAssertEqual(destination.lastPathComponent, "001.jpg")
+        try Data([2]).write(to: destination, options: .withoutOverwriting)
+        XCTAssertEqual(try Data(contentsOf: next), Data([3]))
+        XCTAssertEqual(JHenTaiCacheImporter.importedPageFiles(in: directoryURL, pageCount: 3),
+                       [1: "000.jpg", 2: "001.jpg", 3: "002.jpg"])
+        let alternate = try GalleryPageFile.destination(in: directoryURL, item: item, index: 2, extension: "jpg")
+        XCTAssertNotEqual(alternate, destination)
+        XCTAssertEqual(Int(alternate.deletingPathExtension().lastPathComponent), 1)
+        XCTAssertThrowsError(try GalleryPageFile.destination(in: directoryURL, item: item, index: 3, extension: "jpg"))
+    }
+
     func testRejectsDirectoryWithoutJHenTaiMetadata() {
         XCTAssertNil(
             JHenTaiCacheImporter.importItem(
@@ -1320,6 +1446,47 @@ final class WebLoginCompletionPolicyTests: XCTestCase {
 }
 
 final class TagSuggestionEngineTests: XCTestCase {
+    func testSuggestionAcceptsTrailingWhitespaceButNotStaleText() throws {
+        let suggestion = try XCTUnwrap(TagSuggestionEngine.suggestions(
+            for: "title 中文  ",
+            translations: ["languagechinese": translation(key: "chinese", value: "中文")]
+        ).first)
+        XCTAssertEqual(TagSuggestionEngine.completing("title 中文  ", with: suggestion), "title l:chinese$ ")
+        XCTAssertEqual(TagSuggestionEngine.completing("title 日本語  ", with: suggestion), "title 日本語  ")
+    }
+
+    func testSeparatesAdjacentCompletedTagsWithoutSplittingQuotedWords() {
+        XCTAssertEqual(
+            TagSuggestionEngine.normalizedText("l:chinese$a:\"first artist$\"o:color$"),
+            "l:chinese$ a:\"first artist$\" o:color$"
+        )
+        XCTAssertEqual(
+            TagSuggestionEngine.normalizedText("a:\"name$ inside\"l:japanese$"),
+            "a:\"name$ inside\" l:japanese$"
+        )
+    }
+
+    func testResumingTagSearchAddsExactlyOneSeparator() {
+        for text in ["l:chinese$", "language:chinese", "a:\"first artist$\""] {
+            XCTAssertEqual(TagSuggestionEngine.textForContinuedEditing(text), text + " ")
+            XCTAssertEqual(TagSuggestionEngine.textForContinuedEditing(text + " "), text + " ")
+        }
+        for text in ["", "l:", "a:\"unfinished name", "part of a title"] {
+            XCTAssertEqual(TagSuggestionEngine.textForContinuedEditing(text), text)
+        }
+    }
+
+    func testSuggestsAndCompletesSecondTagWhenSeparatorWasMissing() throws {
+        let suggestion = try XCTUnwrap(TagSuggestionEngine.suggestions(
+            for: "a:example$中文",
+            translations: ["languagechinese": translation(key: "chinese", value: "中文")]
+        ).first)
+        XCTAssertEqual(
+            TagSuggestionEngine.completing("a:example$中文", with: suggestion),
+            "a:example$ l:chinese$ "
+        )
+    }
+
     func testMatchesTranslatedValueAndLimitsSuggestions() {
         let translations = [
             "languagechinese": translation(key: "chinese", value: "中文"),
@@ -1404,6 +1571,444 @@ final class TagSuggestionEngineTests: XCTestCase {
     }
 }
 
+@MainActor
+final class SearchQueryEditingTests: XCTestCase {
+    func testBlankSubmissionDoesNotNavigateOrReplacePreviousQuery() async {
+        var initial = SearchRootReducer.State()
+        initial.historyKeywords = ["Previous"]
+        initial.searchState.lastKeyword = "Previous"
+        let store = TestStore(initialState: initial) { SearchRootReducer() }
+        await store.send(.submitSearch(""))
+        await store.send(.submitSearch(" \n\t"))
+        await store.send(.search(.fetchGalleries("   ")))
+    }
+
+    func testEditingQueryDoesNotChangeCommittedSearch() async {
+        var initial = SearchReducer.State()
+        initial.keyword = "l:chinese$"
+        initial.lastKeyword = initial.keyword
+        let store = TestStore(initialState: initial) { SearchReducer() }
+        await store.send(.binding(.set(\.keyword, "l:chinese$ a:example$"))) {
+            $0.keyword = "l:chinese$ a:example$"
+        }
+        XCTAssertEqual(store.state.lastKeyword, "l:chinese$")
+    }
+
+    func testEmptySearchClearsPreviousResultsAndOldResponsesAreIgnored() async {
+        var initial = SearchReducer.State()
+        initial.galleries = [gallery]
+        initial.loadingState = .loading
+        initial.requestRevision = 2
+        let store = TestStore(initialState: initial) { SearchReducer() }
+        await store.send(.fetchMoreGalleriesDone(.success((.init(), [gallery])), revision: 1))
+        await store.send(.fetchGalleriesDone(.success((.init(), [])), revision: 2)) {
+            $0.galleries = []
+            $0.loadingState = .failed(.notFound)
+        }
+    }
+
+    func testWatchedEditsKeepQueryAndRejectOldPages() async {
+        var state = WatchedReducer.State()
+        state.galleries = [gallery]
+        state.pagination.reset(filter: Filter(), keyword: "old")
+        state.pagination.reset(filter: Filter(), keyword: "current")
+        state.loadingState = .loading
+        let store = TestStore(initialState: state) { WatchedReducer() }
+        await store.send(.binding(.set(\.keyword, "unfinished"))) {
+            $0.keyword = "unfinished"
+        }
+        XCTAssertEqual(store.state.pagination.keyword, "current")
+        await store.send(.fetchGalleriesDone(.failure(.parseFailed), revision: 1))
+        await store.send(.fetchMoreGalleriesDone(.success((.init(), [gallery])), revision: 1))
+        await store.send(.fetchGalleriesDone(.success((.init(), [])), revision: 2)) {
+            $0.galleries = []
+            $0.loadingState = .failed(.notFound)
+        }
+    }
+
+    func testEmptyFrontpageReplacesResultsAndExpiredResponsesDoNothing() async {
+        var state = FrontpageReducer.State()
+        state.galleries = [gallery]
+        state.pagination.reset(filter: Filter())
+        state.loadingState = .loading
+        let store = TestStore(initialState: state) { FrontpageReducer() }
+        await store.send(.fetchMoreGalleriesDone(.failure(.parseFailed), revision: 0))
+        await store.send(.fetchGalleriesDone(.success((.init(), [])), revision: 1)) {
+            $0.galleries = []
+            $0.loadingState = .failed(.notFound)
+        }
+    }
+
+    func testServerCursorCrossesEmptyPagesAndStopsOnCycle() {
+        var pagination = GalleryCursorPagination()
+        pagination.reset(filter: Filter())
+        pagination.advance(to: .init(nextGalleryID: "42", isNextButtonEnabled: true), fallbackID: "50")
+        XCTAssertEqual(pagination.nextID, "42")
+        pagination.advance(to: .init(nextGalleryID: "25", isNextButtonEnabled: true), fallbackID: nil)
+        XCTAssertEqual(pagination.nextID, "25")
+        pagination.advance(to: .init(nextGalleryID: "42", isNextButtonEnabled: true), fallbackID: nil)
+        XCTAssertNil(pagination.nextID)
+        XCTAssertFalse(pagination.page.hasNextPage())
+        pagination.reset(filter: Filter())
+        pagination.advance(to: .init(isNextButtonEnabled: true), fallbackID: "42")
+        XCTAssertEqual(pagination.nextID, "42")
+    }
+
+    func testNumericToplistPaginationAndOutdatedReply() async throws {
+        let document = try Kanna.HTML(
+            html: "<table class='ptt'><tr><td class='ptds'>1</td><td><a>2</a></td></tr></table>",
+            encoding: .utf8
+        )
+        let page = Parser.parsePageNum(doc: document)
+        XCTAssertTrue(page.hasNextPage())
+        XCTAssertFalse(PageNumber(current: 1, maximum: 1).hasNextPage())
+        var state = ToplistsReducer.State()
+        state.revisions[.yesterday] = 2
+        state.rawGalleries[.yesterday] = [gallery]
+        state.rawPageNumber[.yesterday] = page
+        let store = TestStore(initialState: state) { ToplistsReducer() }
+        await store.send(.fetchGalleriesDone(.yesterday, .success((.init(), [])), revision: 1))
+        await store.send(.fetchMoreGalleriesDone(.yesterday, .success((page, [])), revision: 2)) {
+            $0.rawFooterLoadingState[.yesterday] = .failed(.parseFailed)
+        }
+    }
+
+    func testDetailSearchKeepsCommittedQueryAndClearsEmptyResults() async {
+        var initial = DetailSearchReducer.State()
+        initial.keyword = "l:chinese$"
+        initial.lastKeyword = initial.keyword
+        initial.galleries = [gallery]
+        initial.requestRevision = 2
+        let store = TestStore(initialState: initial) { DetailSearchReducer() }
+        await store.send(.binding(.set(\.keyword, "l:chinese$ a:example$"))) {
+            $0.keyword = "l:chinese$ a:example$"
+        }
+        await store.send(.fetchMoreGalleriesDone(.success((.init(), [gallery])), revision: 1))
+        await store.send(.fetchGalleriesDone(.success((.init(), [])), revision: 2)) {
+            $0.galleries = []
+            $0.loadingState = .failed(.notFound)
+        }
+        XCTAssertEqual(store.state.lastKeyword, "l:chinese$")
+    }
+
+    func testEmptyPaginationStopsWhenServerCursorDoesNotAdvance() async {
+        var initial = SearchReducer.State()
+        initial.pageNumber = .init(nextGalleryID: "10", isNextButtonEnabled: true)
+        initial.footerLoadingState = .loading
+        let store = TestStore(initialState: initial) { SearchReducer() } withDependencies: {
+            $0.databaseClient = .noop
+        }
+        await store.send(.fetchMoreGalleriesDone(.success((initial.pageNumber, [])))) {
+            $0.footerLoadingState = .failed(.parseFailed)
+        }
+        var detailInitial = DetailSearchReducer.State()
+        detailInitial.pageNumber = initial.pageNumber
+        detailInitial.footerLoadingState = .loading
+        let detailStore = TestStore(initialState: detailInitial) { DetailSearchReducer() } withDependencies: {
+            $0.databaseClient = .noop
+        }
+        await detailStore.send(.fetchMoreGalleriesDone(.success((initial.pageNumber, [])))) {
+            $0.footerLoadingState = .failed(.parseFailed)
+        }
+    }
+
+    private var gallery: Gallery {
+        .init(gid: "1", token: "token", title: "Previous result", rating: 4, tags: [],
+              category: .manga, uploader: nil, pageCount: 10, postedDate: .distantPast,
+              coverURL: nil, galleryURL: nil)
+    }
+}
+
+final class DownloadGroupTests: XCTestCase {
+    func testMovingRenamingAndDeletingGroupsPreservesGalleryMembership() throws {
+        var library = DownloadGroupLibrary()
+        let first = UUID(), second = UUID()
+        try library.apply(.create(first, " Reading "))
+        try library.apply(.create(second, "Finished"))
+        try library.apply(.assign(["1", "2"], first))
+        try library.apply(.rename(first, "Read Later"))
+        XCTAssertEqual(library.groups.first?.name, "Read Later")
+        XCTAssertEqual(library.assignments, ["1": first, "2": first])
+        try library.apply(.assign(["2"], second))
+        XCTAssertTrue(DownloadGroupFilter.group(first).includes("1", in: library))
+        XCTAssertFalse(DownloadGroupFilter.group(first).includes("2", in: library))
+        try library.apply(.delete(first))
+        XCTAssertTrue(DownloadGroupFilter.ungrouped.includes("1", in: library))
+        XCTAssertEqual(library.assignments, ["2": second])
+        try library.apply(.assign(["2"], nil))
+        XCTAssertTrue(library.assignments.isEmpty)
+        XCTAssertTrue(DownloadGroupFilter.all.includes("3", in: library))
+    }
+
+    func testRejectsEmptyDuplicateAndStaleDestinations() throws {
+        var library = DownloadGroupLibrary()
+        try library.apply(.create(UUID(), "Reading"))
+        for name in ["", "  \n", String(repeating: "a", count: 81)] {
+            XCTAssertThrowsError(try library.apply(.create(UUID(), name))) {
+                XCTAssertEqual($0 as? DownloadGroupError, .invalidName)
+            }
+        }
+        XCTAssertThrowsError(try library.apply(.create(UUID(), " reading "))) {
+            XCTAssertEqual($0 as? DownloadGroupError, .duplicateName)
+        }
+        XCTAssertThrowsError(try library.apply(.assign(["1"], UUID()))) {
+            XCTAssertEqual($0 as? DownloadGroupError, .missingGroup)
+        }
+        XCTAssertEqual(library.groups.count, 1)
+        XCTAssertTrue(library.assignments.isEmpty)
+    }
+
+    func testPersistsMembershipAndNotifiesOtherWindows() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("groups.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = DownloadGroupStore(fileURL: url)
+        var stream = await store.updates().makeAsyncIterator()
+        let initial = await stream.next()
+        XCTAssertEqual(initial, .success(.init()))
+        let id = UUID()
+        try await store.mutate(.create(id, "Offline"))
+        let created = await stream.next()
+        XCTAssertEqual(try created?.get().groups.first?.name, "Offline")
+        try await store.mutate(.assign(["123", "456"], id))
+        let moved = await stream.next()
+        XCTAssertEqual(try moved?.get().assignments.count, 2)
+        let reloaded = try await DownloadGroupStore(fileURL: url).snapshot()
+        XCTAssertEqual(reloaded, try moved?.get())
+    }
+
+    func testConcurrentAssignmentsDoNotOverwriteEachOther() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("groups.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = DownloadGroupStore(fileURL: url)
+        let id = UUID()
+        try await store.mutate(.create(id, "Library"))
+        try await withThrowingTaskGroup(of: Void.self) { tasks in
+            for index in 0..<20 {
+                tasks.addTask { try await store.mutate(.assign([String(index)], id)) }
+            }
+            try await tasks.waitForAll()
+        }
+        let reloaded = try await DownloadGroupStore(fileURL: url).snapshot()
+        XCTAssertEqual(reloaded.assignments.count, 20)
+    }
+
+    func testUnreadableMetadataIsNotOverwritten() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = Data("invalid metadata".utf8)
+        try original.write(to: url)
+        let store = DownloadGroupStore(fileURL: url)
+        do {
+            try await store.mutate(.create(UUID(), "New"))
+            XCTFail("Unreadable metadata must block writes")
+        } catch {
+            XCTAssertEqual(error as? DownloadGroupError, .storage)
+        }
+        XCTAssertEqual(try Data(contentsOf: url), original)
+    }
+
+    func testFailedSaveDoesNotPublishUnsavedGroup() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try Data().write(to: parent)
+        let store = DownloadGroupStore(fileURL: parent.appendingPathComponent("groups.json"))
+        do {
+            try await store.mutate(.create(UUID(), "Unsaved"))
+            XCTFail("A file cannot be used as the parent directory")
+        } catch {
+            XCTAssertEqual(error as? DownloadGroupError, .storage)
+        }
+        let snapshot = try await store.snapshot()
+        XCTAssertTrue(snapshot.groups.isEmpty)
+    }
+
+    @MainActor
+    func testDeletingSelectedGroupReturnsToAllDownloads() async throws {
+        let id = UUID()
+        var initial = CacheReducer.State()
+        try initial.groups.apply(.create(id, "Selected"))
+        initial.groupFilter = .group(id)
+        let store = TestStore(initialState: initial) { CacheReducer() }
+        await store.send(.groupsUpdated(.success(.init()))) {
+            $0.groups = .init()
+            $0.hasLoadedGroups = true
+            $0.groupFilter = .all
+        }
+    }
+
+    @MainActor
+    func testFailedMutationKeepsExistingGroupState() async {
+        var initial = CacheReducer.State()
+        initial.hasLoadedGroups = true
+        let store = TestStore(initialState: initial) { CacheReducer() } withDependencies: {
+            $0.downloadGroupsClient.mutate = { _ in throw DownloadGroupError.storage }
+        }
+        await store.send(.mutateGroups(.create(UUID(), "New"))) { $0.isSavingGroups = true }
+        await store.receive(\.groupMutationFinished) {
+            $0.isSavingGroups = false
+            $0.groupError = .storage
+        }
+        XCTAssertTrue(store.state.groups.groups.isEmpty)
+    }
+
+    func testDownloadsAndGroupsAreLocalizedInEverySupportedLanguage() throws {
+        for language in ["en", "de", "ja", "ko", "zh-Hans", "zh-Hant", "zh-Hant-HK", "zh-Hant-TW"] {
+            let path = try XCTUnwrap(Bundle.main.path(
+                forResource: "Localizable", ofType: "strings", inDirectory: nil, forLocalization: language
+            ))
+            let strings = try XCTUnwrap(PropertyListSerialization.propertyList(
+                from: Data(contentsOf: URL(fileURLWithPath: path)), format: nil
+            ) as? [String: String])
+            for key in ["download_groups.manage", "download_groups.move", "download_groups.error.storage"] {
+                XCTAssertFalse(try XCTUnwrap(strings[key]).isEmpty, "\(language): \(key)")
+            }
+            XCTAssertNotEqual(strings["cache_view.title.cache"], strings["general_setting_view.section.title.caches"])
+        }
+    }
+}
+
+final class DownloadGroupPresentationTests: XCTestCase {
+    @MainActor
+    func testDownloadGroupViewsFitCurrentDevice() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previousWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousWindow?.makeKey()
+        }
+        var state = CacheReducer.State()
+        state.hasLoadedGroups = true
+        state.hasStartedObservation = true
+        state.hasRefreshedLibrary = true
+        state.hasRestoredDownloads = true
+        let groupID = UUID()
+        try state.groups.apply(.create(groupID, "Reading Later"))
+        try state.groups.apply(.create(UUID(), "A longer group name for collected editions"))
+        let gallery = Gallery(
+            gid: "1", token: "token", title: "Collected edition volume one", rating: 4,
+            tags: [], category: .manga, uploader: nil, pageCount: 2,
+            postedDate: .distantPast, coverURL: nil, galleryURL: nil
+        )
+        let detail = GalleryDetail(
+            gid: "1", title: gallery.title, isFavorited: false, visibility: .yes,
+            rating: 4, userRating: 0, ratingCount: 1, category: .manga,
+            language: .english, uploader: "Author", postedDate: .distantPast,
+            coverURL: nil, favoritedCount: 0, pageCount: 2,
+            sizeCount: 2, sizeType: "MB", torrentCount: 0
+        )
+        state.items = [GalleryCacheItem(
+            gallery: gallery, detail: detail, folderName: "Test", pageCount: 2,
+            createdDate: .distantPast, status: .completed, imageQuality: .standard,
+            updatedDate: .distantPast, byteCount: 100, pageFiles: [1: "1.jpg", 2: "2.jpg"],
+            remoteImageURLs: [:], originalImageURLs: [:]
+        )]
+        try state.groups.apply(.assign(["1"], groupID))
+        let store = Store(initialState: state) { CacheReducer() }
+        let views: [(String, AnyView)] = [
+            ("Download group manager", AnyView(DownloadGroupManagerView(store: store))),
+            ("Download group destinations", AnyView(DownloadGroupMoveView(store: store, initialSelection: ["1"]))),
+            ("Download group selection", AnyView(DownloadGroupMoveView(store: store, initialSelection: nil))),
+            ("Download group manager large text", AnyView(DownloadGroupManagerView(store: store)
+                .environment(\.dynamicTypeSize, .xxxLarge)))
+        ]
+        for (name, view) in views {
+            let host = UIHostingController(rootView: view)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertGreaterThan(host.view.bounds.width, 300)
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+}
+
+final class ReaderToolbarTests: XCTestCase {
+    private struct MeasureButton: ButtonStyle {
+        let record: (CGRect) -> Void
+
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+            } action: { frame in
+                if frame.height == 44 { record(frame) }
+            }
+        }
+    }
+
+    @MainActor
+    func testCloseButtonOnlyReservesVisibleWindowControls() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        var sizes = [window.bounds.size]
+        if DeviceUtil.isPad {
+            sizes.append(CGSize(width: 1158, height: 756))
+            sizes.append(CGSize(width: 320 - 64, height: 600))
+        }
+        for size in sizes {
+            var closeFrame: CGRect?
+            var firstToolFrame: CGRect?
+            var expectedLeading: CGFloat?
+            let host = UIHostingController(rootView: GeometryReader { proxy in
+                ControlPanel(
+                    showsPanel: .constant(true), showsSliderPreview: .constant(false),
+                    sliderValue: .constant(1), setting: .constant(Setting()),
+                    enablesLiveText: .constant(false), autoPlayPolicy: .constant(.off),
+                    range: 1...61, previewURLs: [:], dismissAction: {}, navigateSettingAction: {},
+                    reloadAllImagesAction: {}, retryAllFailedImagesAction: {}, fetchPreviewURLsAction: { _ in }
+                )
+                .environment(\.windowSize, proxy.size)
+                .buttonStyle(MeasureButton { frame in
+                    if frame.width == 44 { closeFrame = frame }
+                    if frame.width == 40 { firstToolFrame = frame }
+                })
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.frame(in: .global).minX + (DeviceUtil.isPad ? $0.containerCornerInsets.topLeading.width : 0)
+                } action: { expectedLeading = $0 + 12 }
+            }
+            .background(Color.gray.ignoresSafeArea())
+            .environment(\.layoutDirection, .leftToRight))
+            root.addChild(host)
+            host.view.frame = CGRect(origin: .zero, size: size)
+            root.view.addSubview(host.view)
+            host.didMove(toParent: root)
+            try await Task.sleep(for: .milliseconds(350))
+            let top = CGRect(x: 0, y: 0, width: size.width, height: 128)
+            let screenshot = XCTAttachment(image: UIGraphicsImageRenderer(bounds: top).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            })
+            screenshot.name = "Reader toolbar \(Int(size.width))"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            XCTAssertEqual(try XCTUnwrap(closeFrame).minX, try XCTUnwrap(expectedLeading), accuracy: 0.5)
+            // Vertical reading uses three 40pt controls with 4pt glass margins.
+            XCTAssertEqual(try XCTUnwrap(firstToolFrame).minX + 3 * 40 + 4, size.width - 12, accuracy: 0.5)
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+    }
+}
+
 final class ReadingImageRetryRouteTests: XCTestCase {
     func testFetchesImageURLWhenThePageHasNoURL() {
         XCTAssertEqual(ReadingImageRetryRoute(imageURL: nil), .fetch)
@@ -1420,6 +2025,30 @@ final class ReadingImageRetryRouteTests: XCTestCase {
 }
 
 final class ReadingPageIndexMapperTests: XCTestCase {
+    func testLogicalPageSurvivesSingleDualSingleLayoutChanges() {
+        let handler = PageHandler()
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 51
+        var setting = Setting()
+        setting.enablesDualPageMode = true
+        for direction in [ReadingDirection.leftToRight, .rightToLeft, .vertical] {
+            setting.readingDirection = direction
+            for exceptCover in [false, true] {
+                setting.exceptCover = exceptCover
+                for page in 1...state.gallery.pageCount {
+                    for landscape in [false, true, false] {
+                        let data = state.containerDataSource(setting: setting, isLandscape: landscape)
+                        let index = handler.mapToPager(index: page, setting: setting, isLandscape: landscape)
+                        let config = state.imageContainerConfigs(index: data[index], setting: setting, isLandscape: landscape)
+                        XCTAssertTrue((config.isFirstAvailable && config.firstIndex == page)
+                            || (config.isSecondAvailable && config.secondIndex == page))
+                        if !landscape { XCTAssertEqual(index, page - 1) }
+                    }
+                }
+            }
+        }
+    }
+
     func testKeepsLogicalOrderForLeftToRightReading() {
         XCTAssertEqual(
             ReadingPageIndexMapper.displayIndex(
@@ -1489,6 +2118,70 @@ final class ReadingImageLoadRequestGateTests: XCTestCase {
 }
 
 final class ReadingReloadStateTests: XCTestCase {
+    func testOnlyMissingPagesAreMarkedWhenResolvingTheLastBatch() {
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 44
+        let remote = URL(string: "https://gallery.invalid/41")!
+        let local = URL(fileURLWithPath: "/tmp/42.jpg")
+        state.imageURLs = [41: remote, 42: local, 43: remote]
+        state.imageURLLoadingStates = [41: .idle, 42: .idle, 43: .loading]
+        XCTAssertEqual(state.missingIndices(inBatchOf: 44), [44])
+        state.imageURLLoadingStates[44] = .loading
+        state.pendingImageIndices = [1, 44]
+        state.finishImageBatch(44, error: .networkingFailed)
+        XCTAssertEqual(state.pendingImageIndices, [1])
+        XCTAssertEqual(state.imageURLLoadingStates, [
+            41: .idle, 42: .idle, 43: .loading, 44: .failed(.networkingFailed)
+        ])
+    }
+
+    @MainActor
+    func testLocalPageRemovalDoesNotReloadUnrelatedImages() async {
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 2
+        let remote = URL(string: "https://gallery.invalid/1")!
+        state.networkImageURLs = [1: remote]
+        state.imageURLs = [1: remote, 2: URL(fileURLWithPath: "/tmp/2.jpg")]
+        state.webImageLoadSuccessIndices = [2]
+        let store = TestStore(initialState: state) { ReadingReducer() }
+        await store.send(.cachedImageURLsUpdated(.empty)) {
+            $0.imageURLs = [1: remote]
+            $0.imageURLLoadingStates[2] = .idle
+            $0.webImageLoadSuccessIndices = []
+        }
+    }
+
+    @MainActor
+    func testMPVResumesAtRequestedPagesInsteadOfRestartingAtCover() async {
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 100
+        state.pendingImageIndices = [63, 64]
+        state.imageURLLoadingStates = [63: .loading, 64: .loading]
+        let keys = Dictionary(uniqueKeysWithValues: (1...100).map { ($0, "key") })
+        let store = TestStore(initialState: state) { ReadingReducer() }
+        await store.send(.fetchMPVKeysDone(63, .success(("mpv", keys)))) {
+            $0.mpvKey = "mpv"
+            $0.mpvImageKeys = keys
+            $0.pendingImageIndices = []
+            $0.imageURLLoadingStates = [63: .idle, 64: .idle]
+        }
+        // The placeholder gallery has no numeric gid, so no live requests are made.
+        for expected in [63, 64] {
+            await store.receive({ action in
+                guard case .fetchMPVImageURL(let index, false) = action else { return false }
+                return index == expected
+            })
+        }
+    }
+
+    func testMissingGalleryMetadataDoesNotCrashTheReader() {
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 0
+        XCTAssertEqual(state.containerDataSource(setting: Setting(), isLandscape: false), [])
+        XCTAssertEqual(PreviewConfig.normal(rows: 0).pageNumber(index: 11), 1)
+        XCTAssertFalse(URLClient.live.checkIfMPVURL(URL(string: "https://gallery.invalid/")))
+    }
+
     func testReloadClearsRemoteLoadingStateAndKeepsLocalPages() {
         let localURL = URL(fileURLWithPath: "/tmp/ehpanda-reader-page")
         let remoteURL = URL(string: "https://example.com/page.jpg")!
@@ -2223,6 +2916,169 @@ final class NavigationLayoutSettingTests: XCTestCase {
     }
 }
 
+private final class GalleryDownloadProtocol: URLProtocol {
+    private static let png = Data(base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )!
+    private static let lock = NSLock()
+    private static var slowPage: GalleryDownloadProtocol?
+    private static var paths = [String]()
+
+    static func reset() {
+        lock.withLock {
+            slowPage = nil
+            paths = []
+        }
+    }
+
+    static var requests: [String] { lock.withLock { paths } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url!
+        let path = url.path
+        let count = Self.lock.withLock {
+            Self.paths.append(path)
+            return Self.paths.filter { $0 == path }.count
+        }
+        switch path {
+        case "/gallery":
+            let number = Int(URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first { $0.name == "p" }?.value ?? "0")!
+            let links = (1...40).map { offset in
+                let index = number * 40 + offset
+                return """
+                <a href="https://gallery.invalid/view/\(index)"><div title="Page \(index): test" style="x"></div></a>
+                """
+            }
+            html("<div id='gdt'>\(links.joined())</div>")
+        case "/multi":
+            html("<div id='gdt'><a href='https://gallery.invalid/mpv/1'><div title='Page 1: a' style='x'></div></a></div>")
+        case "/mpv/1":
+            html("""
+            <script type="text/javascript">var mpvkey = "key";
+            var imagelist = [{"k":"a"},{"k":"b"}];</script>
+            """)
+        case "/image/200":
+            // Release this page only when a different worker reaches the end.
+            Self.lock.withLock { Self.slowPage = self }
+        case "/image/201" where count == 1:
+            send(Data("expired".utf8), status: 403)
+        case "/view/202" where url.query != "nl=dead":
+            html("""
+            <div id='i3'><img src='https://gallery.invalid/unavailable'></div>
+            <div id='i6'><a id='loadfail' onclick="return nl('dead')">Retry</a></div>
+            """)
+        case "/unavailable":
+            send(Data("expired".utf8), status: 503)
+        case "/blocked":
+            send(Data("limited".utf8), status: 429)
+        case "/invalid":
+            html("<div id='gdt'><a href='https://gallery.invalid/invalid-view'><div title='Page 2: b' style='x'></div></a></div>")
+        case "/invalid-view":
+            html("<div id='i3'><img src='https://gallery.invalid/broken'></div>")
+        case "/broken":
+            send(Data("not an image".utf8))
+        case "/missing-original", "/expired":
+            send(Data("missing".utf8), status: 404)
+        default:
+            if path.hasPrefix("/view/") {
+                html("<div id='i3'><img src='https://gallery.invalid/image/\(url.lastPathComponent)'></div>")
+            } else if request.httpMethod == "POST" {
+                send(Data(#"{"i":"https://gallery.invalid/image/2"}"#.utf8), mime: "application/json")
+            } else {
+                send(Self.png)
+            }
+        }
+    }
+
+    static func releaseSlowPage() {
+        let page = lock.withLock {
+            defer { slowPage = nil }
+            return slowPage
+        }
+        page?.send(png)
+    }
+
+    override func stopLoading() {
+        Self.lock.withLock {
+            if Self.slowPage === self { Self.slowPage = nil }
+        }
+    }
+
+    private func html(_ text: String) {
+        send(Data(text.utf8), mime: "text/html")
+    }
+
+    private func send(_ data: Data, status: Int = 200, mime: String = "image/png") {
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: status, httpVersion: nil,
+            headerFields: ["Content-Type": mime, "Content-Length": String(data.count)]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+final class SceneRegressionTests: XCTestCase {
+    func testFailedAuthorizationCannotBeBypassedByBriefInactivity() async {
+        var initial = AppLockReducer.State()
+        initial.becameInactiveDate = .distantPast
+        let store = TestStore(initialState: initial) { AppLockReducer() } withDependencies: {
+            $0.authorizationClient = .noop
+        }
+        await store.send(.onBecomeActive(60, 10)) {
+            $0.isAppLocked = true
+            $0.blurRadius = 10
+        }
+        await store.receive(.authorize) { $0.isAuthorizing = true }
+        await store.receive(.authorizeDone(false)) { $0.isAuthorizing = false }
+        await store.send(.onBecomeInactive(10))
+        await store.send(.onBecomeActive(60, 10))
+        XCTAssertTrue(store.state.isAppLocked)
+        store.dependencies.authorizationClient = .init(passcodeNotSet: { false }, localAuthroize: { _ in true })
+        await store.send(.authorize) { $0.isAuthorizing = true }
+        await store.receive(.authorizeDone(true)) { $0.isAuthorizing = false }
+        await store.receive(.unlockApp) {
+            $0.isAppLocked = false
+            $0.becameInactiveDate = nil
+            $0.setBlurRadius(0)
+        }
+    }
+
+    func testReaderChangesPreserveNewerPrivacyAndNavigationPreferences() async {
+        var old = Setting()
+        old.enablesVisualSearch = true
+        old.enablesSystemContentSearch = true
+        var main = old
+        main.enablesSystemContentSearch = false
+        main.enablesVisualSearch = false
+        main.autoLockPolicy = .instantly
+        main.tabBarItems = [.search, .home]
+        main.prefetchLimit = 25
+        var reader = old
+        reader.readingDirection = .rightToLeft
+        reader.enablesDualPageMode = true
+        let change = SettingChange(before: old, after: reader)
+        XCTAssertFalse(change.affectsSystemSearch)
+        XCTAssertTrue(SettingChange(before: old, after: main).affectsSystemSearch)
+        var expected = main
+        expected.readingDirection = .rightToLeft
+        expected.enablesDualPageMode = true
+        XCTAssertEqual(change.applying(to: main), expected)
+        var initial = AppReducer.State()
+        initial.settingState.hasLoadedInitialSetting = true
+        initial.settingState.setting = main
+        let store = TestStore(initialState: initial) { AppReducer() }
+        await store.send(.settingChanged(change)) { $0.settingState.setting = expected }
+        await store.send(.settingChanged(change))
+    }
+}
+
 final class GalleryCacheLibraryIndexTests: XCTestCase {
     private var temporaryDirectoryURL: URL!
 
@@ -2353,15 +3209,35 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
             options: .atomic
         )
 
-        await CacheClient.live.refresh()
+        let firstRefresh = await CacheClient.live.refresh()
+        XCTAssertTrue(firstRefresh)
         let initialItem = await CacheClient.live.item(gid)
         var refreshedItem = try XCTUnwrap(initialItem)
         XCTAssertEqual(refreshedItem.cachedPageCount, 1)
         XCTAssertEqual(refreshedItem.status, .paused)
 
+        let other = makeCacheItem(gid: String(Int.random(in: 800_000_000...899_999_999)))
+        let manager = GalleryCacheManager.shared
+        let operation = await manager.enqueue(
+            gallery: other.gallery, detail: other.detail, options: .init(setting: Setting())
+        )
+        XCTAssertNotNil(operation)
+        let enqueuedItem = await manager.item(gid: other.id)
+        let enqueuedDirectory = try XCTUnwrap(enqueuedItem?.directoryURL)
+        try Data([0x01]).write(to: enqueuedDirectory.appendingPathComponent("001.jpg"))
         try Data([0x02]).write(to: directoryURL.appendingPathComponent("002.jpg"))
-        await CacheClient.live.refresh()
+        let duringOperation = await CacheClient.live.refresh()
+        let queued = await manager.item(gid: other.id)
         let addedPageItem = await CacheClient.live.item(gid)
+        if let operation {
+            await manager.pause(gid: other.id, expectedOperationID: operation.id)
+            let reconciled = await manager.item(gid: other.id)
+            XCTAssertEqual(reconciled?.pageFiles, [1: "001.jpg"])
+            await manager.delete(gid: other.id)
+        }
+        XCTAssertTrue(duringOperation)
+        XCTAssertEqual(queued?.status, .queued)
+        XCTAssertEqual(queued?.cachedPageCount, 0)
         refreshedItem = try XCTUnwrap(addedPageItem)
         XCTAssertEqual(refreshedItem.cachedPageCount, 2)
         XCTAssertEqual(refreshedItem.status, .completed)
@@ -2369,14 +3245,16 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
         try FileManager.default.removeItem(
             at: directoryURL.appendingPathComponent("001.jpg")
         )
-        await CacheClient.live.refresh()
+        let afterDeletion = await CacheClient.live.refresh()
+        XCTAssertTrue(afterDeletion)
         let deletedPageItem = await CacheClient.live.item(gid)
         refreshedItem = try XCTUnwrap(deletedPageItem)
         XCTAssertEqual(refreshedItem.pageFiles, [2: "002.jpg"])
         XCTAssertEqual(refreshedItem.status, .paused)
 
         try FileManager.default.removeItem(at: directoryURL)
-        await CacheClient.live.refresh()
+        let afterRemoval = await CacheClient.live.refresh()
+        XCTAssertTrue(afterRemoval)
         let removedItem = await CacheClient.live.item(gid)
         XCTAssertNil(removedItem)
     }
@@ -2395,9 +3273,149 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
         XCTAssertEqual(result, .success(fileName))
     }
 
+    private func downloader(concurrency: Int = 3) -> GalleryPageDownloader {
+        GalleryDownloadProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GalleryDownloadProtocol.self]
+        config.timeoutIntervalForResource = 10
+        return GalleryPageDownloader(session: URLSession(configuration: config), concurrency: concurrency)
+    }
+
+    func testLargeGalleryPassesStalledPageAndRetriesOnlyExpiredImage() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 300)
+        item.remoteImageURLs = [:]
+        var written = [Int]()
+        try await worker.downloadMissingPages(of: item) { page in
+            written.append(page.index)
+            if page.index == 300 {
+                XCTAssertFalse(written.contains(200))
+                GalleryDownloadProtocol.releaseSlowPage()
+            }
+        }
+        let paths = GalleryDownloadProtocol.requests
+        XCTAssertEqual(written.sorted(), Array(2...300))
+        XCTAssertEqual(paths.filter { $0 == "/gallery" }.count, 8)
+        XCTAssertEqual(paths.filter { $0 == "/image/201" }.count, 2)
+        XCTAssertEqual(paths.filter { $0 == "/view/201" }.count, 2)
+        XCTAssertEqual(paths.filter { $0 == "/view/202" }.count, 2)
+        XCTAssertEqual(paths.filter { $0 == "/unavailable" }.count, 1)
+        XCTAssertEqual(paths.filter { $0 == "/image/202" }.count, 1)
+        XCTAssertEqual(paths.filter { $0 == "/image/200" }.count, 1)
+        XCTAssertFalse(paths.contains("/view/1"))
+        XCTAssertFalse(paths.contains("/view/301"))
+        XCTAssertLessThan(try XCTUnwrap(paths.firstIndex(of: "/image/2")),
+                          try XCTUnwrap(paths.firstIndex(of: "/view/180")))
+    }
+
+    func testResumeRefreshesABatchOfExpiredLegacyLinks() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 30)
+        for index in 2...30 {
+            item.remoteImageURLs[index] = URL(string: "https://gallery.invalid/expired")
+        }
+        var written = [Int]()
+        try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+        XCTAssertEqual(written.sorted(), Array(2...30))
+        let paths = GalleryDownloadProtocol.requests
+        XCTAssertLessThan(paths.filter { $0 == "/expired" }.count, 29)
+        XCTAssertEqual(paths.filter { $0 == "/gallery" }.count, 1)
+    }
+
+    func testReaderKeepsResolvedLinksWhenOneNeighborCannotBeParsed() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        let request = GalleryNormalImageURLsRequest(
+            thumbnailURLs: [
+                1: URL(string: "https://gallery.invalid/view/1")!,
+                2: URL(string: "https://gallery.invalid/broken")!
+            ],
+            index: 1,
+            session: worker.session
+        )
+        let result = try await request.response().get()
+        XCTAssertEqual(result.0, [1: URL(string: "https://gallery.invalid/image/1")!])
+        XCTAssertTrue(result.1.isEmpty)
+    }
+
+    func testPauseWhileWaitingAndResumeSkipsFinishedPages() async throws {
+        let worker = downloader(concurrency: 2)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 3)
+        item.remoteImageURLs = [
+            2: URL(string: "https://gallery.invalid/image/200")!,
+            3: URL(string: "https://gallery.invalid/image/3")!
+        ]
+        let snapshot = item
+        let task = Task {
+            try await worker.downloadMissingPages(of: snapshot) { page in
+                XCTAssertEqual(page.index, 3)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do {
+            try await task.value
+            XCTFail("Cancellation should propagate")
+        } catch is CancellationError {}
+        item.pageFiles[3] = "003.png"
+        item.remoteImageURLs[2] = URL(string: "https://gallery.invalid/image/2")
+        var resumed = [Int]()
+        try await worker.downloadMissingPages(of: item) { resumed.append($0.index) }
+        XCTAssertEqual(resumed, [2])
+        XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/image/3" }.count, 1)
+    }
+
+    func testOriginalFallbackAndMPVSkipExistingFiles() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem()
+        item.imageQuality = .original
+        item.originalImageURLs[2] = URL(string: "https://gallery.invalid/missing-original")
+        var written = [Int]()
+        try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+        XCTAssertEqual(written, [2])
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/missing-original", "/002.jpg"])
+        item = makeCacheItem(path: "multi")
+        item.remoteImageURLs = [:]
+        try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+        XCTAssertEqual(written, [2, 2])
+        XCTAssertTrue(GalleryDownloadProtocol.requests.contains("/mpv/1"))
+        XCTAssertEqual(GalleryDownloadProtocol.requests.last, "/image/2")
+    }
+
+    func testRateLimitStopsQueueWithoutRetrying() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem()
+        item.remoteImageURLs[2] = URL(string: "https://gallery.invalid/blocked")
+        do {
+            try await worker.downloadMissingPages(of: item) { _ in XCTFail("Rate limit stored as a page") }
+            XCTFail("Expected HTTP error")
+        } catch {
+            XCTAssertEqual(GalleryDownloadProtocol.requests, ["/blocked"])
+        }
+    }
+
+    func testInvalidImageNeverReachesDiskAndRetriesAreBounded() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(path: "invalid")
+        item.remoteImageURLs[2] = URL(string: "https://gallery.invalid/broken")
+        do {
+            try await worker.downloadMissingPages(of: item) { _ in XCTFail("Invalid page stored") }
+            XCTFail("Expected image error")
+        } catch {
+            XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/broken" }.count, 3)
+        }
+    }
+
     private func makeCacheItem(
         gid: String = "123456",
-        folderName: String = "123456 - Gallery"
+        folderName: String = "123456 - Gallery",
+        pageCount: Int = 2,
+        path: String = "gallery"
     ) -> GalleryCacheItem {
         let date = Date(timeIntervalSince1970: 100)
         let gallery = Gallery(
@@ -2408,10 +3426,10 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
             tags: [],
             category: .manga,
             uploader: "Uploader",
-            pageCount: 2,
+            pageCount: pageCount,
             postedDate: date,
             coverURL: nil,
-            galleryURL: URL(string: "https://e-hentai.org/g/\(gid)/token/")
+            galleryURL: URL(string: "https://gallery.invalid/\(path)")
         )
         let detail = GalleryDetail(
             gid: gid,
@@ -2427,7 +3445,7 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
             postedDate: date,
             coverURL: nil,
             favoritedCount: 0,
-            pageCount: 2,
+            pageCount: pageCount,
             sizeCount: 2,
             sizeType: "MB",
             torrentCount: 0
@@ -2436,7 +3454,7 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
             gallery: gallery,
             detail: detail,
             folderName: folderName,
-            pageCount: 2,
+            pageCount: pageCount,
             createdDate: date,
             directoryIdentifier: UUID(
                 uuidString: "00000000-0000-0000-0000-000000000001"
