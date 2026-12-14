@@ -539,95 +539,57 @@ struct ThumbnailURLsRequest: Request {
     }
 }
 
-struct GalleryNormalImageURLsRequest: Request {
-    let thumbnailURLs: [Int: URL]
-    let index: Int
-    var session: URLSession = .shared
-
-    var publisher: AnyPublisher<([Int: URL], [Int: URL]), AppError> {
-        thumbnailURLs.sorted { abs($0.key - index) < abs($1.key - index) }.publisher
-            .flatMap(maxPublishers: .max(6)) { index, url in
-                session.dataTaskPublisher(for: url)
-                    .genericRetry()
-                    .tryMap { try Kanna.HTML(html: $0.data, encoding: .utf8) }
-                    .tryMap { try Parser.parseGalleryNormalImageURL(doc: $0, index: index) }
-                    .map { Result.success($0) }
-                    .catch { Just(Result.failure(mapAppError(error: $0))) }
-            }
-            .collect()
-            .tryMap { results in
-                var imageURLs = [Int: URL]()
-                var originalImageURLs = [Int: URL]()
-                for case let .success((index, imageURL, originalImageURL)) in results {
-                    imageURLs[index] = imageURL
-                    originalImageURLs[index] = originalImageURL
-                }
-                if imageURLs.isEmpty, case let .failure(error) = results.first {
-                    throw error
-                }
-                return (imageURLs, originalImageURLs)
-            }
-            .mapError(mapAppError)
-            .eraseToAnyPublisher()
-    }
-}
-
 struct GalleryNormalImageURLRefetchRequest: Request {
     let index: Int
     let pageNum: Int
     let galleryURL: URL
     let thumbnailURL: URL?
     let storedImageURL: URL
+    var session: URLSession = .shared
 
-    var publisher: AnyPublisher<([Int: URL], HTTPURLResponse?), AppError> {
+    typealias Response = ([Int: URL], HTTPURLResponse?)
+
+    var publisher: AnyPublisher<Response, AppError> {
         storedThumbnailURL()
-            .flatMap(renewThumbnailURL)
-            .flatMap(imageURL)
-            .genericRetry()
-            .map { imageURL1, imageURL2, response in
-                ([index: imageURL1 != storedImageURL ? imageURL1 : imageURL2], response)
+            .flatMap { stored in
+                imageURL(at: stored)
+                    .flatMap { url, identifier, response -> AnyPublisher<Response, AppError> in
+                        guard url == storedImageURL, let identifier else {
+                            return Just(([index: url], response)).setFailureType(to: AppError.self).eraseToAnyPublisher()
+                        }
+                        let next = stored.appending(queryItems: [.skipServerIdentifier: identifier])
+                        return imageURL(at: next)
+                            .map { ([index: $0.0], $0.2) }
+                            .eraseToAnyPublisher()
+                    }
             }
             .eraseToAnyPublisher()
     }
 
-    func storedThumbnailURL() -> AnyPublisher<URL, AppError> {
-        if let thumbnailURL = thumbnailURL {
-            return Just(thumbnailURL)
-                .setFailureType(to: AppError.self)
-                .eraseToAnyPublisher()
-        } else {
-            return URLSession.shared.dataTaskPublisher(for: URLUtil.detailPage(url: galleryURL, pageNum: pageNum))
-                .tryMap { try Kanna.HTML(html: $0.data, encoding: .utf8) }
-                .tryMap(Parser.parseThumbnailURLs)
-                .compactMap({ thumbnailURLs in thumbnailURLs[index] })
-                .mapError(mapAppError)
-                .eraseToAnyPublisher()
+    private func storedThumbnailURL() -> AnyPublisher<URL, AppError> {
+        if let thumbnailURL {
+            return Just(thumbnailURL).setFailureType(to: AppError.self).eraseToAnyPublisher()
         }
-    }
-
-    func renewThumbnailURL(stored: URL) -> AnyPublisher<(URL, URL), AppError> {
-        URLSession.shared.dataTaskPublisher(for: stored)
+        return session.dataTaskPublisher(for: URLUtil.detailPage(url: galleryURL, pageNum: pageNum))
+            .genericRetry()
             .tryMap { try Kanna.HTML(html: $0.data, encoding: .utf8) }
-            .tryMap {
-                let identifier = try Parser.parseSkipServerIdentifier(doc: $0)
-                let imageURL = try Parser.parseGalleryNormalImageURL(doc: $0, index: index).1
-                return (stored.appending(queryItems: [.skipServerIdentifier: identifier]), imageURL)
+            .tryMap(Parser.parseThumbnailURLs)
+            .tryMap { thumbnails in
+                guard let url = thumbnails[index] else { throw AppError.notFound }
+                return url
             }
             .mapError(mapAppError)
             .eraseToAnyPublisher()
     }
 
-    func imageURL(thumbnailURL: URL, anotherImageURL: URL)
-    -> AnyPublisher<(URL, URL, HTTPURLResponse?), AppError> {
-        URLSession.shared.dataTaskPublisher(for: thumbnailURL)
-            .tryMap {
-                (try Kanna.HTML(html: $0.data, encoding: .utf8), $0.response as? HTTPURLResponse)
-            }
-            .tryMap { html, response in
-                (try Parser.parseGalleryNormalImageURL(doc: html, index: index), response)
-            }
-            .map { imageURL, response in
-                (anotherImageURL, imageURL.1, response)
+    private func imageURL(at page: URL) -> AnyPublisher<(URL, String?, HTTPURLResponse?), AppError> {
+        session.dataTaskPublisher(for: page)
+            .genericRetry()
+            .tryMap { result in
+                let doc = try Kanna.HTML(html: result.data, encoding: .utf8)
+                let imageURL = try Parser.parseGalleryNormalImageURL(doc: doc, index: index).1
+                let identifier = try? Parser.parseSkipServerIdentifier(doc: doc)
+                return (imageURL, identifier, result.response as? HTTPURLResponse)
             }
             .mapError(mapAppError)
             .eraseToAnyPublisher()

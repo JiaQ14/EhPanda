@@ -47,7 +47,7 @@ struct TagTranslation: Codable, Equatable, Hashable {
          key.contains(" ") ? "\"\(key)$\"" : "\(key)$"].joined()
     }
 
-    func getSuggestion(keyword: String, originalKeyword: String, matchesNamespace: Bool) -> TagSuggestion {
+    func getSuggestion(keyword: String, originalKeyword: String) -> TagSuggestion {
         func getWeight(value: String, range: Range<String.Index>) -> Float {
             namespace.weight * .init(keyword.count + 1) / .init(value.count)
             * (range.lowerBound == value.startIndex ? 2.0 : 1.0)
@@ -58,10 +58,7 @@ struct TagTranslation: Codable, Equatable, Hashable {
         let valueRange = value.range(of: keyword, options: .caseInsensitive)
         if let range = keyRange { weight += getWeight(value: key, range: range) }
         if let range = valueRange { weight += getWeight(value: value, range: range) }
-        return .init(
-            tag: self, weight: weight, keyRange: keyRange, valueRange: valueRange,
-            originalKeyword: originalKeyword, matchesNamespace: matchesNamespace
-        )
+        return .init(tag: self, weight: weight, originalKeyword: originalKeyword)
     }
 }
 

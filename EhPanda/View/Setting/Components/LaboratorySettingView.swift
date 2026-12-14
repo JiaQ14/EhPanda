@@ -4,13 +4,11 @@
 //
 
 import SwiftUI
+import ComposableArchitecture
 
 struct LaboratorySettingView: View {
-    @Binding private var bypassesSNIFiltering: Bool
-
-    init(bypassesSNIFiltering: Binding<Bool>) {
-        _bypassesSNIFiltering = bypassesSNIFiltering
-    }
+    @Bindable var store: StoreOf<GeneralSettingReducer>
+    @Binding var bypassesSNIFiltering: Bool
 
     var body: some View {
         Form {
@@ -20,8 +18,19 @@ struct LaboratorySettingView: View {
                     isOn: $bypassesSNIFiltering
                 )
             }
+            Section {
+                Button(L10n.Localizable.GeneralSettingView.Button.logs) {
+                    store.send(.setNavigation(.logs))
+                }
+                .foregroundStyle(.primary).withArrow()
+            }
         }
-        .settingRootNavigationTitle(L10n.Localizable.LaboratorySettingView.Title.laboratory)
+        .appNavigationTitle(L10n.Localizable.Beta.advanced)
+        .navigationDestination(isPresented: Binding(
+            get: { store.route == .logs }, set: { if !$0 { store.send(.setNavigation(nil)) } }
+        )) {
+            LogsView(store: store.scope(state: \.logsState, action: \.logs))
+        }
     }
 }
 
@@ -29,6 +38,7 @@ struct LaboratorySettingView_Previews: PreviewProvider {
     static var previews: some View {
         NavigationView {
             LaboratorySettingView(
+                store: .init(initialState: .init()) { GeneralSettingReducer() },
                 bypassesSNIFiltering: .constant(false)
             )
         }

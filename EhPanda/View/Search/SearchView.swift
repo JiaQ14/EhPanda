@@ -9,6 +9,7 @@ import ComposableArchitecture
 struct SearchView: View {
     @Bindable private var store: StoreOf<SearchReducer>
     @State private var isSearchPresented = false
+    @State private var savingSearch = false
     private let user: User
     @Binding private var setting: Setting
     private let blurRadius: Double
@@ -28,10 +29,11 @@ struct SearchView: View {
     var body: some View {
         let content =
         GenericList(
-            galleries: store.galleries,
+            galleries: store.results.displayed,
             setting: setting,
             translationRevision: tagTranslator.renderRevision,
-            pageNumber: store.pageNumber,
+            datasetIdentity: AnyHashable([store.lastKeyword, store.results.sort.rawValue]),
+            pageNumber: store.results.pageNumber,
             loadingState: store.loadingState,
             footerLoadingState: store.footerLoadingState,
             fetchAction: { await store.send(.fetchGalleries()).finish() },
@@ -43,7 +45,8 @@ struct SearchView: View {
         )
         .sheet(item: $store.route.sending(\.setNavigation).quickSearch) { _ in
             QuickSearchView(
-                store: store.scope(state: \.quickSearchState, action: \.quickSearch)
+                store: store.scope(state: \.quickSearchState, action: \.quickSearch),
+                openSaved: { store.send(.loadPreset($0)) }
             ) { keyword in
                 store.send(.setNavigation(nil))
                 store.send(.fetchGalleries(keyword))
@@ -65,7 +68,10 @@ struct SearchView: View {
             store.send(.fetchGalleries(store.keyword))
         }
         .toolbar(content: toolbar)
-        .navigationTitle(store.lastKeyword)
+        .saveGallerySearch(
+            query: store.lastKeyword, filter: store.committedFilter, sort: store.results.sort, presented: $savingSearch
+        )
+        .appNavigationTitle(store.lastKeyword)
 
         content.adaptiveGalleryDetail(
             selection: $store.route.sending(\.setNavigation).detail,
@@ -80,6 +86,13 @@ struct SearchView: View {
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem {
             ToolbarFeaturesMenu {
+                GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                    .pickerStyle(.inline)
+                Divider()
+                GallerySearchOrderPicker(selection: $store.results.sort)
+                    .pickerStyle(.menu)
+                Button(L10n.Localizable.Beta.save, systemImage: "bookmark") { savingSearch = true }
+                    .disabled(store.lastKeyword.isEmpty)
                 FiltersButton {
                     store.send(.setNavigation(.filters()))
                 }

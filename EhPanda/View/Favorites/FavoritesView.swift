@@ -94,7 +94,8 @@ struct FavoritesView: View {
             text: $store.keyword,
             isPresented: $isSearchPresented,
             tagTranslator: tagTranslator,
-            setting: setting
+            setting: setting,
+            prompt: Text(L10n.Localizable.Beta.favorites)
         )
         .onSubmit(of: .search) {
             store.send(.fetchGalleries())
@@ -107,7 +108,7 @@ struct FavoritesView: View {
             }
         }
         .toolbar(content: toolbar)
-        .navigationTitle(navigationTitle)
+        .appNavigationTitle(navigationTitle, isRoot: embedsInNavigationStack)
     }
 
     private func toolbar() -> some ToolbarContent {
@@ -122,8 +123,13 @@ struct FavoritesView: View {
                     store.send(.fetchGalleries(nil, order))
                 }
             }
-            QuickSearchButton(hideText: true) {
-                store.send(.setNavigation(.quickSearch()))
+            ToolbarFeaturesMenu {
+                GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                    .pickerStyle(.inline)
+                Divider()
+                QuickSearchButton {
+                    store.send(.setNavigation(.quickSearch()))
+                }
             }
         }
     }

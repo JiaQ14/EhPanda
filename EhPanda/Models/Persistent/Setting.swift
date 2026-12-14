@@ -84,6 +84,15 @@ struct Setting: Codable, Equatable {
     var contentDividerHeight: Double = 0
     var maximumScaleFactor: Double = 3
     var doubleTapScaleFactor: Double = 2
+    var readerCrop: ReaderCrop = .off
+    var readerPaper: ReaderBackdrop = .black
+    var readerAwake: Bool = false
+    var readerSmart: Bool = true
+    var readerSingleBack: Bool = false
+    var readerShift: Bool = false
+    var readerMode: ReaderTextMode = .off
+    var readerTarget: String = UserDefaults.standard.string(forKey: "readerTranslationLanguage") ?? ""
+    var readerSwipe: Bool = UserDefaults.standard.object(forKey: "reader.swipeBook") as? Bool ?? true
 
     // Laboratory
     var bypassesSNIFiltering = false
@@ -142,6 +151,15 @@ struct SettingChange {
         apply(\.contentDividerHeight)
         apply(\.maximumScaleFactor)
         apply(\.doubleTapScaleFactor)
+        apply(\.readerCrop)
+        apply(\.readerPaper)
+        apply(\.readerAwake)
+        apply(\.readerSmart)
+        apply(\.readerSingleBack)
+        apply(\.readerShift)
+        apply(\.readerMode)
+        apply(\.readerTarget)
+        apply(\.readerSwipe)
         apply(\.bypassesSNIFiltering)
         return result
     }
@@ -263,6 +281,7 @@ enum ListDisplayMode: Int, Codable, CaseIterable, Identifiable {
 
     case detail
     case waterfall
+    case covers
 }
 extension ListDisplayMode {
     static var initial: Self {
@@ -279,6 +298,8 @@ extension ListDisplayMode {
             return L10n.Localizable.Enum.ListDisplayMode.Value.detail
         case .waterfall:
             return L10n.Localizable.Enum.ListDisplayMode.Value.waterfall
+        case .covers:
+            return L10n.Localizable.Books.covers
         }
     }
 }
@@ -382,6 +403,15 @@ extension Setting {
         contentDividerHeight = (try? container?.decodeIfPresent(Double.self, forKey: .contentDividerHeight)) ?? 0
         maximumScaleFactor = (try? container?.decodeIfPresent(Double.self, forKey: .maximumScaleFactor)) ?? 3
         doubleTapScaleFactor = (try? container?.decodeIfPresent(Double.self, forKey: .doubleTapScaleFactor)) ?? 2
+        readerCrop = (try? container?.decodeIfPresent(ReaderCrop.self, forKey: .readerCrop)) ?? readerCrop
+        readerPaper = (try? container?.decodeIfPresent(ReaderBackdrop.self, forKey: .readerPaper)) ?? readerPaper
+        readerAwake = (try? container?.decodeIfPresent(Bool.self, forKey: .readerAwake)) ?? readerAwake
+        readerSmart = (try? container?.decodeIfPresent(Bool.self, forKey: .readerSmart)) ?? readerSmart
+        readerSingleBack = (try? container?.decodeIfPresent(Bool.self, forKey: .readerSingleBack)) ?? readerSingleBack
+        readerShift = (try? container?.decodeIfPresent(Bool.self, forKey: .readerShift)) ?? readerShift
+        readerMode = (try? container?.decodeIfPresent(ReaderTextMode.self, forKey: .readerMode)) ?? readerMode
+        readerTarget = (try? container?.decodeIfPresent(String.self, forKey: .readerTarget)) ?? readerTarget
+        readerSwipe = (try? container?.decodeIfPresent(Bool.self, forKey: .readerSwipe)) ?? readerSwipe
         // Laboratory
         bypassesSNIFiltering = (try? container?.decodeIfPresent(Bool.self, forKey: .bypassesSNIFiltering)) ?? false
     }

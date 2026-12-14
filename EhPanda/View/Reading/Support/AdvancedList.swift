@@ -67,6 +67,7 @@ struct ReadingCollectionView: UIViewRepresentable {
     let isScrollEnabled: Bool
     let reloadID: UUID
     let backgroundColor: UIColor
+    let translator: ReaderTranslator
     let pageModel: (Int) -> ReadingPageModel
 
     let fetchAction: (Int) -> Void
@@ -78,6 +79,7 @@ struct ReadingCollectionView: UIViewRepresentable {
     let copyImageAction: (URL) -> Void
     let saveImageAction: (URL) -> Void
     let shareImageAction: (URL) -> Void
+    var reportWide: (Int) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -122,6 +124,7 @@ struct ReadingCollectionView: UIViewRepresentable {
 }
 
 extension ReadingCollectionView {
+    @MainActor
     final class Coordinator: NSObject {
         private var parent: ReadingCollectionView
         private weak var collectionView: UICollectionView?
@@ -141,6 +144,16 @@ extension ReadingCollectionView {
             collectionView.dataSource = self
             collectionView.delegate = self
             collectionView.prefetchDataSource = self
+            parent.translator.handleTap = { [weak collectionView] location in
+                guard let collectionView else { return false }
+                let point = CGPoint(
+                    x: location.x + collectionView.bounds.minX,
+                    y: location.y + collectionView.bounds.minY
+                )
+                guard let path = collectionView.indexPathForItem(at: point),
+                      let cell = collectionView.cellForItem(at: path) as? ReadingPageCell else { return false }
+                return cell.handleTranslationTap(collectionView.convert(point, to: cell))
+            }
             if let collectionView = collectionView as? ReaderUICollectionView {
                 collectionView.onBoundsSizeChange = { [weak self] size in
                     self?.boundsSizeDidChange(size)
@@ -153,6 +166,7 @@ extension ReadingCollectionView {
         }
 
         func disconnect(from collectionView: UICollectionView) {
+            parent.translator.handleTap = nil
             collectionView.visibleCells
                 .compactMap { $0 as? ReadingPageCell }
                 .forEach { $0.cancelImageLoading() }
@@ -311,7 +325,7 @@ extension ReadingCollectionView {
                 }
             }
             let pointWidth = collectionView.bounds.width
-                / (parent.isDualPage ? 2 : 1)
+                / (model.second != nil ? 2 : 1)
             let displayScale = max(collectionView.traitCollection.displayScale, 1)
             let targetPixelSize = CGSize(
                 width: max((pointWidth * displayScale).rounded(), 1),
@@ -321,15 +335,19 @@ extension ReadingCollectionView {
                 )
             )
 
+            cell.translator = parent.translator
             cell.configure(
                 model: model,
-                isDualPage: parent.isDualPage,
+                isDualPage: model.second != nil,
                 backgroundColor: parent.backgroundColor,
                 targetPixelSize: targetPixelSize,
                 retryAction: parent.retryAction,
                 loadSucceededAction: parent.loadSucceededAction,
                 loadFailedAction: parent.loadFailedAction,
                 imageAspectChangedAction: { [weak self] index, aspectRatio in
+                    if aspectRatio > 1.12 {
+                        DispatchQueue.main.async { [weak self] in self?.parent.reportWide(index) }
+                    }
                     self?.imageAspectRatioDidChange(
                         index: index,
                         aspectRatio: aspectRatio
@@ -338,7 +356,7 @@ extension ReadingCollectionView {
             )
         }
 
-        private func loadPageIfNeeded(at indexPath: IndexPath) {
+        private func loadPageIfNeeded(at indexPath: IndexPath, visible: Bool = true) {
             guard !parent.isDatabaseLoading,
                   let page = page(atDisplayIndex: indexPath.item)
             else { return }
@@ -346,7 +364,7 @@ extension ReadingCollectionView {
             for image in model.images where image.imageURL == nil {
                 parent.fetchAction(image.index)
             }
-            parent.prefetchAction(page)
+            if visible, let first = model.images.first { parent.prefetchAction(first.index) }
         }
 
         private func imageAspectRatioDidChange(
@@ -553,7 +571,8 @@ extension ReadingCollectionView.Coordinator:
     ) {
         guard let cell = cell as? ReadingPageCell else { return }
         configure(cell: cell, at: indexPath, in: collectionView)
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.main.async { [weak self, weak collectionView, weak cell] in
+            guard let cell, collectionView?.indexPath(for: cell) == indexPath else { return }
             self?.loadPageIfNeeded(at: indexPath)
         }
     }
@@ -570,12 +589,10 @@ extension ReadingCollectionView.Coordinator:
         _ collectionView: UICollectionView,
         prefetchItemsAt indexPaths: [IndexPath]
     ) {
-        let uniquePaths = Dictionary(
-            grouping: indexPaths,
-            by: \.item
-        ).compactMap { $0.value.first }
+        var seen = Set<Int>()
+        let uniquePaths = indexPaths.filter { seen.insert($0.item).inserted }
         DispatchQueue.main.async { [weak self] in
-            uniquePaths.forEach { self?.loadPageIfNeeded(at: $0) }
+            uniquePaths.prefix(3).forEach { self?.loadPageIfNeeded(at: $0, visible: false) }
         }
     }
 
@@ -609,6 +626,7 @@ extension ReadingCollectionView.Coordinator:
         else { return nil }
 
         let pointInCell = collectionView.convert(point, to: cell)
+        let translation = cell.translation(at: pointInCell)
         guard let model = cell.imageModel(at: pointInCell),
               !model.enablesLiveText
         else { return nil }
@@ -618,7 +636,13 @@ extension ReadingCollectionView.Coordinator:
             previewProvider: nil
         ) { [weak self] _ in
             guard let self else { return nil }
-            let actions = contextMenuActions(for: model)
+            var actions = contextMenuActions(for: model)
+            if let translation {
+                actions.insert(UIAction(title: L10n.Localizable.Session.copyTranslation,
+                                        image: UIImage(systemName: "doc.on.doc")) { _ in
+                    UIPasteboard.general.string = translation
+                }, at: 0)
+            }
             return actions.isEmpty ? nil : UIMenu(children: actions)
         }
     }
@@ -701,6 +725,7 @@ private final class ReaderUICollectionView: UICollectionView {
 
 private final class ReadingPageCell: UICollectionViewCell {
     static let reuseIdentifier = "ReadingPageCell"
+    weak var translator: ReaderTranslator?
 
     private let firstSlot = ReadingImageSlotView()
     private let secondSlot = ReadingImageSlotView()
@@ -775,6 +800,7 @@ private final class ReadingPageCell: UICollectionViewCell {
         if let first = model.first {
             firstSlot.configure(
                 model: first,
+                translator: translator,
                 backgroundColor: backgroundColor,
                 targetPixelSize: targetPixelSize,
                 retryAction: retryAction,
@@ -789,6 +815,7 @@ private final class ReadingPageCell: UICollectionViewCell {
         if let second = model.second {
             secondSlot.configure(
                 model: second,
+                translator: translator,
                 backgroundColor: backgroundColor,
                 targetPixelSize: targetPixelSize,
                 retryAction: retryAction,
@@ -801,6 +828,18 @@ private final class ReadingPageCell: UICollectionViewCell {
         }
 
         setNeedsLayout()
+    }
+
+    func handleTranslationTap(_ point: CGPoint) -> Bool {
+        for slot in [firstSlot, secondSlot] where slot.frame.contains(point) {
+            return slot.handleTranslationTap(convert(point, to: slot))
+        }
+        return false
+    }
+
+    func translation(at point: CGPoint) -> String? {
+        guard let slot = [firstSlot, secondSlot].first(where: { $0.frame.contains(point) }) else { return nil }
+        return slot.translation(at: convert(point, to: slot))
     }
 
     func imageModel(at point: CGPoint) -> ReadingImageModel? {
@@ -842,6 +881,8 @@ final class ReadingImageSlotView: UIView {
 
     private let imageAnalyzer = ImageAnalyzer()
     private let imageAnalysisInteraction = ImageAnalysisInteraction()
+    private weak var translator: ReaderTranslator?
+    private var translationOverlay: ReaderTranslationOverlay?
     private var imageAnalysisTask: Task<Void, Never>?
     private var analyzedURL: URL?
     private var representedURL: URL?
@@ -901,6 +942,7 @@ final class ReadingImageSlotView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         imageView.frame = bounds
+        translationOverlay?.frame = bounds
         placeholderView.frame = bounds
 
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
@@ -930,6 +972,7 @@ final class ReadingImageSlotView: UIView {
 
     func configure(
         model: ReadingImageModel,
+        translator: ReaderTranslator? = nil,
         backgroundColor: UIColor,
         targetPixelSize: CGSize,
         retryAction: @escaping (Int) -> Void,
@@ -938,9 +981,14 @@ final class ReadingImageSlotView: UIView {
         imageAspectChangedAction: @escaping (Int, CGFloat) -> Void
     ) {
         let previousModel = self.model
-        let sizeChanged = self.targetPixelSize != targetPixelSize
+        if previousModel?.translation != model.translation || self.translator !== translator {
+            clearTranslation()
+        }
+        self.translator = translator
+        let sizeChanged = self.targetPixelSize != targetPixelSize || previousModel?.crop != model.crop
+            || previousModel?.revision != model.revision
         let liveTextChanged =
-            previousModel?.enablesLiveText != model.enablesLiveText
+            previousModel?.enablesLiveText != model.enablesLiveText || sizeChanged
             || previousModel?.imageURL != model.imageURL
 
         self.model = model
@@ -987,6 +1035,7 @@ final class ReadingImageSlotView: UIView {
     }
 
     func cancelImageLoading() {
+        clearTranslation()
         guard imageLoadRequestGate.activeRequestID != nil else { return }
         imageLoadRequestGate.cancel()
         imageView.kf.cancelDownloadTask()
@@ -1027,7 +1076,11 @@ final class ReadingImageSlotView: UIView {
         showLoading(usesProgress: true)
         let requestID = imageLoadRequestGate.begin()
 
-        let processor = ReaderImageProcessor(targetPixelSize: targetPixelSize)
+        let processor = ReaderImageProcessor(
+            targetPixelSize: targetPixelSize, crop: model?.crop ?? .off,
+            sourceKey: imageURL.cacheKey + "|" + (model?.revision?.uuidString ?? ""),
+            fileRevision: imageURL.isFileURL ? model?.revision : nil
+        )
         var options: KingfisherOptionsInfo = [
             .processor(processor),
             .cacheSerializer(ReaderImageCacheSerializer()),
@@ -1074,7 +1127,29 @@ final class ReadingImageSlotView: UIView {
         placeholderView.isHidden = true
         imageView.isHidden = false
         activityIndicator.stopAnimating()
+        if translationOverlay == nil, let page = model?.translation, let image = imageView.image,
+           representedURL == page.url, let translator {
+            let overlay = ReaderTranslationOverlay(frame: bounds)
+            translationOverlay = overlay
+            imageView.addSubview(overlay)
+            overlay.show(page: page, image: image, translator: translator)
+        }
         setNeedsLayout()
+    }
+
+    func translation(at point: CGPoint) -> String? {
+        translationOverlay?.translation(at: point)
+    }
+
+    private func clearTranslation() {
+        translationOverlay?.cancel()
+        translationOverlay?.removeFromSuperview()
+        translationOverlay = nil
+    }
+
+    func handleTranslationTap(_ point: CGPoint) -> Bool {
+        guard let overlay = translationOverlay, let image = imageView.image else { return false }
+        return overlay.handleTap(point, image: image)
     }
 
     private func showLoading(usesProgress: Bool) {

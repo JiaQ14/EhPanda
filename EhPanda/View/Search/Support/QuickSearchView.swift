@@ -7,75 +7,88 @@ import SwiftUI
 import ComposableArchitecture
 
 struct QuickSearchView: View {
+    @Environment(\.dismiss) private var dismiss
     @Bindable private var store: StoreOf<QuickSearchReducer>
     private let searchAction: (String) -> Void
+    private let openSaved: ((SavedGallerySearch) -> Void)?
+    @SearchFavoritesStorage private var favorites
+    @State private var edit: SearchEdit?
+
+    private var hasPresets: Bool {
+        !favorites.pinned.isEmpty || !favorites.searches.isEmpty
+    }
 
     @FocusState private var focusedField: QuickSearchReducer.FocusField?
 
-    init(store: StoreOf<QuickSearchReducer>, searchAction: @escaping (String) -> Void) {
+    init(store: StoreOf<QuickSearchReducer>, openSaved: ((SavedGallerySearch) -> Void)? = nil,
+         searchAction: @escaping (String) -> Void) {
+        self.openSaved = openSaved
         self.store = store
         self.searchAction = searchAction
     }
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ZStack {
                 List {
-                    ForEach(store.quickSearchWords) { word in
-                        Button {
-                            searchAction(word.content)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 5) {
-                                if !word.name.isEmpty {
-                                    Text(word.name).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                    savedSections
+                    Section(L10n.Localizable.SearchView.Section.Title.quickSearch) {
+                        ForEach(store.quickSearchWords) { word in
+                            Button {
+                                searchAction(word.content)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    if !word.name.isEmpty {
+                                        Text(word.name).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
+                                    }
+                                    Text(word.content).fontWeight(.medium).font(.title3).lineLimit(2)
                                 }
-                                Text(word.content).fontWeight(.medium).font(.title3).lineLimit(2)
+                                .tint(.primary)
                             }
-                            .tint(.primary)
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button {
-                                store.send(.setNavigation(.deleteWord(word)))
-                            } label: {
-                                Image(systemSymbol: .trash)
-                            }
-                            .tint(.red)
-                            Button {
-                                store.send(.setEditingWord(word))
-                                store.send(.setNavigation(.editWord))
-                            } label: {
-                                Image(systemSymbol: .squareAndPencil)
-                            }
-                        }
-                        .withArrow(isVisible: !store.isListEditing).padding(5)
-                        .confirmationDialog(
-                            message: L10n.Localizable.ConfirmationDialog.Title.delete,
-                            unwrapping: $store.route,
-                            case: \.deleteWord,
-                            matching: word
-                        ) { route in
-                            Button(L10n.Localizable.ConfirmationDialog.Button.delete, role: .destructive) {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                    store.send(.deleteWord(route))
+                            .swipeActions(edge: .trailing) {
+                                Button {
+                                    store.send(.setNavigation(.deleteWord(word)))
+                                } label: {
+                                    Image(systemSymbol: .trash)
+                                }
+                                .tint(.red)
+                                Button {
+                                    store.send(.setEditingWord(word))
+                                    store.send(.setNavigation(.editWord))
+                                } label: {
+                                    Image(systemSymbol: .squareAndPencil)
                                 }
                             }
+                            .withArrow(isVisible: !store.isListEditing).padding(5)
+                            .confirmationDialog(
+                                message: L10n.Localizable.ConfirmationDialog.Title.delete,
+                                unwrapping: $store.route,
+                                case: \.deleteWord,
+                                matching: word
+                            ) { route in
+                                Button(L10n.Localizable.ConfirmationDialog.Button.delete, role: .destructive) {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                                        store.send(.deleteWord(route))
+                                    }
+                                }
+                            }
                         }
-                    }
-                    .onDelete { offsets in
-                        store.send(.deleteWordWithOffsets(offsets))
-                    }
-                    .onMove { source, destination in
-                        store.send(.moveWord(source, destination))
+                        .onDelete { offsets in
+                            store.send(.deleteWordWithOffsets(offsets))
+                        }
+                        .onMove { source, destination in
+                            store.send(.moveWord(source, destination))
+                        }
                     }
                 }
                 LoadingView().opacity(
                     store.loadingState == .loading
-                    && store.quickSearchWords.isEmpty ? 1 : 0
+                    && !hasPresets && store.quickSearchWords.isEmpty ? 1 : 0
                 )
                 ErrorView(error: .notFound)
                 .opacity(
                     store.loadingState != .loading
-                    && store.quickSearchWords.isEmpty ? 1 : 0
+                    && !hasPresets && store.quickSearchWords.isEmpty ? 1 : 0
                 )
             }
             .synchronize($store.focusedField, $focusedField)
@@ -89,7 +102,64 @@ struct QuickSearchView: View {
             }
             .toolbar(content: toolbar)
             .background(navigationLinks)
-            .navigationTitle(L10n.Localizable.QuickSearchView.Title.quickSearch)
+            .navigationTitle(L10n.Localizable.Beta.manage)
+            .sheet(item: $edit) { edit in
+                SearchEditView(draft: edit) { entry in
+                    switch entry {
+                    case .pin(let original, let value):
+                        favorites.updatePin(original, query: value.query, title: value.name)
+                    case .saved(let value):
+                        if let index = favorites.searches.firstIndex(where: { $0.id == value.id }) {
+                            favorites.searches[index] = value
+                        }
+                    }
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    @ViewBuilder private var savedSections: some View {
+        let snapshot = favorites
+        if !snapshot.pinned.isEmpty {
+            Section(L10n.Localizable.Beta.pinned) {
+                ForEach(snapshot.pinned, id: \.self) { query in
+                    Button { searchAction(query) } label: {
+                        Label(snapshot.aliases?[query] ?? query, systemImage: "pin.fill")
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) { favorites.togglePin(query) } label: {
+                            Image(systemName: "pin.slash")
+                        }
+                        Button {
+                            edit = .pin(query, .init(query: query, filter: .init(), sort: .site,
+                                                     name: snapshot.aliases?[query] ?? ""))
+                        } label: { Image(systemName: "pencil") }.tint(.blue)
+                    }
+                }
+                .onMove { favorites.pinned.move(fromOffsets: $0, toOffset: $1) }
+            }
+        }
+        if !snapshot.searches.isEmpty {
+            Section(L10n.Localizable.Beta.saved) {
+                ForEach(snapshot.searches) { preset in
+                    Button {
+                        if let openSaved { openSaved(preset) } else { searchAction(preset.query) }
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Label(preset.title, systemImage: "bookmark")
+                            Text(preset.query + " · " + preset.sort.label).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .swipeActions {
+                        Button(role: .destructive) { favorites.searches.removeAll { $0.id == preset.id } } label: {
+                            Image(systemName: "trash")
+                        }
+                        Button { edit = .saved(preset) } label: { Image(systemName: "pencil") }.tint(.blue)
+                    }
+                }
+                .onMove { favorites.searches.move(fromOffsets: $0, toOffset: $1) }
+            }
         }
     }
 
@@ -102,19 +172,27 @@ struct QuickSearchView: View {
         }
     }
 
+    @ToolbarContentBuilder
     private func toolbar() -> some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button(role: .close) { dismiss() }
+        }
         CustomToolbarItem {
             Button {
                 store.send(.setEditingWord(.empty))
                 store.send(.setNavigation(.newWord))
             } label: {
-                Image(systemSymbol: .plus)
+                Label(L10n.Localizable.QuickSearchView.Title.newWord, systemSymbol: .plus)
             }
             Button {
                 store.send(.toggleListEditing)
             } label: {
-                Image(systemSymbol: .pencilCircle)
-                    .symbolVariant(store.isListEditing ? .fill : .none)
+                Label(
+                    store.isListEditing
+                        ? L10n.Localizable.EhSettingView.ToolbarItem.Button.done
+                        : L10n.Localizable.QuickSearchView.Title.editWord,
+                    systemSymbol: store.isListEditing ? .checkmark : .pencil
+                )
             }
         }
     }
@@ -183,6 +261,7 @@ extension QuickSearchView {
             .toolbar(content: toolbar)
             .onSubmit(of: .text, submitAction)
             .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
         }
 
         private func toolbar() -> some ToolbarContent {

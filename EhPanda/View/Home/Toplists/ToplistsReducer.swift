@@ -27,12 +27,8 @@ struct ToplistsReducer {
 
         var filteredGalleries: [Gallery]? {
             guard !keyword.isEmpty else { return galleries }
-            return galleries?.filter {
-                GalleryLocalSearchMatcher.matches(
-                    gallery: $0,
-                    query: keyword
-                )
-            }
+            let matcher = GalleryLocalSearchMatcher(keyword)
+            return galleries?.filter { matcher.matches($0) }
         }
 
         var rawGalleries = [ToplistsType: [Gallery]]()
@@ -67,7 +63,6 @@ struct ToplistsReducer {
         case binding(BindingAction<State>)
         case setNavigation(Route?)
         case setToplistsType(ToplistsType)
-        case clearSubStates
 
         case performJumpPage
         case presentJumpPageAlert
@@ -85,9 +80,6 @@ struct ToplistsReducer {
 
     var body: some Reducer<State, Action> {
         BindingReducer()
-            .onChange(of: \.route) { _, newValue in
-                Reduce({ _, _ in newValue == nil ? .send(.clearSubStates) : .none })
-            }
 
         Reduce { state, action in
             switch action {
@@ -96,15 +88,12 @@ struct ToplistsReducer {
 
             case .setNavigation(let route):
                 state.route = route
-                return route == nil ? .send(.clearSubStates) : .none
+                return .none
 
             case .setToplistsType(let type):
                 state.type = type
                 guard state.galleries?.isEmpty != false else { return .none }
                 return .send(.fetchGalleries())
-
-            case .clearSubStates:
-                return .none
 
             case .performJumpPage:
                 guard let index = Int(state.jumpPageIndex),

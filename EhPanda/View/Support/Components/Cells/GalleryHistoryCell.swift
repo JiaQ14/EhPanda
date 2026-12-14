@@ -18,14 +18,15 @@ struct GalleryHistoryCell: View {
             KFImage(gallery.coverURL)
                 .placeholder { Placeholder(style: .activity(ratio: Defaults.ImageSize.headerAspect)) }.defaultModifier()
                 .scaledToFill().frame(width: Defaults.ImageSize.rowW * 0.75, height: Defaults.ImageSize.rowH * 0.75)
-                .cornerRadius(2)
+                .overlay(alignment: .bottomLeading) { GalleryProgressOverlay(gallery: gallery) }
+                .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
             VStack(alignment: .leading) {
                 Text(gallery.trimmedTitle).bold().lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 if let uploader = gallery.uploader {
                     Text(uploader).foregroundColor(.secondary).lineLimit(1)
                 }
                 Spacer()
-                RatingView(rating: gallery.rating).foregroundColor(.primary)
+                GalleryRatingLabel(rating: gallery.rating)
             }
             .font(.caption)
             Spacer()

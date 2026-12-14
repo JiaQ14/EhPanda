@@ -52,6 +52,12 @@
 "toolbar_item.button.filters" = "過濾";
 "toolbar_item.button.jump_page" = "跳到...";
 "toolbar_item.button.quick_search" = "快速搜尋";
+"toolbar_item.button.more" = "更多操作";
+"toolbar_item.button.favorite_category" = "收藏夾";
+"toolbar_item.button.time_range" = "時間範圍";
+"toolbar_item.button.open_in_files" = "在「檔案」中打開";
+"toolbar_item.button.website_settings" = "網站設定";
+"toolbar_item.button.save_changes" = "儲存變更";
 
 // MARK: JumpPage
 "jump_page_view.title.jump_page" = "跳到...";
@@ -260,13 +266,12 @@
 
 // MARK: AboutView
 "about_view.title.ehPanda" = "EhPanda";
-"about_view.button.website" = "官方網站";
-"about_view.button.altStore_source" = "AltStore source";
+"about_view.title.legacy_credits" = "舊版致謝（Legacy）";
 "about_view.title.version" = "版本";
 "about_view.section.title.special_thanks" = "特別銘謝";
 "about_view.section.title.code_level_contributors" = "程式碼貢獻者";
 "about_view.section.title.translation_contributors" = "翻譯貢獻者";
-"about_view.section.title.acknowledgements" = "致謝";
+"about_view.section.title.acknowledgements" = "開源程式庫與工具";
 
 // MARK: DetailView
 "detail_view.button.read" = "閱讀";
@@ -350,6 +355,17 @@
 "previews_view.title.previews" = "預覽";
 
 // MARK: ReadingView
+"reading_view.text_mode.mode" = "文字模式";
+"reading_view.text_mode.off" = "關閉";
+"reading_view.text_mode.live_text" = "原況文字";
+"reading_view.text_mode.translate" = "即時翻譯";
+"reading_view.text_mode.target" = "翻譯為";
+"reading_view.text_mode.app_language" = "使用 App 語言";
+"reading_view.text_mode.no_text" = "未偵測到文字";
+"reading_view.text_mode.same_language" = "已是目標語言";
+"reading_view.text_mode.unsupported" = "不支援此語言組合";
+"reading_view.text_mode.failed" = "翻譯失敗，點一下重試";
+"reading_view.text_mode.busy" = "正在翻譯…";
 "reading_view.context_menu.button.reload" = "重新整理";
 "reading_view.context_menu.button.copy" = "複製";
 "reading_view.context_menu.button.save" = "儲存圖片";
@@ -914,7 +930,42 @@
 "enum.browsing_country.name.zimbabwe" = "辛巴威";
 
 // 快取
-"tab_item.title.cache" = "下載";
+"tab_item.title.cache" = "書庫";
+
+"books.resume" = "繼續閱讀";
+"books.start" = "開始閱讀";
+"books.restart" = "重新閱讀";
+"books.at_page" = "續讀 · 第 %d 頁";
+"books.unread" = "未讀";
+"books.reading" = "閱讀中";
+"books.finished" = "已讀";
+"books.mark_read" = "標為已讀";
+"books.mark_unread" = "標為未讀";
+"books.hide" = "從繼續閱讀中移除";
+"books.recent" = "最近下載";
+"books.edit_home" = "編輯首頁";
+"books.covers" = "純封面";
+"books.all" = "全部";
+"books.overview" = "頁面總覽";
+"books.bookmarks" = "書籤";
+"books.add_bookmark" = "加入書籤";
+"books.remove_bookmark" = "移除書籤";
+"books.jump" = "跳至頁碼";
+"books.tasks" = "下載任務";
+"books.sort" = "排序方式";
+"books.added" = "最近加入";
+"books.last_read" = "最近閱讀";
+"books.title" = "標題";
+"books.groups" = "我的群組";
+"books.direct" = "已下載漫畫直接閱讀";
+"books.collapse" = "收合";
+"books.tags" = "標籤";
+"books.empty" = "沒有符合條件的漫畫";
+"books.save_error" = "無法儲存閱讀記錄或書籤。";
+"books.delete_selection" = "刪除選取的下載？";
+"books.cover" = "設為群組封面";
+"books.automatic" = "自動";
+
 "enum.setting_state_route.value.cache" = "下載";
 
 "cache_setting_view.title.cache" = "下載";
@@ -931,7 +982,7 @@
 "cache_setting_view.value.standard" = "標準圖";
 "cache_setting_view.value.original" = "原圖";
 
-"cache_view.title.cache" = "下載";
+"cache_view.title.cache" = "書庫";
 "cache_view.empty.title.cache" = "尚無下載漫畫";
 "cache_view.empty.description.cache" = "可從漫畫詳細資料頁的選單中下載漫畫。";
 "cache_view.search.prompt.cache" = "搜尋下載漫畫";
@@ -996,7 +1047,7 @@
 "Popular" = "熱門";
 "History" = "歷史";
 "Favorites" = "收藏";
-"Cache" = "下載";
+"Cache" = "書庫";
 "Search" = "搜尋";
 "Settings" = "設定";
 "Open Section" = "開啟分區";
@@ -1013,8 +1064,111 @@
 "Synchronize the EhPanda cache library with files on disk." = "將 EhPanda 下載列表與磁碟上的檔案同步。";
 "The cache library now contains %lld galleries." = "下載列表現在包含 %lld 部漫畫。";
 "Search Galleries from Image" = "透過圖片搜尋漫畫";
-"Open Cache" = "開啟下載";
+"Open Cache" = "打開書庫";
 "Refresh Cache" = "重新整理下載";
 "Navigate" = "導覽";
 "Refresh" = "重新整理";
 "Open in New Window" = "在新視窗中開啟";
+"beta.online" = "線上搜尋";
+"beta.local" = "本機篩選";
+"beta.pin" = "釘選";
+"beta.unpin" = "取消釘選";
+"beta.saved" = "已儲存的搜尋";
+"beta.save" = "儲存搜尋條件";
+"beta.edit_tag" = "編輯標籤";
+"beta.loaded_sort" = "已載入結果排序";
+"beta.original" = "網站順序";
+"beta.previous" = "上一本";
+"beta.next" = "下一本";
+"beta.return_library" = "返回書庫";
+"beta.browse" = "瀏覽與搜尋";
+"beta.downloads" = "書庫與下載";
+"beta.privacy" = "隱私權與安全性";
+"beta.system" = "系統整合";
+"beta.advanced" = "進階";
+"beta.clear_search" = "清除搜尋記錄";
+"beta.smart" = "智慧群組";
+"beta.group_by" = "分組依據";
+"beta.recent" = "最近 7 天加入";
+"beta.failed_pages" = "失敗頁面";
+"beta.retry_page" = "重試此頁";
+"beta.unknown" = "未知";
+"beta.add_smart" = "新增智慧群組";
+"beta.edit_smart" = "編輯智慧群組";
+"beta.show_books" = "書籍檢視";
+"beta.gestures" = "手勢";
+"beta.swipe_book" = "滑動切換同組漫畫";
+"beta.clear_browsing" = "清除瀏覽記錄";
+"beta.end" = "已讀至末頁";
+"beta.library_error" = "請開啟漫畫以更新頁面連結。";
+"beta.global" = "全域設定";
+"beta.book" = "目前漫畫";
+"beta.follow" = "恢復全域設定";
+"beta.crop" = "裁切白邊";
+"beta.light" = "輕度";
+"beta.standard" = "標準";
+"beta.awake" = "保持螢幕開啟";
+"beta.paper" = "閱讀背景";
+"beta.spread" = "橫向跨頁獨立顯示";
+"beta.back" = "封底獨立顯示";
+"beta.shift" = "錯開雙頁配對";
+"beta.comics" = "漫畫";
+"beta.groups" = "群組";
+"beta.match_all" = "全部符合";
+"beta.match_any" = "任一符合";
+"beta.condition" = "加入條件";
+"beta.contains" = "包含";
+"beta.icon" = "圖示";
+"beta.tint" = "顏色";
+"beta.state" = "閱讀狀態";
+"beta.since" = "晚於";
+"beta.before" = "早於";
+"beta.has" = "有書籤";
+"beta.matches" = "符合 %d 本";
+"beta.waiting" = "等待網路";
+"beta.manual" = "手動暫停";
+"beta.interrupted" = "意外中斷";
+"beta.remaining" = "剩餘 %d 頁";
+"beta.priority" = "優先下載";
+"beta.wifi" = "僅 Wi-Fi 下載";
+"beta.check" = "書庫檢查";
+"beta.quick" = "快速檢查";
+"beta.full" = "完整檢查";
+"beta.missing" = "缺少頁面";
+"beta.damaged" = "損壞圖片";
+"beta.unknown_folder" = "無法識別的資料夾";
+"beta.duplicates" = "重複漫畫";
+"beta.repair" = "下載缺少的頁面";
+"beta.repair_note" = "繼續具有有效連結的未完成下載？保留現有檔案。";
+"beta.include" = "包含";
+"beta.exclude" = "排除";
+"beta.exact" = "精確符合";
+"beta.syntax" = "原始語法";
+"beta.favorites" = "線上搜尋收藏";
+"beta.watched" = "線上搜尋關注";
+"beta.library" = "搜尋本機書庫";
+"beta.manage" = "管理搜尋收藏";
+"beta.pinned" = "置頂搜尋";
+"beta.batch" = "按已載入批次排序";
+
+"session.private_mode" = "私密瀏覽";
+"session.notice" = "套用至所有視窗，結束 App 後關閉。不儲存記錄、進度、統計和新譯文。書籤、下載、收藏和一般圖片快取仍會保留，網站仍可看到瀏覽活動。";
+"session.copy_translation" = "拷貝譯文";
+"session.show_original" = "顯示整頁原文";
+"session.clear_translations" = "清除文字辨識與翻譯快取";
+"session.statistics" = "閱讀統計";
+"session.track" = "記錄閱讀活動";
+"session.track_notice" = "僅在此裝置記錄啟用後的閱讀活動，不含私密瀏覽。每天同一頁只計算一次。";
+"session.day" = "日";
+"session.week" = "週";
+"session.month" = "月";
+"session.earlier" = "上一時段";
+"session.later" = "下一時段";
+"session.duration" = "閱讀時間";
+"session.pages" = "閱讀頁數";
+"session.streak" = "最長連續閱讀天數";
+"session.clear_stats" = "清除閱讀統計";
+"session.pinned_groups" = "常用群組";
+"session.select" = "選取";
+"session.artist_library" = "此作者的本機漫畫";
+"session.no_groups" = "尚無固定群組";

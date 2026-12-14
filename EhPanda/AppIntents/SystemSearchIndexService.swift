@@ -54,6 +54,7 @@ actor SystemSearchIndexService {
     private let indexClient: SystemSearchIndexClient
 
     private var pendingSetting: Setting?
+    private var needsHistoryRemoval = false
     private var workerTask: Task<Void, Never>?
     private var lastSnapshot: Snapshot?
 
@@ -80,8 +81,9 @@ actor SystemSearchIndexService {
         await synchronize(using: setting)
     }
 
-    func synchronize(using setting: Setting) async {
+    func synchronize(using setting: Setting, historyCleared: Bool = false) async {
         pendingSetting = setting
+        if historyCleared { needsHistoryRemoval = true }
 
         if let workerTask {
             await workerTask.value
@@ -110,13 +112,17 @@ actor SystemSearchIndexService {
             return
         }
 
-        guard setting.enablesSystemContentSearch else {
+        // Explicit removal must still work in private mode. Never publish new
+        // items until recording resumes, even if a normal refresh is queued.
+        if needsHistoryRemoval || !setting.enablesSystemContentSearch {
+            needsHistoryRemoval = false
             await applyDisabledSnapshot()
-            return
+            guard setting.enablesSystemContentSearch, pendingSetting == nil else { return }
         }
 
+        guard let session = BrowsingSession.recordingID else { return }
         let entities = await entityProvider()
-        guard pendingSetting == nil else { return }
+        guard pendingSetting == nil, BrowsingSession.canRecord(session) else { return }
 
         var seen = Set<String>()
         let uniqueEntities = entities
@@ -132,9 +138,12 @@ actor SystemSearchIndexService {
         guard snapshot != lastSnapshot else { return }
 
         do {
-            try await indexClient.deleteGalleryItems()
+            if lastSnapshot != .disabled {
+                try await indexClient.deleteGalleryItems()
+            }
+            // A partial index write must not leave the index marked as empty.
             lastSnapshot = nil
-            guard pendingSetting == nil else { return }
+            guard pendingSetting == nil, BrowsingSession.canRecord(session) else { return }
             if !uniqueEntities.isEmpty {
                 try await indexClient.indexItems(uniqueEntities.map {
                     $0.searchableItem(includesCover: includesCover)

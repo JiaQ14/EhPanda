@@ -59,8 +59,6 @@ struct CommentsReducer {
         case onPostCommentAppear
         case onAppear
 
-        case updateReadingProgress(String, Int)
-
         case teardown
         case postComment(URL, String? = nil)
         case voteComment(String, String, String, String, Int)
@@ -173,11 +171,10 @@ struct CommentsReducer {
                 state.detailState.wrappedValue = .init()
                 var effects = [Effect<Action>]()
                 if let pageIndex = pageIndex {
-                    effects.append(.send(.updateReadingProgress(gid, pageIndex)))
                     effects.append(
                         .run { send in
                             try await Task.sleep(for: .milliseconds(750))
-                            await send(.detail(.setNavigation(.reading())))
+                            await send(.detail(.readPage(pageIndex)))
                         }
                         .cancellable(
                             id: cancelID(.deferredNavigation, state: state),
@@ -216,12 +213,6 @@ struct CommentsReducer {
                     state.detailState.wrappedValue = .init()
                 }
                 return state.scrollCommentID != nil ? .send(.performScrollOpacityEffect) : .none
-
-            case .updateReadingProgress(let gid, let progress):
-                guard !gid.isEmpty else { return .none }
-                return .run { _ in
-                    await databaseClient.updateReadingProgress(gid: gid, progress: progress)
-                }
 
             case .teardown:
                 var effects = CancelOperation.allCases.map {

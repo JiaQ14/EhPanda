@@ -46,12 +46,18 @@
 "tab_item.title.home" = "Home";
 "tab_item.title.favorites" = "Favorites";
 "tab_item.title.search" = "Search";
-"tab_item.title.setting" = "Setting";
+"tab_item.title.setting" = "Settings";
 
 // MARK: ToolbarItem
 "toolbar_item.button.filters" = "Filters";
 "toolbar_item.button.jump_page" = "Jump page";
 "toolbar_item.button.quick_search" = "Quick search";
+"toolbar_item.button.more" = "More Actions";
+"toolbar_item.button.favorite_category" = "Favorites Category";
+"toolbar_item.button.time_range" = "Time Range";
+"toolbar_item.button.open_in_files" = "Open in Files";
+"toolbar_item.button.website_settings" = "Website Settings";
+"toolbar_item.button.save_changes" = "Save Changes";
 
 // MARK: JumpPage
 "jump_page_view.title.jump_page" = "Jump page";
@@ -79,7 +85,7 @@
 "confirmation_dialog.title.remove_custom_translations" = "Are you sure to remove your custom translations?";
 "confirmation_dialog.title.logout" = "Are you sure to logout?";
 "confirmation_dialog.title.delete" = "Are you sure to delete this item?";
-"confirmation_dialog.title.clear" = "Are you sure to clear?";
+"confirmation_dialog.title.clear" = "Are you sure you want to clear this?";
 "confirmation_dialog.title.reset" = "Are you sure to reset?";
 "confirmation_dialog.button.drop_database" = "Drop the database";
 "confirmation_dialog.button.remove" = "Remove";
@@ -149,7 +155,7 @@
 "quick_search_view.placeholder.optional" = "Optional";
 
 // MARK: SettingView
-"setting_view.title.setting" = "Setting";
+"setting_view.title.setting" = "Settings";
 // SettingStateRoute
 "enum.setting_state_route.value.account" = "Account";
 "enum.setting_state_route.value.general" = "General";
@@ -260,13 +266,12 @@
 
 // MARK: AboutView
 "about_view.title.ehPanda" = "EhPanda";
-"about_view.button.website" = "Website";
-"about_view.button.altStore_source" = "AltStore source";
+"about_view.title.legacy_credits" = "Legacy credits";
 "about_view.title.version" = "Version";
 "about_view.section.title.special_thanks" = "Special thanks";
-"about_view.section.title.code_level_contributors" = "Code-level contributors";
+"about_view.section.title.code_level_contributors" = "Code contributors";
 "about_view.section.title.translation_contributors" = "Translation contributors";
-"about_view.section.title.acknowledgements" = "Acknowledgements";
+"about_view.section.title.acknowledgements" = "Libraries and tools";
 
 // MARK: DetailView
 "detail_view.button.read" = "Read";
@@ -350,6 +355,17 @@
 "previews_view.title.previews" = "Previews";
 
 // MARK: ReadingView
+"reading_view.text_mode.mode" = "Text Mode";
+"reading_view.text_mode.off" = "Off";
+"reading_view.text_mode.live_text" = "Live Text";
+"reading_view.text_mode.translate" = "Live Translation";
+"reading_view.text_mode.target" = "Translate To";
+"reading_view.text_mode.app_language" = "App Language";
+"reading_view.text_mode.no_text" = "No text recognized";
+"reading_view.text_mode.same_language" = "Already in the target language";
+"reading_view.text_mode.unsupported" = "Language pair not supported";
+"reading_view.text_mode.failed" = "Translation failed. Tap to retry.";
+"reading_view.text_mode.busy" = "Translating…";
 "reading_view.context_menu.button.reload" = "Reload";
 "reading_view.context_menu.button.copy" = "Copy";
 "reading_view.context_menu.button.save" = "Save";
@@ -360,7 +376,7 @@
 "reading_view.toolbar_item.title.except_the_cover" = "Except the cover";
 "reading_view.toolbar_item.button.retry_all_failed_images" = "Retry all failed images";
 "reading_view.toolbar_item.button.reload_all_images" = "Reload all images";
-"reading_view.toolbar_item.button.reading_setting" = "Reading setting";
+"reading_view.toolbar_item.button.reading_setting" = "Reading Settings";
 // AutoPlayPolicy
 "enum.auto_play_policy.value.off" = "Off";
 
@@ -914,7 +930,42 @@
 "enum.browsing_country.name.zimbabwe" = "Zimbabwe";
 
 // Cache
-"tab_item.title.cache" = "Downloads";
+"tab_item.title.cache" = "Library";
+
+"books.resume" = "Continue Reading";
+"books.start" = "Start Reading";
+"books.restart" = "Read Again";
+"books.at_page" = "Continue · p. %d";
+"books.unread" = "Unread";
+"books.reading" = "Reading";
+"books.finished" = "Finished";
+"books.mark_read" = "Mark as Read";
+"books.mark_unread" = "Mark as Unread";
+"books.hide" = "Remove from Continue Reading";
+"books.recent" = "Recently Downloaded";
+"books.edit_home" = "Customize Home";
+"books.covers" = "Covers";
+"books.all" = "All";
+"books.overview" = "Pages";
+"books.bookmarks" = "Bookmarks";
+"books.add_bookmark" = "Add Bookmark";
+"books.remove_bookmark" = "Remove Bookmark";
+"books.jump" = "Go to Page";
+"books.tasks" = "Download Tasks";
+"books.sort" = "Sort by";
+"books.added" = "Recently Added";
+"books.last_read" = "Last Read";
+"books.title" = "Title";
+"books.groups" = "My Groups";
+"books.direct" = "Open Downloads in Reader";
+"books.collapse" = "Show Less";
+"books.tags" = "Tags";
+"books.empty" = "No matching galleries";
+"books.save_error" = "Could not save reading history or bookmarks.";
+"books.delete_selection" = "Delete selected downloads?";
+"books.cover" = "Set Group Cover";
+"books.automatic" = "Automatic";
+
 "enum.setting_state_route.value.cache" = "Downloads";
 
 "cache_setting_view.title.cache" = "Downloads";
@@ -931,7 +982,7 @@
 "cache_setting_view.value.standard" = "Standard";
 "cache_setting_view.value.original" = "Original";
 
-"cache_view.title.cache" = "Downloads";
+"cache_view.title.cache" = "Library";
 "cache_view.empty.title.cache" = "No Downloads";
 "cache_view.empty.description.cache" = "Download a gallery from the menu on its details page.";
 "cache_view.search.prompt.cache" = "Search downloads";
@@ -996,7 +1047,7 @@
 "Popular" = "Popular";
 "History" = "History";
 "Favorites" = "Favorites";
-"Cache" = "Downloads";
+"Cache" = "Library";
 "Search" = "Search";
 "Settings" = "Settings";
 "Open Section" = "Open Section";
@@ -1013,8 +1064,111 @@
 "Synchronize the EhPanda cache library with files on disk." = "Synchronize EhPanda downloads with files on disk.";
 "The cache library now contains %lld galleries." = "Downloads now contains %lld galleries.";
 "Search Galleries from Image" = "Search Galleries from Image";
-"Open Cache" = "Open Downloads";
+"Open Cache" = "Open Library";
 "Refresh Cache" = "Refresh Downloads";
 "Navigate" = "Navigate";
 "Refresh" = "Refresh";
 "Open in New Window" = "Open in New Window";
+"beta.online" = "Search online";
+"beta.local" = "Filter locally";
+"beta.pin" = "Pin";
+"beta.unpin" = "Unpin";
+"beta.saved" = "Saved Searches";
+"beta.save" = "Save Search";
+"beta.edit_tag" = "Edit Tag";
+"beta.loaded_sort" = "Sort loaded results";
+"beta.original" = "Site order";
+"beta.previous" = "Previous Book";
+"beta.next" = "Next Book";
+"beta.return_library" = "Back to Library";
+"beta.browse" = "Browsing & Search";
+"beta.downloads" = "Library & Downloads";
+"beta.privacy" = "Privacy & Security";
+"beta.system" = "System Integration";
+"beta.advanced" = "Advanced";
+"beta.clear_search" = "Clear Search History";
+"beta.smart" = "Smart Groups";
+"beta.group_by" = "Group by";
+"beta.recent" = "Added in the Last 7 Days";
+"beta.failed_pages" = "Failed Pages";
+"beta.retry_page" = "Retry This Page";
+"beta.unknown" = "Unknown";
+"beta.add_smart" = "New Smart Group";
+"beta.edit_smart" = "Edit Smart Group";
+"beta.show_books" = "Show Books";
+"beta.gestures" = "Gestures";
+"beta.swipe_book" = "Swipe to Switch Books";
+"beta.clear_browsing" = "Clear Browsing History";
+"beta.end" = "End of Book";
+"beta.library_error" = "Open the book to refresh its page links.";
+"beta.global" = "Global";
+"beta.book" = "This Book";
+"beta.follow" = "Use Global Settings";
+"beta.crop" = "Trim White Margins";
+"beta.light" = "Light";
+"beta.standard" = "Standard";
+"beta.awake" = "Keep Screen Awake";
+"beta.paper" = "Background";
+"beta.spread" = "Show Wide Pages Separately";
+"beta.back" = "Show Back Cover Separately";
+"beta.shift" = "Shift Page Pairs";
+"beta.comics" = "Books";
+"beta.groups" = "Groups";
+"beta.match_all" = "Match All";
+"beta.match_any" = "Match Any";
+"beta.condition" = "Add Condition";
+"beta.contains" = "Contains";
+"beta.icon" = "Icon";
+"beta.tint" = "Color";
+"beta.state" = "Reading Status";
+"beta.since" = "Since";
+"beta.before" = "Before";
+"beta.has" = "With Bookmarks";
+"beta.matches" = "%d matches";
+"beta.waiting" = "Waiting for Network";
+"beta.manual" = "Paused Manually";
+"beta.interrupted" = "Interrupted";
+"beta.remaining" = "%d pages left";
+"beta.priority" = "Move to Front";
+"beta.wifi" = "Wi-Fi Only";
+"beta.check" = "Check Library";
+"beta.quick" = "Quick Check";
+"beta.full" = "Full Check";
+"beta.missing" = "Missing Pages";
+"beta.damaged" = "Damaged Images";
+"beta.unknown_folder" = "Unrecognized Folders";
+"beta.duplicates" = "Duplicate Books";
+"beta.repair" = "Download Missing Pages";
+"beta.repair_note" = "Resume incomplete downloads with valid links? Existing files will be kept.";
+"beta.include" = "Include";
+"beta.exclude" = "Exclude";
+"beta.exact" = "Exact Match";
+"beta.syntax" = "Raw Query";
+"beta.favorites" = "Search Favorites Online";
+"beta.watched" = "Search Watched Online";
+"beta.library" = "Search Local Library";
+"beta.manage" = "Manage Searches";
+"beta.pinned" = "Pinned Searches";
+"beta.batch" = "Sort by Loaded Page";
+
+"session.private_mode" = "Private Browsing";
+"session.notice" = "Applies to every window until you quit. History, progress, statistics and translation results aren’t saved. Bookmarks, downloads, favorites and normal image caching still work. This doesn’t hide activity from websites.";
+"session.copy_translation" = "Copy Translation";
+"session.show_original" = "Show Original Page";
+"session.clear_translations" = "Clear Text Recognition & Translation Cache";
+"session.statistics" = "Reading Statistics";
+"session.track" = "Record Reading Activity";
+"session.track_notice" = "Only on this device, from the moment you turn this on. Private browsing is excluded. Each page counts once per day.";
+"session.day" = "Day";
+"session.week" = "Week";
+"session.month" = "Month";
+"session.earlier" = "Previous Period";
+"session.later" = "Next Period";
+"session.duration" = "Reading Time";
+"session.pages" = "Pages Read";
+"session.streak" = "Longest Streak (Days)";
+"session.clear_stats" = "Clear Reading Statistics";
+"session.pinned_groups" = "Pinned Groups";
+"session.select" = "Select";
+"session.artist_library" = "By This Artist in Library";
+"session.no_groups" = "No Pinned Groups";

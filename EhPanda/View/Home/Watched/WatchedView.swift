@@ -68,7 +68,8 @@ struct WatchedView: View {
             text: $store.keyword,
             isPresented: $isSearchPresented,
             tagTranslator: tagTranslator,
-            setting: setting
+            setting: setting,
+            prompt: Text(L10n.Localizable.Beta.watched)
         )
         .onSubmit(of: .search) {
             store.send(.fetchGalleries(store.keyword))
@@ -86,7 +87,7 @@ struct WatchedView: View {
             }
         }
         .toolbar(content: toolbar)
-        .navigationTitle(L10n.Localizable.WatchedView.Title.watched)
+        .appNavigationTitle(L10n.Localizable.WatchedView.Title.watched, isRoot: embedsInNavigationStack)
 
         content
             .adaptiveGalleryDetail(
@@ -103,6 +104,9 @@ struct WatchedView: View {
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem {
             ToolbarFeaturesMenu {
+                GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                    .pickerStyle(.inline)
+                Divider()
                 FiltersButton {
                     store.send(.setNavigation(.filters()))
                 }

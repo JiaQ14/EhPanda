@@ -7,17 +7,19 @@ import Foundation
 import ImageIO
 import BackgroundTasks
 import Kanna
+import Network
 import ComposableArchitecture
 
 struct CacheClient {
     let items: () async -> [GalleryCacheItem]
-    let updates: () async -> AsyncStream<[GalleryCacheItem]>
+    var updates: () async -> AsyncStream<[GalleryCacheItem]>
     let refresh: () async -> Bool
     let item: (String) async -> GalleryCacheItem?
     let enqueue: (Gallery, GalleryDetail, CacheDownloadOptions) async -> Void
     let pause: (String) async -> Void
     let pauseAll: () async -> Void
     let resume: (String, CacheDownloadOptions) async -> Void
+    let retryPage: (String, Int, CacheDownloadOptions) async -> Void
     let resumeAll: (CacheDownloadOptions) async -> Void
     let restoreInterrupted: (CacheDownloadOptions) async -> Void
     let delete: (String) async -> Void
@@ -56,6 +58,10 @@ extension CacheClient {
         },
         resume: {
             let operation = await GalleryCacheManager.shared.resume(gid: $0, options: $1)
+            await startUserInitiatedCacheOperation(operation)
+        },
+        retryPage: {
+            let operation = await GalleryCacheManager.shared.resume(gid: $0, options: $2, page: $1)
             await startUserInitiatedCacheOperation(operation)
         },
         resumeAll: {
@@ -99,6 +105,7 @@ extension CacheClient {
         pause: { _ in },
         pauseAll: {},
         resume: { _, _ in },
+        retryPage: { _, _, _ in },
         resumeAll: { _ in },
         restoreInterrupted: { _ in },
         delete: { _ in },
@@ -256,7 +263,10 @@ private func startUserInitiatedCacheOperations(
 private enum GalleryCacheManagerError: Error {
     case invalidMetadata
     case requestRejected(Int)
-    case page(index: Int, underlying: Error)
+}
+
+struct GalleryPageFailures: Error {
+    let reasons: [Int: Error]
 }
 
 enum GalleryPageFile {
@@ -605,6 +615,52 @@ struct GalleryPageDownloader {
         case failed(Int, Error, Source?)
     }
 
+    struct ResolvedPage: Sendable {
+        let index: Int
+        let image: URL
+        let original: URL?
+    }
+
+    // Publish each usable page immediately, even when a neighboring server stalls.
+    func resolveReaderPages(
+        _ thumbnails: [Int: URL], startingAt index: Int,
+        onPage: (ResolvedPage) async -> Void
+    ) async throws {
+        let ordered = thumbnails.sorted { abs($0.key - index) < abs($1.key - index) }
+        var iterator = ordered.makeIterator()
+        try await withThrowingTaskGroup(of: ResolvedPage?.self) { group in
+            var running = 0
+            var received = false
+            while true {
+                try Task.checkCancellation()
+                while running < concurrency, let (page, url) = iterator.next() {
+                    group.addTask {
+                        do {
+                            let request = URLRequest(url: url, timeoutInterval: 20)
+                            let data = try await fetchData(request, attempts: 2)
+                            let doc = try Kanna.HTML(html: data, encoding: .utf8)
+                            let (_, image, original) = try Parser.parseGalleryNormalImageURL(doc: doc, index: page)
+                            return ResolvedPage(index: page, image: image, original: original)
+                        } catch {
+                            try Task.checkCancellation()
+                            if Self.isTerminal(error) { throw error }
+                            return nil
+                        }
+                    }
+                    running += 1
+                }
+                guard let result = try await group.next() else { break }
+                running -= 1
+                if let result {
+                    try Task.checkCancellation()
+                    received = true
+                    await onPage(result)
+                }
+            }
+            if !received { throw AppError.notFound }
+        }
+    }
+
     func downloadMissingPages(
         of item: GalleryCacheItem,
         store: (DownloadedCachePage) async throws -> Void
@@ -612,7 +668,7 @@ struct GalleryPageDownloader {
         guard GalleryCacheItem.isValidPageCount(item.pageCount), concurrency > 0 else {
             throw GalleryCacheManagerError.invalidMetadata
         }
-        var pending = (1...item.pageCount).filter { item.pageFiles[$0] == nil }
+        var pending = item.missingPages(only: item.retryPage)
         var sources = [Int: Source]()
         for index in pending {
             if let url = item.remoteImageURLs[index] {
@@ -636,9 +692,9 @@ struct GalleryPageDownloader {
                 indices: pending, sources: sources, quality: item.imageQuality, store: store
             )
             pending = pending.filter { failures[$0] != nil }
-            guard let first = pending.first, let failure = failures[first] else { return }
+            guard !pending.isEmpty else { return }
             if attempt == 2 {
-                throw GalleryCacheManagerError.page(index: first, underlying: failure.error)
+                throw GalleryPageFailures(reasons: failures.mapValues { $0.error })
             }
             for (index, failure) in failures {
                 if case .direct = failure.retry, item.gallery.galleryURL != nil {
@@ -656,7 +712,9 @@ struct GalleryPageDownloader {
         let wanted = Set(indices)
         var sources = [Int: Source]()
         var highest = 0
-        for pageNumber in 0..<max(item.pageCount / 5 + 5, 10) {
+        var pageNumber = 0
+        var jumped = false
+        while pageNumber < max(item.pageCount / 5 + 5, 10) {
             try Task.checkCancellation()
             let thumbnails = try await fetchThumbnailURLs(galleryURL: galleryURL, pageNumber: pageNumber)
             if let mpvURL = thumbnails.values.first(where: { URLClient.live.checkIfMPVURL($0) }) {
@@ -668,12 +726,25 @@ struct GalleryPageDownloader {
                 }
                 break
             }
+            if jumped, let first = indices.first, thumbnails[first] == nil {
+                // The site's thumbnail grid changed; fall back to its actual page boundaries.
+                jumped = false
+                pageNumber = 1
+                continue
+            }
             guard let next = thumbnails.keys.max(), next > highest else { break }
             highest = next
             for (index, url) in thumbnails where wanted.contains(index) {
                 sources[index] = .normal(url)
             }
             if highest >= last { break }
+            if pageNumber == 0, let first = indices.first, highest > 0, highest < first / 2 {
+                pageNumber = (first - 1) / highest
+                jumped = true
+            } else {
+                jumped = false
+                pageNumber += 1
+            }
         }
         return sources
     }
@@ -705,6 +776,9 @@ struct GalleryPageDownloader {
                             return try await download(index: index, source: source, quality: quality)
                         } catch {
                             try Task.checkCancellation()
+                            if case GalleryCacheManagerError.requestRejected = error {
+                                throw GalleryPageFailures(reasons: [index: error])
+                            }
                             if Self.isTerminal(error) { throw error }
                             return .failed(index, error, source)
                         }
@@ -727,7 +801,7 @@ struct GalleryPageDownloader {
                             consecutiveFailures = 0
                             continue
                         }
-                        throw GalleryCacheManagerError.page(index: index, underlying: error)
+                        throw GalleryPageFailures(reasons: failures.mapValues { $0.error })
                     }
                 }
             }
@@ -1104,6 +1178,45 @@ actor GalleryCacheManager {
     private var preemptingGIDs = Set<String>()
     private var prioritizedOperationIDs = Set<UUID>()
     private var pendingGIDs = [String]()
+    private var monitor: NWPathMonitor?
+    private var connectivity: DownloadConnectivity?
+    private var cellularAllowed: Bool?
+
+    func setCellularAccess(_ allowed: Bool) {
+        cellularAllowed = allowed
+        for (gid, option) in pendingOptions {
+            pendingOptions[gid] = option.replacingAccess(allowed)
+        }
+        updateConnectivity(connectivity)
+    }
+
+    private func updateConnectivity(_ path: DownloadConnectivity?, source: NWPathMonitor? = nil) {
+        if let source, monitor !== source { return }
+        connectivity = path
+        for (gid, running) in tasks where !retiringGIDs.contains(gid) && !preemptingGIDs.contains(gid) {
+            let options = running.options.replacingAccess(cellularAllowed ?? running.options.allowsCellularAccess)
+            if path?.permits(options) == false || options != running.options {
+                preemptingGIDs.insert(gid)
+                pendingGIDs.removeAll { $0 == gid }
+                pendingGIDs.insert(gid, at: 0)
+                pendingOptions[gid] = options
+                running.task.cancel()
+            }
+        }
+        publish()
+        scheduleNext()
+    }
+
+    nonisolated static func prioritizing(_ ids: [String], in pending: [String]) -> [String] {
+        let available = Set(pending)
+        var seen = Set<String>()
+        return (ids + pending).filter { available.contains($0) && seen.insert($0).inserted }
+    }
+
+    func reorderWaiting(_ ids: [String]) {
+        pendingGIDs = Self.prioritizing(ids, in: pendingGIDs)
+        publish()
+    }
     private var pendingOptions = [String: CacheDownloadOptions]()
     private var operationIDsByGID = [String: UUID]()
     private var operationGIDsByID = [UUID: String]()
@@ -1316,6 +1429,7 @@ actor GalleryCacheManager {
         guard var item = storedItems[gid], item.status.isActive else { return nil }
         let operationID = operationIDsByGID[gid]
         item.status = .paused
+        item.resumeOnLaunch = expectedOperationID != nil
         item.updatedDate = .now
         storedItems[gid] = item
         removePending(gid: gid)
@@ -1336,15 +1450,16 @@ actor GalleryCacheManager {
         return operationID
     }
 
-    func resume(gid: String, options: CacheDownloadOptions) -> GalleryCacheOperation? {
+    func resume(gid: String, options: CacheDownloadOptions, page: Int? = nil) -> GalleryCacheOperation? {
         loadItemsIfNeeded()
         guard reconcileLibraryIfNeeded() else { return nil }
         guard let item = storedItems[gid], isValidMetadata(item), !item.isComplete else {
             return nil
         }
+        if let page, item.status.isActive || item.missingPages(only: page).isEmpty { return nil }
         return prepareOperation(
             gid: gid,
-            options: optionsForExistingItem(item, fallback: options)
+            options: optionsForExistingItem(item, fallback: options), page: page
         )
     }
 
@@ -1364,6 +1479,7 @@ actor GalleryCacheManager {
         for gid in activeIDs {
             guard var item = storedItems[gid] else { continue }
             item.status = .paused
+            item.resumeOnLaunch = false
             item.updatedDate = .now
             storedItems[gid] = item
             if let error = persist(gid: gid) {
@@ -1374,6 +1490,7 @@ actor GalleryCacheManager {
         for operationID in operationIDs where !runningOperationIDs.contains(operationID) {
             finishOperation(operationID, success: false)
         }
+        scheduleNext()
         return operationIDs
     }
 
@@ -1395,11 +1512,11 @@ actor GalleryCacheManager {
         loadItemsIfNeeded()
         guard reconcileLibraryIfNeeded() else { return }
         let items = storedItems.values.filter {
-            isValidMetadata($0) && !$0.isComplete && $0.status == .paused
+            isValidMetadata($0) && $0.shouldRestore
         }.sorted { $0.updatedDate < $1.updatedDate }
         for item in items {
             let options = optionsForExistingItem(item, fallback: options)
-            if let operation = prepareOperation(gid: item.id, options: options) {
+            if let operation = prepareOperation(gid: item.id, options: options, page: item.retryPage) {
                 activate(operation)
             }
         }
@@ -1431,6 +1548,7 @@ actor GalleryCacheManager {
         localImageURLsByGID[gid]?.removeValue(forKey: index)
         if item.status == .completed {
             item.status = .paused
+            item.resumeOnLaunch = nil
         }
         item.byteCount = byteCount(of: item)
         item.updatedDate = .now
@@ -1516,6 +1634,7 @@ actor GalleryCacheManager {
             finishOperation(operationID, success: false)
         }
         performDeferredRefreshIfPossible()
+        scheduleNext()
         return operationIDs
     }
 
@@ -1534,7 +1653,17 @@ actor GalleryCacheManager {
     }
 
     private var sortedItems: [GalleryCacheItem] {
-        storedItems.values.sorted { lhs, rhs in
+        let positions = Dictionary(pendingGIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        return storedItems.values.map { item in
+            var snapshot = item
+            if let options = pendingOptions[item.id] {
+                snapshot.waitingForNetwork = connectivity?.permits(options) == false
+            }
+            return snapshot
+        }.sorted { lhs, rhs in
+            if lhs.status.isActive && rhs.status.isActive {
+                return (positions[lhs.id] ?? -1) < (positions[rhs.id] ?? -1)
+            }
             let lhsRank = statusRank(lhs.status)
             let rhsRank = statusRank(rhs.status)
             return lhsRank == rhsRank
@@ -1617,6 +1746,22 @@ actor GalleryCacheManager {
             )
         }
         rebuildStoredItems()
+    }
+
+    func repair(_ candidates: [LibraryRepair], options: CacheDownloadOptions) async {
+        guard refresh(manual: true) else { return }
+        let operations = candidates.compactMap { candidate -> GalleryCacheOperation? in
+            guard let item = storedItems[candidate.id], !item.status.isActive,
+                  item.directoryIdentifier == candidate.directory, item.canRepair,
+                  managedDirectoriesByGID[item.id]?.count == 1,
+                  let directory = try? verifiedDirectoryURL(gid: item.id) else { return nil }
+            let files = reconciledPageFiles(item, in: directory)
+            let missing = Set(1...item.pageCount).subtracting(files.keys)
+            guard !missing.isEmpty, missing.isSubset(of: candidate.pages),
+                  files == item.pageFiles else { return nil }
+            return resume(gid: item.id, options: options)
+        }
+        await startUserInitiatedCacheOperations(operations)
     }
 
     private func reconcileLibraryIfNeeded() -> Bool {
@@ -1735,6 +1880,9 @@ actor GalleryCacheManager {
             item.directoryIdentifier = UUID()
         }
         item.pageFiles = reconciledPageFiles(item, in: directoryURL)
+        item.pageFailures = item.pageFailures?.filter {
+            (1...item.pageCount).contains($0.key) && item.pageFiles[$0.key] == nil
+        }
         var pageIdentifiers = item.pageIdentifiers?.filter {
             item.pageFiles[$0.key] != nil
         } ?? [:]
@@ -1762,10 +1910,13 @@ actor GalleryCacheManager {
         if item.hasAllPages {
             item.status = .completed
             item.errorDescription = nil
+            item.pageFailures = nil
+            item.retryPage = nil
             item.remoteImageURLs.removeAll()
             item.originalImageURLs.removeAll()
         } else if item.status == .completed {
             item.status = .paused
+            item.resumeOnLaunch = nil
         }
 
         removeStalePartialFiles(in: directoryURL)
@@ -1800,6 +1951,7 @@ actor GalleryCacheManager {
         }
         if item.status.isActive {
             item.status = .paused
+            item.resumeOnLaunch = true
         }
         return item
     }
@@ -1826,7 +1978,7 @@ actor GalleryCacheManager {
         }
     }
 
-    private func decodedCacheItem(from directoryURL: URL) -> GalleryCacheItem? {
+    nonisolated func decodedCacheItem(from directoryURL: URL) -> GalleryCacheItem? {
         let manifestURL = directoryURL.appendingPathComponent(
             GalleryCacheItem.manifestFileName
         )
@@ -1991,7 +2143,8 @@ actor GalleryCacheManager {
 
     private func prepareOperation(
         gid: String,
-        options: CacheDownloadOptions
+        options: CacheDownloadOptions,
+        page: Int? = nil
     ) -> GalleryCacheOperation? {
         guard var item = storedItems[gid],
               isValidMetadata(item),
@@ -2008,6 +2161,8 @@ actor GalleryCacheManager {
         operationIDsByGID[gid] = operationID
         operationGIDsByID[operationID] = gid
         item.status = .queued
+        item.retryPage = page
+        item.resumeOnLaunch = true
         item.errorDescription = nil
         item.updatedDate = .now
         storedItems[gid] = item
@@ -2039,16 +2194,22 @@ actor GalleryCacheManager {
         {
             return true
         }
+        let options = currentAccess(for: operation.options)
         if pendingOptions[operation.gid] != nil {
-            pendingOptions[operation.gid] = operation.options
+            pendingOptions[operation.gid] = options
             return true
         }
         guard item.status == .queued else { return false }
 
         pendingGIDs.append(operation.gid)
-        pendingOptions[operation.gid] = operation.options
+        pendingOptions[operation.gid] = options
+        publish()
         scheduleNext()
         return true
+    }
+
+    private func currentAccess(for options: CacheDownloadOptions) -> CacheDownloadOptions {
+        options.replacingAccess(cellularAllowed ?? options.allowsCellularAccess)
     }
 
     func activatePrioritized(
@@ -2083,7 +2244,7 @@ actor GalleryCacheManager {
 
             prioritizedOperationIDs.insert(operation.id)
             didAcceptOperation = true
-            pendingOptions[operation.gid] = operation.options
+            pendingOptions[operation.gid] = currentAccess(for: operation.options)
             prioritizedGIDs.append(operation.gid)
         }
         guard didAcceptOperation else { return }
@@ -2115,13 +2276,38 @@ actor GalleryCacheManager {
             pendingOptions[gid] = cacheTask.options
             cacheTask.task.cancel()
         }
+        publish()
         scheduleNext()
     }
 
     private func scheduleNext() {
         guard tasks.isEmpty else { return }
-        while !pendingGIDs.isEmpty {
-            let gid = pendingGIDs.removeFirst()
+        if pendingGIDs.isEmpty {
+            monitor?.cancel()
+            monitor = nil
+            connectivity = nil
+            return
+        }
+        if monitor == nil {
+            let watcher = NWPathMonitor()
+            monitor = watcher
+            watcher.pathUpdateHandler = { [weak self, weak watcher] path in
+                let status = DownloadConnectivity(online: path.status == .satisfied,
+                                                  cellular: path.usesInterfaceType(.cellular))
+                Task { [weak self, weak watcher] in
+                    guard let watcher else { return }
+                    await self?.updateConnectivity(status, source: watcher)
+                }
+            }
+            watcher.start(queue: DispatchQueue(label: "dev.ehpanda.download-path"))
+            return
+        }
+        guard let connectivity else { return }
+        while let position = pendingGIDs.firstIndex(where: {
+            guard let options = pendingOptions[$0] else { return true }
+            return connectivity.permits(options)
+        }) {
+            let gid = pendingGIDs.remove(at: position)
             guard let options = pendingOptions.removeValue(forKey: gid) else { continue }
             guard let operationID = operationIDsByGID[gid],
                   let item = storedItems[gid],
@@ -2168,6 +2354,7 @@ actor GalleryCacheManager {
         generation: UUID,
         options: CacheDownloadOptions
     ) async {
+        let requestedPage = storedItems[gid]?.retryPage
         do {
             try await performDownload(gid: gid, options: options)
         } catch {
@@ -2176,6 +2363,14 @@ actor GalleryCacheManager {
                !retiringGIDs.contains(gid),
                var item = storedItems[gid]
             {
+                if !Task.isCancelled, let failure = error as? URLError,
+                   [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(failure.code),
+                   let path = monitor?.currentPath,
+                   let running = tasks[gid] {
+                    let latest = DownloadConnectivity(online: path.status == .satisfied,
+                                                      cellular: path.usesInterfaceType(.cellular))
+                    if !latest.permits(running.options) { updateConnectivity(latest) }
+                }
                 if preemptingGIDs.contains(gid) {
                     item.status = .queued
                     item.errorDescription = nil
@@ -2184,10 +2379,18 @@ actor GalleryCacheManager {
                         item.status = .paused
                     }
                 } else {
-                    if case let GalleryCacheManagerError.page(index, _) = error {
-                        item.remoteImageURLs.removeValue(forKey: index)
-                        item.originalImageURLs.removeValue(forKey: index)
+                    var failures = item.pageFailures ?? [:]
+                    if let pages = error as? GalleryPageFailures {
+                        for (page, cause) in pages.reasons {
+                            failures[page] = errorDescription(cause)
+                            item.remoteImageURLs.removeValue(forKey: page)
+                            item.originalImageURLs.removeValue(forKey: page)
+                        }
+                    } else if let page = item.retryPage {
+                        failures[page] = errorDescription(error)
                     }
+                    item.pageFailures = failures.isEmpty ? nil : failures
+                    item.retryPage = nil
                     item.status = .failed
                     item.errorDescription = errorDescription(error)
                 }
@@ -2198,8 +2401,11 @@ actor GalleryCacheManager {
             }
         }
         if tasks[gid]?.generation == generation {
+            let partialSuccess = requestedPage.map { page in
+                storedItems[gid]?.pageFiles[page] != nil && storedItems[gid]?.status == .paused
+            } ?? false
             let succeeded = operationIDsByGID[gid] == operationID
-                && storedItems[gid]?.isComplete == true
+                && (storedItems[gid]?.isComplete == true || partialSuccess)
             let wasPreempted = preemptingGIDs.remove(gid) != nil
             tasks.removeValue(forKey: gid)
             retiringGIDs.remove(gid)
@@ -2232,19 +2438,27 @@ actor GalleryCacheManager {
         let session = URLSession(configuration: configuration)
         defer { session.finishTasksAndInvalidate() }
 
-        try await cacheCoverIfNeeded(gid: gid, session: session)
+        if storedItems[gid]?.retryPage == nil { try await cacheCoverIfNeeded(gid: gid, session: session) }
         try Task.checkCancellation()
         try setStatus(.downloading, gid: gid)
         try await downloadPages(gid: gid, options: options, session: session)
         try Task.checkCancellation()
 
-        guard var item = storedItems[gid], item.hasAllPages else {
+        guard var item = storedItems[gid] else { throw AppError.notFound }
+        if item.hasAllPages {
+            item.status = .completed
+            item.resumeOnLaunch = nil
+            item.errorDescription = nil
+            item.pageFailures = nil
+            item.remoteImageURLs.removeAll()
+            item.originalImageURLs.removeAll()
+        } else if let page = item.retryPage, item.pageFiles[page] != nil {
+            item.status = .paused
+            item.resumeOnLaunch = false
+        } else {
             throw AppError.notFound
         }
-        item.status = .completed
-        item.errorDescription = nil
-        item.remoteImageURLs.removeAll()
-        item.originalImageURLs.removeAll()
+        item.retryPage = nil
         item.updatedDate = .now
         storedItems[gid] = item
         if let error = persist(gid: gid) {
@@ -2310,6 +2524,7 @@ actor GalleryCacheManager {
             try Task.checkCancellation()
             guard let item = storedItems[gid] else { throw GalleryCacheManagerError.invalidMetadata }
             if item.hasAllPages { return }
+            if let page = item.retryPage, item.pageFiles[page] != nil { return }
             try await downloader.downloadMissingPages(of: item) { page in
                 try self.write(download: page, gid: gid)
             }
@@ -2330,6 +2545,7 @@ actor GalleryCacheManager {
             at: destinationURL
         )
         item.pageFiles[download.index] = destinationURL.lastPathComponent
+        item.pageFailures?.removeValue(forKey: download.index)
         var pageIdentifiers = item.pageIdentifiers ?? [:]
         pageIdentifiers[download.index] = UUID()
         item.pageIdentifiers = pageIdentifiers
@@ -2571,7 +2787,7 @@ actor GalleryCacheManager {
         return true
     }
 
-    private func isValidMetadata(_ item: GalleryCacheItem) -> Bool {
+    private nonisolated func isValidMetadata(_ item: GalleryCacheItem) -> Bool {
         isValidGalleryID(item.id)
             && item.detail.gid == item.id
             && GalleryCacheItem.isValidPageCount(item.pageCount)
@@ -2583,7 +2799,7 @@ actor GalleryCacheManager {
             && item.originalImageURLs.count <= GalleryCacheItem.maximumPageCount
     }
 
-    private func isValidGalleryID(_ gid: String) -> Bool {
+    private nonisolated func isValidGalleryID(_ gid: String) -> Bool {
         guard gid.isValidGID, let value = Int(gid) else { return false }
         return value > 0
     }
@@ -2731,11 +2947,11 @@ actor GalleryCacheManager {
         return fileURLs.allSatisfy(isInternalPartialFile)
     }
 
-    private func validatedPageFiles(_ item: GalleryCacheItem) -> [Int: String] {
+    private nonisolated func validatedPageFiles(_ item: GalleryCacheItem, in directory: URL) -> [Int: String] {
         guard GalleryCacheItem.isValidPageCount(item.pageCount) else { return [:] }
         var validated = [Int: String]()
         var seenFileNames = Set<String>()
-        let localImageURLs = item.localImageURLs
+        let localImageURLs = item.localImages(in: directory)
         for (index, fileName) in item.pageFiles.sorted(by: { $0.key < $1.key }) {
             guard (1...item.pageCount).contains(index),
                   !seenFileNames.contains(fileName),
@@ -2747,11 +2963,11 @@ actor GalleryCacheManager {
         return validated
     }
 
-    private func reconciledPageFiles(
+    nonisolated func reconciledPageFiles(
         _ item: GalleryCacheItem,
         in directoryURL: URL
     ) -> [Int: String] {
-        var pageFiles = validatedPageFiles(item)
+        var pageFiles = validatedPageFiles(item, in: directoryURL)
         var seenFileNames = Set(pageFiles.values)
         let hasJHenTaiMetadata = FileManager.default.fileExists(
             atPath: directoryURL.appendingPathComponent(
@@ -2842,8 +3058,9 @@ actor GalleryCacheManager {
 
     private func errorDescription(_ error: Error) -> String {
         switch error {
-        case let GalleryCacheManagerError.page(index, underlying):
-            return "#\(index) · \(errorDescription(underlying))"
+        case let pages as GalleryPageFailures:
+            guard let first = pages.reasons.min(by: { $0.key < $1.key }) else { return error.localizedDescription }
+            return "#\(first.key) · \(errorDescription(first.value))"
         case let GalleryCacheManagerError.requestRejected(status):
             return "HTTP \(status)"
         case let appError as AppError:

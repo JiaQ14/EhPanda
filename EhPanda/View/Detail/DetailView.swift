@@ -77,6 +77,8 @@ struct DetailView: View {
     private let blurRadius: Double
     private let tagTranslator: TagTranslator
     @State private var showsDeleteCacheConfirmation = false
+    @State private var localShelf: LocalShelf?
+    @State private var recordingID = BrowsingSession.recordingID
 
     init(
         store: StoreOf<DetailReducer>, gid: String,
@@ -104,6 +106,20 @@ struct DetailView: View {
                     unfavorAction: { store.send(.unfavorGallery) },
                     navigateReadingAction: { store.send(.setNavigation(.reading())) },
                     cacheItem: store.cacheItem,
+                    download: {
+                        if let item = store.cacheItem {
+                            if item.status.isActive { store.send(.pauseCache) }
+                            else if !item.isComplete { store.send(.resumeCache(.init(setting: setting))) }
+                        } else {
+                            store.send(.enqueueCache(.init(setting: setting)))
+                        }
+                    },
+                    showInfos: {
+                        if let detail = store.galleryDetail {
+                            store.send(.setNavigation(.galleryInfos(store.gallery, detail)))
+                        }
+                    },
+                    rate: { store.send(.toggleShowUserRating) },
                     navigateUploaderAction: {
                         if let uploader = store.galleryDetail?.uploader {
                             let keyword = "uploader:" + "\"\(uploader)\""
@@ -112,28 +128,27 @@ struct DetailView: View {
                     }
                 )
                 .padding(.horizontal)
-                DescriptionSection(
-                    gallery: store.gallery,
-                    galleryDetail: store.galleryDetail ?? .empty,
-                    navigateGalleryInfosAction: {
-                        if let galleryDetail = store.galleryDetail {
-                            store.send(.setNavigation(.galleryInfos(store.gallery, galleryDetail)))
-                        }
-                    }
-                )
-                ActionSection(
-                    galleryDetail: store.galleryDetail ?? .empty,
-                    userRating: store.userRating,
-                    showUserRating: store.showsUserRating,
-                    showUserRatingAction: { store.send(.toggleShowUserRating) },
-                    updateRatingAction: { store.send(.updateRating($0)) },
-                    confirmRatingAction: { store.send(.confirmRating($0)) },
-                    navigateSimilarGalleryAction: {
-                        if let trimmedTitle = store.galleryDetail?.trimmedTitle {
-                            store.send(.setNavigation(.detailSearch(trimmedTitle)))
-                        }
-                    }
-                )
+                DetailReadingInfo(gallery: store.gallery, item: store.cacheItem, destination: $localShelf)
+                    .padding(.horizontal)
+                if store.showsUserRating {
+                    RatingView(rating: Float(store.userRating) / 2)
+                        .font(.system(size: 24))
+                        .foregroundStyle(.yellow)
+                        .padding(.vertical, 8)
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { store.send(.updateRating($0)) }
+                                .onEnded { store.send(.confirmRating($0)) }
+                        )
+                }
+                if !store.galleryPreviewURLs.isEmpty {
+                    PreviewsSection(
+                        pageCount: store.galleryDetail?.pageCount ?? 0,
+                        previewURLs: store.galleryPreviewURLs,
+                        navigatePreviewsAction: { store.send(.setNavigation(.previews)) },
+                        navigateReadingAction: { store.send(.readPage($0)) }
+                    )
+                }
                 if !store.galleryTags.isEmpty {
                     TagsSection(
                         tags: store.galleryTags, showsImages: setting.showsImagesInTags,
@@ -143,17 +158,23 @@ struct DetailView: View {
                         translateAction: { tagTranslator.lookup(word: $0, returnOriginal: !setting.translatesTags) }
                     )
                 }
-                if !store.galleryPreviewURLs.isEmpty {
-                    PreviewsSection(
-                        pageCount: store.galleryDetail?.pageCount ?? 0,
-                        previewURLs: store.galleryPreviewURLs,
-                        navigatePreviewsAction: { store.send(.setNavigation(.previews)) },
-                        navigateReadingAction: {
-                            store.send(.updateReadingProgress($0))
-                            store.send(.setNavigation(.reading()))
-                        }
-                    )
+                Button {
+                    if let title = store.galleryDetail?.trimmedTitle {
+                        store.send(.setNavigation(.detailSearch(title)))
+                    }
+                } label: {
+                    HStack {
+                        Label(L10n.Localizable.DetailView.ActionSection.Button.similarGallery,
+                              systemImage: "rectangle.stack")
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption)
+                    }
+                    .font(.headline)
+                    .padding(.horizontal)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
                 }
+                .buttonStyle(.plain)
                 CommentsSection(
                     comments: store.galleryComments,
                     navigateCommentAction: {
@@ -195,7 +216,6 @@ struct DetailView: View {
                     setting: $setting,
                     blurRadius: blurRadius
                 )
-                .accentColor(setting.accentColor)
                 .autoBlur(radius: blurRadius)
             }
             .sheet(item: $store.route.sending(\.setNavigation).archives, id: \.0.absoluteString) { urls in
@@ -268,11 +288,15 @@ struct DetailView: View {
             .animation(.default, value: store.galleryDetail)
             .onAppear {
                 DispatchQueue.main.async {
-                    store.send(.onAppear(gid, setting.showsNewDawnGreeting))
+                    store.send(.onAppear(gid, setting.showsNewDawnGreeting, session: recordingID))
                 }
             }
             .navigationDestination(item: navigationRoute) { route in
                 navigationDestination(for: route)
+            }
+            .environment(\.artistShelf, $localShelf)
+            .navigationDestination(item: $localShelf) { shelf in
+                LocalShelfView(shelf: shelf, setting: $setting, blurRadius: blurRadius)
             }
             .toolbar(content: toolbar)
             .confirmationDialog(
@@ -292,7 +316,8 @@ struct DetailView: View {
     }
 
     private var screenGalleryEntity: GalleryEntity? {
-        guard !store.gallery.id.isEmpty else { return nil }
+        guard !BrowsingSession.shared.isPrivate, BrowsingSession.canRecord(recordingID),
+              !store.gallery.id.isEmpty else { return nil }
         return GalleryEntity(gallery: store.gallery)
     }
 }
@@ -389,7 +414,7 @@ private extension DetailView {
                     }
                     Divider()
                 }
-                cacheMenuItems
+                GalleryReadingActions(gallery: store.gallery)
                 Divider()
                 Button {
                     if let galleryURL = store.gallery.galleryURL,
@@ -417,59 +442,69 @@ private extension DetailView {
                 } label: {
                     Label(L10n.Localizable.DetailView.ToolbarItem.Button.share, systemSymbol: .squareAndArrowUp)
                 }
+                if store.cacheItem != nil {
+                    Divider()
+                    Button(L10n.Localizable.DetailView.Cache.Button.remove, systemImage: "trash", role: .destructive) {
+                        showsDeleteCacheConfirmation = true
+                    }
+                }
             }
             .disabled(store.galleryDetail == nil)
         }
     }
+}
 
-    @ViewBuilder
-    private var cacheMenuItems: some View {
-        if let cacheItem = store.cacheItem {
-            if cacheItem.status.isActive {
-                Button {
-                    store.send(.pauseCache)
-                } label: {
-                    Label(
-                        L10n.Localizable.CacheView.Button.pause,
-                        systemImage: "pause.circle"
-                    )
+private extension EnvironmentValues {
+    @Entry var artistShelf: Binding<LocalShelf?> = .constant(nil)
+}
+
+private struct DetailReadingInfo: View {
+    let gallery: Gallery
+    let item: GalleryCacheItem?
+    @Binding var destination: LocalShelf?
+    @State private var group: LocalShelf?
+
+    var body: some View {
+        let lastRead = ReadingLibrary.shared.record(gallery.id).metadata.lastRead
+        if lastRead != nil || item != nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { labels(lastRead) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 8) { labels(lastRead) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(.secondary)
+            .task(id: item?.isLibraryBook == true ? item?.id : nil) {
+                group = nil
+                guard let item, item.isLibraryBook else { return }
+                for await result in await DownloadGroupStore.shared.updates() {
+                    guard !Task.isCancelled, let library = try? result.get() else { return }
+                    let id = library.assignments[item.id]
+                    let name = library.groups.first { $0.id == id }?.name ?? L10n.Localizable.DownloadGroups.ungrouped
+                    group = .group(id, name)
                 }
-            } else if !cacheItem.isComplete {
-                Button {
-                    store.send(.resumeCache(.init(setting: setting)))
-                } label: {
-                    Label(
-                        cacheItem.status == .failed
-                            ? L10n.Localizable.CacheView.Button.retry
-                            : L10n.Localizable.CacheView.Button.resume,
-                        systemImage: cacheItem.status == .failed
-                            ? "arrow.clockwise"
-                            : "play.circle"
-                    )
+            }
+        }
+    }
+
+    @ViewBuilder private func labels(_ lastRead: Date?) -> some View {
+        if let lastRead {
+            Label {
+                Text("\(L10n.Localizable.Books.lastRead) · \(lastRead.formatted(.relative(presentation: .named)))")
+            } icon: {
+                Image(systemName: "clock")
+            }
+        }
+        if let item {
+            if item.isLibraryBook {
+                if let group {
+                    Button { destination = group } label: {
+                        Label(group.title, systemImage: "folder").lineLimit(1)
+                    }.foregroundStyle(.tint)
                 }
             } else {
-                Label(
-                    L10n.Localizable.DetailView.Cache.Status.cached,
-                    systemImage: "checkmark.circle.fill"
-                )
-            }
-
-            Button(role: .destructive) {
-                showsDeleteCacheConfirmation = true
-            } label: {
-                Label(
-                    L10n.Localizable.DetailView.Cache.Button.remove,
-                    systemImage: "trash"
-                )
-            }
-        } else {
-            Button {
-                store.send(.enqueueCache(.init(setting: setting)))
-            } label: {
-                Label(
-                    L10n.Localizable.DetailView.Cache.Button.cache,
-                    systemImage: "square.and.arrow.down"
-                )
+                Label("\(item.status.value) · \(item.cachedPageCount) / \(item.pageCount)", systemImage: "arrow.down.circle")
+                    .monospacedDigit()
             }
         }
     }
@@ -489,6 +524,9 @@ private struct HeaderSection: View {
     private let unfavorAction: () -> Void
     private let navigateReadingAction: () -> Void
     private let cacheItem: GalleryCacheItem?
+    private let download: () -> Void
+    private let showInfos: () -> Void
+    private let rate: () -> Void
     private let navigateUploaderAction: () -> Void
 
     init(
@@ -499,6 +537,9 @@ private struct HeaderSection: View {
         unfavorAction: @escaping () -> Void,
         navigateReadingAction: @escaping () -> Void,
         cacheItem: GalleryCacheItem?,
+        download: @escaping () -> Void,
+        showInfos: @escaping () -> Void,
+        rate: @escaping () -> Void,
         navigateUploaderAction: @escaping () -> Void
     ) {
         self.gallery = gallery
@@ -511,386 +552,244 @@ private struct HeaderSection: View {
         self.unfavorAction = unfavorAction
         self.navigateReadingAction = navigateReadingAction
         self.cacheItem = cacheItem
+        self.download = download
+        self.showInfos = showInfos
+        self.rate = rate
         self.navigateUploaderAction = navigateUploaderAction
     }
 
     private var title: String {
-        let normalTitle = galleryDetail.title
-        return displaysJapaneseTitle ? galleryDetail.jpnTitle ?? normalTitle : normalTitle
+        if displaysJapaneseTitle, let japanese = galleryDetail.jpnTitle, !japanese.isEmpty { return japanese }
+        return galleryDetail.title
     }
 
-    private var cover: some View {
-        KFImage(cacheItem?.coverFileURL ?? gallery.coverURL)
-            .placeholder({ Placeholder(style: .activity(ratio: Defaults.ImageSize.headerAspect)) })
+    private var subtitle: String? {
+        guard let japanese = galleryDetail.jpnTitle, !japanese.isEmpty, japanese != galleryDetail.title
+        else { return nil }
+        return displaysJapaneseTitle ? galleryDetail.title : japanese
+    }
+
+    private var progress: ReadingRecord { ReadingLibrary.shared.record(gallery.id) }
+
+    private func cover(height: CGFloat) -> some View {
+        KFImage(cacheItem?.coverFileURL ?? gallery.coverURL ?? galleryDetail.coverURL)
+            .placeholder { Placeholder(style: .activity(ratio: Defaults.ImageSize.headerAspect)) }
             .defaultModifier()
             .scaledToFit()
-            .frame(
-                width: Defaults.ImageSize.headerW,
-                height: Defaults.ImageSize.headerH
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .frame(width: height * Defaults.ImageSize.headerAspect, height: height)
+            .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
     }
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button(action: showFullTitleAction) {
-                Text(title)
-                    .font(.title3.bold())
-                    .multilineTextAlignment(.leading)
-                    .tint(.primary)
-                    .lineLimit(showFullTitle ? nil : 3)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title)
+                        .font(.title3.bold())
+                        .lineLimit(showFullTitle ? nil : 3)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(showFullTitle ? nil : 2)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .buttonStyle(.plain)
-
-            Button(gallery.uploader ?? "", action: navigateUploaderAction)
-                .lineLimit(1)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
-
-            if let cacheItem {
-                Label(
-                    cacheItem.isComplete
-                        ? L10n.Localizable.DetailView.Cache.Status.cached
-                        : cacheItem.status.value,
-                    systemImage: cacheItem.isComplete
-                        ? "checkmark.circle.fill"
-                        : "arrow.down.circle"
-                )
-                .font(.caption.weight(.medium))
-                .foregroundStyle(cacheItem.isComplete ? .green : .secondary)
+            if !galleryDetail.uploader.isEmpty {
+                Button(galleryDetail.uploader, action: navigateUploaderAction)
+                    .font(.callout)
+                    .lineLimit(1)
             }
+            HStack(spacing: 8) {
+                CategoryLabel(gallery: gallery)
+                Text(galleryDetail.language.value).lineLimit(1)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            metadata
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var metadata: some View {
+        let detail = galleryDetail
+        let pages = L10n.Localizable.Common.Value.pages(String(detail.pageCount))
+        let size = detail.sizeCount.formatted(.number.precision(.fractionLength(0...1))) + " " + detail.sizeType
+        return VStack(alignment: .leading, spacing: 0) {
+            Button(action: showInfos) {
+                HStack(spacing: 6) {
+                    Text([pages, size].joined(separator: " · "))
+                    Image(systemName: "info.circle")
+                }
+                .padding(.vertical, 4)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            Button(action: rate) {
+                HStack(spacing: 10) {
+                    Label(detail.rating.formatted(.number.precision(.fractionLength(2))), systemImage: "star.fill")
+                        .foregroundStyle(.primary, .orange)
+                    Label(detail.favoritedCount.formatted(.number.notation(.compactName)), systemImage: "heart")
+                }
+                .padding(.vertical, 4)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(!CookieUtil.didLogin)
+            .accessibilityLabel(L10n.Localizable.DetailView.ActionSection.Button.giveARating)
+            .accessibilityValue(L10n.Localizable.DetailView.DescriptionSection.Title.ratings(String(detail.ratingCount)))
+        }
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(.secondary)
+    }
+
+    private var readTitle: String {
+        switch progress.status(total: gallery.pageCount) {
+        case .unread: L10n.Localizable.Books.start
+        case .reading: L10n.Localizable.Books.atPage(progress.page)
+        case .finished: L10n.Localizable.Books.restart
         }
     }
 
-    private var actionRow: some View {
-        HStack(spacing: 8) {
-            CategoryLabel(
-                text: gallery.category.value,
-                color: gallery.color,
-                font: .headline,
-                insets: .init(top: 2, leading: 4, bottom: 2, trailing: 4),
-                cornerRadius: 3
-            )
+    private var readButton: some View {
+        Button(action: navigateReadingAction) {
+            Text(readTitle)
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glassProminent)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+    }
 
-            Spacer(minLength: 8)
-
+    private var secondaryActions: some View {
+        HStack(spacing: 10) {
             Group {
                 if galleryDetail.isFavorited {
-                    Button(action: unfavorAction) {
-                        Image(systemSymbol: .heartFill)
-                    }
+                    Button(action: unfavorAction) { Image(systemSymbol: .heartFill) }
+                        .accessibilityLabel(L10n.Localizable.DetailView.ContextMenu.Button.unfavorite)
                 } else {
                     Menu {
                         ForEach(0..<10) { index in
-                            Button(user.getFavoriteCategory(index: index)) {
-                                favorAction(index)
-                            }
+                            Button(user.getFavoriteCategory(index: index)) { favorAction(index) }
                         }
                     } label: {
                         Image(systemSymbol: .heart)
                     }
+                    .accessibilityLabel(L10n.Localizable.FavoritesView.Title.favorites)
                 }
             }
-            .imageScale(.large)
-            .foregroundStyle(.tint)
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
             .disabled(!CookieUtil.didLogin)
-
-            Button(action: navigateReadingAction) {
-                Text(L10n.Localizable.DetailView.Button.read)
-                    .font(.headline)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-            }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
+            DetailDownloadButton(item: cacheItem, action: download)
         }
-        .minimumScaleFactor(0.75)
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        .foregroundStyle(.tint)
     }
 
-    private var regularHeader: some View {
-        HStack(alignment: .top, spacing: 16) {
-            cover
-
-            VStack(alignment: .leading, spacing: 8) {
-                titleBlock
-                Spacer(minLength: 8)
-                actionRow
-                    .fixedSize(horizontal: true, vertical: false)
+    private var actionRow: some View {
+        VStack(spacing: 12) {
+            if dynamicTypeSize.isAccessibilitySize {
+                readButton
+                secondaryActions
+            } else {
+                HStack(spacing: 10) {
+                    readButton
+                    secondaryActions.fixedSize()
+                }
             }
-            .frame(minWidth: 190, alignment: .leading)
-            .frame(minHeight: Defaults.ImageSize.headerH, alignment: .leading)
-        }
-    }
-
-    private var compactHeader: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 14) {
-                cover
-                titleBlock
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if progress.status(total: gallery.pageCount) == .reading {
+                ProgressView(value: progress.fraction(total: gallery.pageCount))
+                    .progressViewStyle(.linear)
             }
-
-            actionRow
         }
     }
 
     var body: some View {
         if dynamicTypeSize.isAccessibilitySize {
-            compactHeader
+            VStack(alignment: .leading, spacing: 16) {
+                cover(height: 150)
+                titleBlock
+                actionRow
+            }
         } else {
             ViewThatFits(in: .horizontal) {
-                regularHeader
-                compactHeader
-            }
-        }
-    }
-}
-
-// MARK: DescriptionSection
-private struct DescriptionSection: View {
-    private let gallery: Gallery
-    private let galleryDetail: GalleryDetail
-    private let navigateGalleryInfosAction: () -> Void
-
-    init(
-        gallery: Gallery, galleryDetail: GalleryDetail,
-        navigateGalleryInfosAction: @escaping () -> Void
-    ) {
-        self.gallery = gallery
-        self.galleryDetail = galleryDetail
-        self.navigateGalleryInfosAction = navigateGalleryInfosAction
-    }
-
-    private var infos: [DescScrollInfo] {[
-        DescScrollInfo(
-            title: L10n.Localizable.DetailView.DescriptionSection.Title.favorited,
-            description: L10n.Localizable.DetailView.DescriptionSection.Description.favorited,
-            value: .init(galleryDetail.favoritedCount)
-        ),
-        DescScrollInfo(
-            title: L10n.Localizable.DetailView.DescriptionSection.Title.language,
-            description: galleryDetail.language.value,
-            value: galleryDetail.language.abbreviation
-        ),
-        DescScrollInfo(
-            title: L10n.Localizable.DetailView.DescriptionSection.Title.ratings("\(galleryDetail.ratingCount)"),
-            description: .init(), value: .init(), rating: galleryDetail.rating, isRating: true
-        ),
-        DescScrollInfo(
-            title: L10n.Localizable.DetailView.DescriptionSection.Title.pageCount,
-            description: L10n.Localizable.DetailView.DescriptionSection.Description.pageCount,
-            value: .init(galleryDetail.pageCount)
-        ),
-        DescScrollInfo(
-            title: L10n.Localizable.DetailView.DescriptionSection.Title.fileSize,
-            description: galleryDetail.sizeType, value: .init(galleryDetail.sizeCount)
-        )
-    ]}
-    var body: some View {
-        GeometryReader { proxy in
-            if proxy.size.width >= 700 {
-                infoRow(
-                    itemWidth: max(
-                        (proxy.size.width - 169) / CGFloat(infos.count),
-                        92
-                    ),
-                    moreWidth: 52
-                )
-                .padding(.horizontal, 16)
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    infoRow(
-                        itemWidth: max(proxy.size.width / 2.4, 110),
-                        moreWidth: 64
-                    )
-                }
-                .contentMargins(.horizontal, 16, for: .scrollContent)
-            }
-        }
-        .frame(height: 72)
-    }
-
-    private func infoRow(itemWidth: CGFloat, moreWidth: CGFloat) -> some View {
-        HStack(spacing: 8) {
-            ForEach(infos) { info in
-                Group {
-                    if info.isRating {
-                        DescScrollRatingItem(title: info.title, rating: info.rating)
-                    } else {
-                        DescScrollItem(
-                            title: info.title,
-                            value: info.value,
-                            description: info.description
-                        )
+                HStack(alignment: .top, spacing: 20) {
+                    cover(height: 228)
+                    VStack(alignment: .leading, spacing: 16) {
+                        titleBlock
+                        actionRow.frame(maxWidth: 440)
                     }
+                    .frame(minWidth: 340, maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(width: itemWidth)
-                Divider().frame(height: 40)
-            }
-            Button(action: navigateGalleryInfosAction) {
-                Image(systemSymbol: .ellipsis)
-                    .font(.system(size: 20, weight: .bold))
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .controlSize(.large)
-            .frame(width: moreWidth)
-        }
-    }
-}
-
-private extension DescriptionSection {
-    struct DescScrollInfo: Identifiable, Equatable {
-        var id: String { title }
-
-        let title: String
-        let description: String
-        let value: String
-        var rating: Float = 0
-        var isRating = false
-    }
-    struct DescScrollItem: View {
-        private let title: String
-        private let value: String
-        private let description: String
-
-        init(title: String, value: String, description: String) {
-            self.title = title
-            self.value = value
-            self.description = description
-        }
-
-        var body: some View {
-            VStack(spacing: 3) {
-                Text(title).textCase(.uppercase).font(.caption)
-                Text(value).fontWeight(.medium).font(.title3).lineLimit(1)
-                Text(description).font(.caption)
-            }
-        }
-    }
-    struct DescScrollRatingItem: View {
-        private let title: String
-        private let rating: Float
-
-        init(title: String, rating: Float) {
-            self.title = title
-            self.rating = rating
-        }
-
-        var body: some View {
-            VStack(spacing: 3) {
-                Text(title).textCase(.uppercase).font(.caption).lineLimit(1)
-                Text(String(format: "%.2f", rating)).fontWeight(.medium).font(.title3)
-                RatingView(rating: rating).font(.system(size: 12)).foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .top, spacing: 14) {
+                        cover(height: 166)
+                        titleBlock
+                    }
+                    actionRow
+                }
             }
         }
     }
 }
 
-// MARK: ActionSection
-private struct ActionSection: View {
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    private let galleryDetail: GalleryDetail
-    private let userRating: Int
-    private let showUserRating: Bool
-    private let showUserRatingAction: () -> Void
-    private let updateRatingAction: (DragGesture.Value) -> Void
-    private let confirmRatingAction: (DragGesture.Value) -> Void
-    private let navigateSimilarGalleryAction: () -> Void
-
-    init(
-        galleryDetail: GalleryDetail,
-        userRating: Int, showUserRating: Bool,
-        showUserRatingAction: @escaping () -> Void,
-        updateRatingAction: @escaping (DragGesture.Value) -> Void,
-        confirmRatingAction: @escaping (DragGesture.Value) -> Void,
-        navigateSimilarGalleryAction: @escaping () -> Void
-    ) {
-        self.galleryDetail = galleryDetail
-        self.userRating = userRating
-        self.showUserRating = showUserRating
-        self.showUserRatingAction = showUserRatingAction
-        self.updateRatingAction = updateRatingAction
-        self.confirmRatingAction = confirmRatingAction
-        self.navigateSimilarGalleryAction = navigateSimilarGalleryAction
-    }
-
-    private var ratingButton: some View {
-        Button(action: showUserRatingAction) {
-            Label(
-                L10n.Localizable.DetailView.ActionSection.Button.giveARating,
-                systemSymbol: .squareAndPencil
-            )
-            .font(.callout.weight(.semibold))
-            .frame(maxWidth: .infinity)
-        }
-        .disabled(!CookieUtil.didLogin)
-    }
-
-    private var similarButton: some View {
-        Button(action: navigateSimilarGalleryAction) {
-            Label(
-                L10n.Localizable.DetailView.ActionSection.Button.similarGallery,
-                systemSymbol: .photoOnRectangleAngled
-            )
-            .font(.callout.weight(.semibold))
-            .frame(maxWidth: .infinity)
-        }
-    }
-
-    private var verticalActions: some View {
-        VStack(spacing: 10) {
-            ratingButton
-            similarButton
-        }
-    }
+struct DetailDownloadButton: View {
+    let item: GalleryCacheItem?
+    let action: () -> Void
+    private let diameter: CGFloat = 50
 
     var body: some View {
-        VStack(spacing: 12) {
-            Group {
-                if dynamicTypeSize.isAccessibilitySize {
-                    verticalActions
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            ratingButton
-                                .fixedSize(horizontal: true, vertical: false)
-                            similarButton
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        verticalActions
-                    }
-                }
+        if item?.isComplete == true {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .frame(width: diameter, height: diameter)
+                .glassEffect(.regular, in: .circle)
+                .accessibilityLabel(L10n.Localizable.DetailView.Cache.Status.cached)
+        } else {
+            Button(action: action) {
+                icon
+                    .frame(width: diameter, height: diameter)
+                    .contentShape(.circle)
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
-
-            if showUserRating {
-                RatingView(rating: Float(userRating) / 2)
-                    .font(.system(size: 24))
-                    .foregroundStyle(.yellow)
-                    .padding(.vertical, 8)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged(updateRatingAction)
-                            .onEnded(confirmRatingAction)
-                    )
-            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
         }
-        .padding(.horizontal)
+    }
+
+    @ViewBuilder private var icon: some View {
+        if let item, item.status.isActive {
+            let progress = item.progress
+            Image(systemName: "pause.fill")
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 24, height: 24)
+                .overlay {
+                    Circle().stroke(.tertiary, lineWidth: 2)
+                    Circle().trim(from: 0, to: progress)
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .rotationEffect(.degrees(-90))
+                }
+                .accessibilityLabel(L10n.Localizable.CacheView.Button.pause)
+                .accessibilityValue(progress.formatted(.percent))
+        } else if let item {
+            Image(systemName: item.status == .failed ? "arrow.clockwise" : "play.fill")
+                .accessibilityLabel(item.status == .failed
+                    ? L10n.Localizable.CacheView.Button.retry : L10n.Localizable.CacheView.Button.resume)
+        } else {
+            Image(systemName: "arrow.down")
+                .accessibilityLabel(L10n.Localizable.DetailView.Cache.Button.cache)
+        }
     }
 }
 
 // MARK: TagsSection
 private struct TagsSection: View {
+    @State private var expanded = false
     private let tags: [GalleryTag]
     private let showsImages: Bool
     private let voteTagAction: (String, Int) -> Void
@@ -913,9 +812,33 @@ private struct TagsSection: View {
         self.translateAction = translateAction
     }
 
+    private var visibleTags: [GalleryTag] {
+        guard !expanded else { return tags }
+        return tags.prefix(3).map {
+            GalleryTag(rawNamespace: $0.rawNamespace, contents: Array($0.contents.prefix(4)))
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading) {
-            ForEach(tags) { tag in
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L10n.Localizable.Books.tags).font(.title3.bold())
+                Spacer()
+                if tags.count > 3 || tags.contains(where: { $0.contents.count > 4 }) {
+                    Button {
+                        withAnimation(.snappy) { expanded.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(expanded ? L10n.Localizable.Books.collapse : L10n.Localizable.SubSection.Button.showAll)
+                            Image(systemName: expanded ? "chevron.up" : "chevron.down").imageScale(.small)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            ForEach(visibleTags) { tag in
                 TagRow(
                     tag: tag, showsImages: showsImages,
                     voteTagAction: voteTagAction,
@@ -931,6 +854,7 @@ private struct TagsSection: View {
 
 private extension TagsSection {
     struct TagRow: View {
+        @Environment(\.artistShelf) private var artistShelf
         private let tag: GalleryTag
         private let showsImages: Bool
         private let voteTagAction: (String, Int) -> Void
@@ -972,7 +896,7 @@ private extension TagsSection {
                 TagCloudView(data: tag.contents) { content in
                     let (_, translation) = translateAction(content.rawNamespace + content.text)
                     Button {
-                        navigateSearchAction(content.serachKeyword(tag: tag))
+                        navigateSearchAction(content.searchKeyword(tag: tag))
                     } label: {
                         TagCloudCell(
                             text: translation?.displayValue ?? content.text,
@@ -983,6 +907,11 @@ private extension TagsSection {
                         )
                     }
                     .contextMenu {
+                        if tag.namespace == .artist {
+                            Button(L10n.Localizable.Session.artistLibrary, systemImage: "books.vertical") {
+                                artistShelf.wrappedValue = .artist(content.text)
+                            }
+                        }
                         if let translation = translation,
                             let description = translation.descriptionPlainText,
                             !description.isEmpty

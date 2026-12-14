@@ -26,7 +26,8 @@ enum GallerySceneActivity {
         detachmentToken: UUID? = nil
     ) -> NSUserActivity {
         let activity = NSUserActivity(activityType: activityType)
-        activity.title = title
+        let isPublic = BrowsingSession.recordingID != nil
+        activity.title = isPublic ? title : nil
         activity.targetContentIdentifier = targetContentIdentifier
         var userInfo = [galleryIDKey: gid]
         var requiredUserInfoKeys = [galleryIDKey]
@@ -36,7 +37,7 @@ enum GallerySceneActivity {
         }
         activity.userInfo = userInfo
         activity.requiredUserInfoKeys = Set(requiredUserInfoKeys)
-        activity.isEligibleForHandoff = true
+        activity.isEligibleForHandoff = isPublic
         return activity
     }
 
@@ -112,6 +113,7 @@ private struct GallerySceneReducer {
         case environmentLoaded(AppEnv)
         case onScenePhaseChange(ScenePhase)
         case settingChanged(SettingChange)
+        case tagTranslatorChanged(TagTranslator)
         case teardown
 
         case appLock(AppLockReducer.Action)
@@ -197,6 +199,10 @@ private struct GallerySceneReducer {
                 default:
                     return .none
                 }
+
+            case .tagTranslatorChanged(let translator):
+                state.tagTranslator = translator
+                return .none
 
             case .settingChanged(let change):
                 guard state.hasLoadedEnvironment else { return .none }
@@ -315,6 +321,14 @@ private struct AppSceneRoot: View {
                 if databaseState == .idle {
                     TabBarView(store: store)
                         .onAppear(perform: prepareScene)
+                        .onReceive(NotificationCenter.default.publisher(for: DatabaseClient.historyCleared)) { _ in
+                            store.send(.historyCleared)
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: SearchHistoryChange.didChange)) { note in
+                            if let history = note.object as? [String] {
+                                store.send(.searchRoot(.historyChanged(history)))
+                            }
+                        }
                         .accentColor(.primary)
                 }
                 MigrationView(
@@ -329,6 +343,11 @@ private struct AppSceneRoot: View {
             .environment(\.windowSize, proxy.size)
             .background(WindowTouchCaptureView().frame(width: 0, height: 0))
             .navigationViewStyle(.stack)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: TagTranslator.didChange)) { note in
+            if let translator = note.object as? TagTranslator {
+                store.send(.setting(.tagTranslatorChanged(translator)))
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: SettingChange.didSave)) { note in
             if let change = note.object as? SettingChange {
@@ -399,6 +418,11 @@ private struct GallerySceneRoot: View {
             .environment(\.windowSize, proxy.size)
             .background(WindowTouchCaptureView().frame(width: 0, height: 0))
             .navigationViewStyle(.stack)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: TagTranslator.didChange)) { note in
+            if let translator = note.object as? TagTranslator {
+                store.send(.tagTranslatorChanged(translator))
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: SettingChange.didSave)) { note in
             if let change = note.object as? SettingChange {

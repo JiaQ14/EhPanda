@@ -17,7 +17,7 @@ enum ReaderAnimatedImageFormat: Equatable {
             self = .gif
         } else if data.count >= 12,
                   data.starts(with: [0x52, 0x49, 0x46, 0x46]),
-                  data[8..<12].elementsEqual([0x57, 0x45, 0x42, 0x50])
+                  data.dropFirst(8).prefix(4).elementsEqual([0x57, 0x45, 0x42, 0x50])
         {
             self = .webP
         } else {
@@ -58,11 +58,21 @@ struct ReaderAnimatedImageData {
 
 struct ReaderImageProcessor: ImageProcessor {
     let targetPixelSize: CGSize
+    var crop: ReaderCrop = .off
+    var sourceKey: String?
+    var fileRevision: UUID?
+
+    private static let margins: NSCache<NSString, NSValue> = {
+        let cache = NSCache<NSString, NSValue>()
+        cache.countLimit = 1024
+        return cache
+    }()
 
     var identifier: String {
         let width = Int(targetPixelSize.width.rounded())
         let height = Int(targetPixelSize.height.rounded())
-        return "com.ehpanda.reader-image-v1-\(width)x\(height)"
+        return "com.ehpanda.reader-image-v1-\(width)x\(height)" + (crop == .off ? "" : "-" + crop.rawValue)
+            + (fileRevision.map { "-" + $0.uuidString } ?? "")
     }
 
     func process(
@@ -117,10 +127,59 @@ struct ReaderImageProcessor: ImageProcessor {
                 options: options
             )
         }
-        return DownsamplingImageProcessor(size: targetPixelSize).process(
-            item: item,
-            options: options
-        )
+        let image = DownsamplingImageProcessor(size: targetPixelSize).process(item: item, options: options)
+        guard crop != .off, let image, let raw = image.cgImage, image.imageOrientation == .up,
+              let bounds = Self.contentRect(raw, mode: crop, sourceKey: sourceKey),
+              let cropped = raw.cropping(to: bounds)
+        else { return image }
+        return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+    }
+
+    // Keep the 224-point edge measurements (including no-crop results) across rotations and resizes.
+    static func contentRect(_ image: CGImage, mode: ReaderCrop, sourceKey: String? = nil) -> CGRect? {
+        let side = 224
+        guard mode != .off, image.width >= side, image.height >= side else { return nil }
+        let key = sourceKey.map { $0 as NSString }
+        let edges: UIEdgeInsets
+        if let key, let cached = margins.object(forKey: key) {
+            edges = cached.uiEdgeInsetsValue
+        } else {
+            guard let measured = measureEdges(image, side: side) else { return nil }
+            edges = measured
+            if let key { margins.setObject(NSValue(uiEdgeInsets: edges), forKey: key) }
+        }
+        func inset(_ edge: CGFloat, _ size: Int) -> Int {
+            let units = mode == .light ? min(12, Int(edge) - 6) : min(24, Int(edge) - 3)
+            return max(0, units * size / side)
+        }
+        let x = inset(edges.left, image.width), y = inset(edges.top, image.height)
+        let width = image.width - x - inset(edges.right, image.width)
+        let height = image.height - y - inset(edges.bottom, image.height)
+        guard width < image.width || height < image.height else { return nil }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    private static func measureEdges(_ image: CGImage, side: Int) -> UIEdgeInsets? {
+        guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                                      bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let frame = CGRect(x: 0, y: 0, width: side, height: side)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(frame)
+        context.interpolationQuality = .high
+        context.draw(image, in: frame)
+        var left = side, right = side, top = side, bottom = side, ink = 0
+        for y in 0..<side {
+            for x in 0..<side where bytes[y * side + x] < 245 {
+                ink += 1
+                left = min(left, x)
+                right = min(right, side - x - 1)
+                top = min(top, y)
+                bottom = min(bottom, side - y - 1)
+            }
+        }
+        guard ink > side, left + right < side / 2, top + bottom < side / 2 else { return .zero }
+        return UIEdgeInsets(top: CGFloat(top), left: CGFloat(left), bottom: CGFloat(bottom), right: CGFloat(right))
     }
 }
 

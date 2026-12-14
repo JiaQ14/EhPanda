@@ -58,6 +58,12 @@ struct TabBarView: View {
             tabNavigation
                 .accentColor(store.settingState.setting.accentColor)
                 .autoBlur(radius: store.appLockState.blurRadius)
+                .onChange(of: store.settingState.setting.cacheAllowsCellularAccess) { _, allowed in
+                    Task { await GalleryCacheManager.shared.setCellularAccess(allowed) }
+                }
+                .onChange(of: store.cacheState.completedIDs, initial: true) {
+                    ReadingLibrary.shared.updateDownloads($1)
+                }
             Button {
                 store.send(.appLock(.authorize))
             } label: {
@@ -91,11 +97,10 @@ struct TabBarView: View {
                 )
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button(role: .cancel) {
+                        Button(role: .close) {
                             store.send(.appRoute(.setNavigation(nil)))
-                        } label: {
-                            Image(systemSymbol: .xmark)
                         }
+                        .keyboardShortcut(.cancelAction)
                     }
                 }
             }
@@ -123,6 +128,9 @@ struct TabBarView: View {
             )
         )
         .onChange(of: scenePhase) { _, newValue in store.send(.onScenePhaseChange(newValue)) }
+        .onChange(of: BrowsingSession.shared.isPrivate) { _, isPrivate in
+            if !isPrivate { store.send(.syncSystemSearchIndex) }
+        }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: AppIntentNavigationStore.didEnqueueNotification
@@ -137,6 +145,9 @@ struct TabBarView: View {
             else { return }
             store.send(.handleIntentRoute(.gallery(gid: galleryID, readingProgress: nil)))
         }
+        .environment(\.returnToLibrary, {
+            store.send(.returnToLibrary)
+        })
         .onOpenURL { store.send(.appRoute(.handleDeepLink($0))) }
         .modifier(
             AppDropDestinationModifier(
@@ -373,6 +384,7 @@ private struct AppNavigationContent: View {
         case .home:
             HomeView(
                 store: store.scope(state: \.homeState, action: \.home),
+                cache: store.scope(state: \.cacheState, action: \.cache),
                 user: store.settingState.user,
                 setting: $store.settingState.setting,
                 blurRadius: store.appLockState.blurRadius,
@@ -466,7 +478,7 @@ private struct MoreView: View {
                     destinationButton(.setting)
                 }
             }
-            .navigationTitle(AppNavigationItem.more.title)
+            .appNavigationTitle(AppNavigationItem.more.title, isRoot: true)
             .navigationDestination(
                 item: $store.moreState.route.sending(\.more.setNavigation)
             ) { item in
@@ -671,7 +683,7 @@ extension AppNavigationItem {
         case .favorites:
             return .heart
         case .cache:
-            return .squareAndArrowDown
+            return .booksVertical
         case .search:
             return .magnifyingglass
         case .setting:

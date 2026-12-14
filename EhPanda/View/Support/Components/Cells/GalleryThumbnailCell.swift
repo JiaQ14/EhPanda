@@ -24,7 +24,6 @@ struct GalleryThumbnailCell: View {
         gallery: Gallery,
         setting: Setting,
         availableWidth: CGFloat = Defaults.ImageSize.rowW * 2,
-        informationHeight: CGFloat? = nil,
         presentation: GalleryListPresentation? = nil,
         actions: [GalleryListAction] = [],
         translateAction: ((String) -> (String, TagTranslation?))? = nil
@@ -34,20 +33,16 @@ struct GalleryThumbnailCell: View {
         self.availableWidth = availableWidth
         self.presentation = presentation
         self.actions = actions
-        self.informationHeight = informationHeight
-            ?? Self.informationHeight(
-                gallery: gallery,
-                setting: setting,
-                availableWidth: availableWidth,
-                presentation: presentation,
-                translateAction: translateAction
-            )
+        self.informationHeight = Self.informationHeight(
+            gallery: gallery,
+            setting: setting,
+            availableWidth: availableWidth,
+            presentation: presentation,
+            translateAction: translateAction
+        )
         self.translateAction = translateAction
     }
 
-    private var backgroundColor: Color {
-        Color(uiColor: .secondarySystemGroupedBackground)
-    }
     private var tagColor: Color {
         colorScheme == .light ? Color(.systemGray5) : Color(.systemGray4)
     }
@@ -69,26 +64,34 @@ struct GalleryThumbnailCell: View {
         presentation: GalleryListPresentation? = nil,
         translateAction: ((String) -> (String, TagTranslation?))? = nil
     ) -> CGFloat {
-        let contentWidth = max(availableWidth - 20, 1)
-        let titleCharactersPerLine = max(Int(contentWidth / 8), 1)
-        let titleLines = min(
-            3,
-            max(1, Int(ceil(Double(gallery.title.count) / Double(titleCharactersPerLine))))
+        if setting.listDisplayMode == .covers { return 0 }
+        let contentWidth = max(availableWidth - 4, 1)
+        let font = UIFont.preferredFont(forTextStyle: .callout)
+        let weight = UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)
+        let bounds = (gallery.title as NSString).boundingRect(
+            with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: weight], context: nil
         )
-        var height = 68 + CGFloat(titleLines) * 18
+        let titleLines = min(3, max(1, ceil(bounds.height / weight.lineHeight)))
+        var height = 22 + titleLines * ceil(weight.lineHeight)
+            + ceil(UIFont.preferredFont(forTextStyle: .footnote).lineHeight)
+            + ceil(UIFont.preferredFont(forTextStyle: .caption1).lineHeight)
 
-        let tagContents = gallery.tagContents(maximum: setting.listTagsNumberMaximum)
-        if setting.showsTagsInList, !tagContents.isEmpty {
+        if setting.showsTagsInList, !gallery.tags.isEmpty {
+            let tagContents = gallery.tagContents(maximum: setting.listTagsNumberMaximum)
+            let tagFont = UIFont.boldSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption2).pointSize)
             var rowCount = 1
             var rowWidth = CGFloat.zero
             for content in tagContents {
                 let translation = translateAction?(content.rawNamespace + content.text).1
-                let text = translation?.displayValue ?? content.text
+                let value = translation?.displayValue ?? content.text
+                let text = setting.showsImagesInTags ? value : value.emojisRipped
                 let imageWidth: CGFloat =
-                    setting.showsImagesInTags && translation?.valueImageURL != nil ? 14 : 0
+                    setting.showsImagesInTags && translation?.valueImageURL != nil ? tagFont.lineHeight + 2 : 0
                 let tagWidth = min(
                     contentWidth,
-                    max(24, CGFloat(text.count) * 6.5 + imageWidth + 8)
+                    ceil((text as NSString).size(withAttributes: [.font: tagFont]).width) + imageWidth + 8
                 )
                 if rowWidth > 0, rowWidth + 4 + tagWidth > contentWidth {
                     rowCount += 1
@@ -99,10 +102,9 @@ struct GalleryThumbnailCell: View {
                 if rowCount == 4 { break }
             }
 
-            let visibleRowCount = min(rowCount, 4)
-            height += 5
-                + CGFloat(visibleRowCount) * 18
-                + CGFloat(max(visibleRowCount - 1, 0)) * 4
+            if !tagContents.isEmpty {
+                height += 5 + CGFloat(rowCount) * (ceil(tagFont.lineHeight) + 4) + CGFloat(rowCount - 1) * 4
+            }
         }
 
         if presentation?.status != nil {
@@ -113,7 +115,8 @@ struct GalleryThumbnailCell: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: GalleryStyle.coverRadius, style: .continuous)
+        let coversOnly = setting.listDisplayMode == .covers
 
         VStack(alignment: .leading, spacing: 0) {
             KFImage(coverURL)
@@ -130,76 +133,57 @@ struct GalleryThumbnailCell: View {
                     width: availableWidth,
                     height: availableWidth / Defaults.ImageSize.rowAspect
                 )
-                .clipped()
-                .overlay {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            CategoryLabel(
-                                text: gallery.category.value, color: gallery.color,
-                                insets: .init(top: 3, leading: 6, bottom: 3, trailing: 6),
-                                cornerRadius: 6, corners: .bottomLeft
-                            )
-                        }
-                        Spacer()
-                    }
+                .overlay(alignment: .bottomLeading) {
+                    GalleryProgressOverlay(gallery: gallery, showPageCount: coversOnly)
                 }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(gallery.title).font(.callout.weight(.semibold)).lineLimit(3)
-                let tagContents = gallery.tagContents(maximum: setting.listTagsNumberMaximum)
-                if setting.showsTagsInList, !tagContents.isEmpty {
-                    TagCloudView(data: tagContents) { content in
-                        let translation = translateAction?(content.rawNamespace + content.text).1
-                        TagCloudCell(
-                            text: translation?.displayValue ?? content.text,
-                            imageURL: translation?.valueImageURL,
-                            showsImages: setting.showsImagesInTags,
-                            font: .caption2, padding: .init(top: 2, leading: 4, bottom: 2, trailing: 4),
-                            textColor: content.backgroundColor != nil ? content.textColor ?? .secondary : .secondary,
-                            backgroundColor: content.backgroundColor ?? tagColor
-                        )
-                    }
-                }
-                HStack(spacing: 10) {
-                    if let language = gallery.language {
-                        Text(language.value)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    HStack(spacing: 2) {
-                        Image(systemSymbol: .photoOnRectangleAngled)
-                        Text(String(gallery.pageCount))
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                }
-                .lineLimit(1).font(.footnote).foregroundStyle(.secondary)
-                RatingView(rating: gallery.rating).foregroundColor(.yellow).font(.caption)
-
-                if let status = presentation?.status {
-                    Divider()
-                    GalleryListStatusView(
-                        status: status,
-                        actions: actions,
-                        compact: true
-                    )
-                    .frame(
-                        height: Self.statusInformationHeight - 10,
-                        alignment: .top
-                    )
-                    .clipped()
-                }
+                .clipShape(shape)
+                .accessibilityLabel(gallery.title)
+            if !coversOnly {
+                information
             }
-            .padding(10)
-            .frame(height: informationHeight, alignment: .top)
-            .clipped()
         }
-        .background(backgroundColor)
-        .clipShape(shape)
-        .overlay {
-            shape.stroke(.primary.opacity(colorScheme == .light ? 0.08 : 0.14), lineWidth: 0.5)
+        .contentShape(.rect)
+    }
+
+    private var information: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(gallery.title).font(.callout.weight(.semibold)).lineLimit(3)
+            let tagContents = setting.showsTagsInList ? gallery.tagContents(maximum: setting.listTagsNumberMaximum) : []
+            if !tagContents.isEmpty {
+                TagCloudView(data: tagContents) { content in
+                    let translation = translateAction?(content.rawNamespace + content.text).1
+                    TagCloudCell(
+                        text: translation?.displayValue ?? content.text,
+                        imageURL: translation?.valueImageURL,
+                        showsImages: setting.showsImagesInTags,
+                        font: .caption2, padding: .init(top: 2, leading: 4, bottom: 2, trailing: 4),
+                        textColor: content.backgroundColor != nil ? content.textColor ?? .secondary : .secondary,
+                        backgroundColor: content.backgroundColor ?? tagColor
+                    )
+                }
+                .clipped()
+                .layoutPriority(-1)
+            }
+            CategoryLabel(gallery: gallery).font(.caption)
+            GalleryMetadata(gallery: gallery)
+            if let status = presentation?.status {
+                Divider()
+                GalleryListStatusView(
+                    status: status,
+                    actions: actions,
+                    compact: true
+                )
+                .frame(
+                    height: Self.statusInformationHeight - 10,
+                    alignment: .top
+                )
+                .clipped()
+            }
         }
-        .contentShape(shape)
+        .padding(.top, 8)
+        .padding(.horizontal, 2)
+        .frame(height: informationHeight, alignment: .top)
+        .clipped()
     }
 }
 

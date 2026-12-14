@@ -52,7 +52,7 @@ struct PopularView: View {
             isPresented: $isSearchPresented,
             tagTranslator: tagTranslator,
             setting: setting,
-            prompt: Text(L10n.Localizable.Searchable.Prompt.filter)
+            prompt: Text(L10n.Localizable.Beta.local)
         )
         .onAppear {
             if store.galleries.isEmpty {
@@ -62,7 +62,7 @@ struct PopularView: View {
             }
         }
         .toolbar(content: toolbar)
-        .navigationTitle(L10n.Localizable.PopularView.Title.popular)
+        .appNavigationTitle(L10n.Localizable.PopularView.Title.popular, isRoot: embedsInNavigationStack)
 
         content
             .adaptiveGalleryDetail(
@@ -78,7 +78,9 @@ struct PopularView: View {
     }
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem {
-            FiltersButton(hideText: true) {
+            GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                .pickerStyle(.menu)
+            FiltersButton {
                 store.send(.setNavigation(.filters()))
             }
         }

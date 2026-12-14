@@ -117,7 +117,7 @@ struct GalleryInfosView: View {
             unwrapping: $store.route,
             case: \.hud
         )
-        .navigationTitle(L10n.Localizable.GalleryInfosView.Title.galleryInfos)
+        .appNavigationTitle(L10n.Localizable.GalleryInfosView.Title.galleryInfos)
     }
 }
 

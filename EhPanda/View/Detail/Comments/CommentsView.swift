@@ -121,7 +121,7 @@ struct CommentsView: View {
         }
         .background(navigationLink)
         .toolbar(content: toolbar)
-        .navigationTitle(L10n.Localizable.CommentsView.Title.comments)
+        .appNavigationTitle(L10n.Localizable.CommentsView.Title.comments)
     }
 
     private func toolbar() -> some ToolbarContent {
@@ -129,7 +129,7 @@ struct CommentsView: View {
             Button {
                 store.send(.setNavigation(.postComment("")))
             } label: {
-                Image(systemSymbol: .squareAndPencil)
+                Label(L10n.Localizable.DetailView.Button.postComment, systemSymbol: .squareAndPencil)
             }
             .disabled(!CookieUtil.didLogin)
         }

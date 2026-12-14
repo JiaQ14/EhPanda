@@ -41,6 +41,8 @@ struct SettingView: View {
                 }
             }
             Section {
+                settingRow(for: .privacy)
+                settingRow(for: .system)
                 settingRow(for: .laboratory)
             }
             Section {
@@ -49,15 +51,15 @@ struct SettingView: View {
         }
         .listStyle(.insetGrouped)
         .modifier(SettingPageLayoutModifier())
-        .navigationTitle(L10n.Localizable.SettingView.Title.setting)
+        .appNavigationTitle(L10n.Localizable.SettingView.Title.setting, isRoot: embedsInNavigationStack)
         .navigationDestination(item: $store.route.sending(\.setNavigation)) { route in
             settingDestination(for: route)
-                .modifier(SettingDestinationPageModifier(title: route.value))
+                .modifier(SettingPageLayoutModifier())
         }
     }
 
     private var primaryRoutes: [SettingReducer.Route] {
-        [.account, .general, .appearance, .cache, .reading]
+        [.account, .appearance, .general, .reading, .cache, .statistics]
     }
 
     private func settingRow(for route: SettingReducer.Route) -> some View {
@@ -93,12 +95,7 @@ private extension SettingView {
                 showsTagsSearchSuggestion: $store.setting.showsTagsSearchSuggestion,
                 showsImagesInTags: $store.setting.showsImagesInTags,
                 redirectsLinksToSelectedHost: $store.setting.redirectsLinksToSelectedHost,
-                detectsLinksFromClipboard: $store.setting.detectsLinksFromClipboard,
-                backgroundBlurRadius: $store.setting.backgroundBlurRadius,
-                autoLockPolicy: $store.setting.autoLockPolicy,
-                enablesSystemContentSearch: $store.setting.enablesSystemContentSearch,
-                displaysCoversInSystemSearch: $store.setting.displaysCoversInSystemSearch,
-                enablesVisualSearch: $store.setting.enablesVisualSearch
+                detectsLinksFromClipboard: $store.setting.detectsLinksFromClipboard
             )
             .tint(store.setting.accentColor)
 
@@ -116,19 +113,15 @@ private extension SettingView {
             .tint(store.setting.accentColor)
 
         case .reading:
-            ReadingSettingView(
-                readingDirection: $store.setting.readingDirection,
-                prefetchLimit: $store.setting.prefetchLimit,
-                enablesLandscape: $store.setting.enablesLandscape,
-                avoidsStatusBarInVerticalMode: $store.setting.avoidsStatusBarInVerticalMode,
-                contentDividerHeight: $store.setting.contentDividerHeight,
-                maximumScaleFactor: $store.setting.maximumScaleFactor,
-                doubleTapScaleFactor: $store.setting.doubleTapScaleFactor
-            )
+            ReadingSettingView(setting: $store.setting)
             .tint(store.setting.accentColor)
+
+        case .statistics:
+            ReadingStatisticsView(statistics: .shared)
 
         case .cache:
             CacheSettingView(
+                store: store.scope(state: \.generalSettingState, action: \.general),
                 imageQuality: $store.setting.cacheImageQuality,
                 concurrentDownloads: $store.setting.cacheConcurrentDownloads,
                 allowsCellularAccess: $store.setting.cacheAllowsCellularAccess,
@@ -143,7 +136,23 @@ private extension SettingView {
 
         case .laboratory:
             LaboratorySettingView(
+                store: store.scope(state: \.generalSettingState, action: \.general),
                 bypassesSNIFiltering: $store.setting.bypassesSNIFiltering
+            )
+            .tint(store.setting.accentColor)
+
+        case .privacy:
+            PrivacySettings(
+                store: store.scope(state: \.generalSettingState, action: \.general),
+                autoLockPolicy: $store.setting.autoLockPolicy, backgroundBlurRadius: $store.setting.backgroundBlurRadius
+            )
+            .tint(store.setting.accentColor)
+
+        case .system:
+            SystemSettings(
+                enablesSystemContentSearch: $store.setting.enablesSystemContentSearch,
+                displaysCoversInSystemSearch: $store.setting.displaysCoversInSystemSearch,
+                enablesVisualSearch: $store.setting.enablesVisualSearch
             )
             .tint(store.setting.accentColor)
 
@@ -199,54 +208,6 @@ private struct SettingPageLayoutModifier: ViewModifier {
     }
 }
 
-private struct SettingDestinationPageModifier: ViewModifier {
-    let title: String
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if DeviceUtil.isPad {
-            content
-                .modifier(SettingPageLayoutModifier())
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    HStack {
-                        Text(title)
-                            .font(.largeTitle.bold())
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
-                    .frame(maxWidth: 760)
-                    .frame(maxWidth: .infinity)
-                    .background(Color(uiColor: .systemGroupedBackground))
-                }
-        } else {
-            content
-        }
-    }
-}
-
-extension View {
-    func settingRootNavigationTitle(_ title: String) -> some View {
-        modifier(SettingRootNavigationTitleModifier(title: title))
-    }
-}
-
-private struct SettingRootNavigationTitleModifier: ViewModifier {
-    let title: String
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if DeviceUtil.isPad {
-            content
-                .navigationTitle("")
-                .navigationBarTitleDisplayMode(.inline)
-        } else {
-            content.navigationTitle(title)
-        }
-    }
-}
-
 // MARK: Definition
 extension SettingReducer.Route {
     var value: String {
@@ -254,15 +215,21 @@ extension SettingReducer.Route {
         case .account:
             return L10n.Localizable.Enum.SettingStateRoute.Value.account
         case .general:
-            return L10n.Localizable.Enum.SettingStateRoute.Value.general
+            return L10n.Localizable.Beta.browse
         case .appearance:
             return L10n.Localizable.Enum.SettingStateRoute.Value.appearance
         case .cache:
-            return L10n.Localizable.Enum.SettingStateRoute.Value.cache
+            return L10n.Localizable.Beta.downloads
         case .reading:
             return L10n.Localizable.Enum.SettingStateRoute.Value.reading
+        case .statistics:
+            return L10n.Localizable.Session.statistics
         case .laboratory:
-            return L10n.Localizable.Enum.SettingStateRoute.Value.laboratory
+            return L10n.Localizable.Beta.advanced
+        case .privacy:
+            return L10n.Localizable.Beta.privacy
+        case .system:
+            return L10n.Localizable.Beta.system
         case .about:
             return L10n.Localizable.Enum.SettingStateRoute.Value.about
         }
@@ -279,8 +246,14 @@ extension SettingReducer.Route {
             return .squareAndArrowDown
         case .reading:
             return .newspaperFill
+        case .statistics:
+            return .chartBarFill
         case .laboratory:
-            return .testtube2
+            return .gearshape
+        case .privacy:
+            return .lockFill
+        case .system:
+            return .magnifyingglass
         case .about:
             return .pCircleFill
         }
@@ -297,8 +270,14 @@ extension SettingReducer.Route {
             return .cyan
         case .reading:
             return .orange
+        case .statistics:
+            return .mint
         case .laboratory:
             return .green
+        case .privacy:
+            return .red
+        case .system:
+            return .teal
         case .about:
             return .indigo
         }

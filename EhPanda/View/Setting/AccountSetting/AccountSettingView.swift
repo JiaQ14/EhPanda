@@ -78,7 +78,7 @@ struct AccountSettingView: View {
             )
         }
         .onAppear { store.send(.loadCookies) }
-        .settingRootNavigationTitle(L10n.Localizable.AccountSettingView.Title.account)
+        .appNavigationTitle(L10n.Localizable.AccountSettingView.Title.account)
     }
 }
 

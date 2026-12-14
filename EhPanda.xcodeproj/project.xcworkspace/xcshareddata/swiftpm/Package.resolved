@@ -1,5 +1,5 @@
 {
-  "originHash" : "81e69ac4fa83f8fdd6830be3cea42498941a24df59c17fb85cb530f36dd96842",
+  "originHash" : "a0666098c9dc9f8f68dbe0eeade9e6660fb40c204aea92d432623e1fa62d1b3b",
   "pins" : [
     {
       "identity" : "alertkit",
@@ -8,15 +8,6 @@
       "state" : {
         "branch" : "custom",
         "revision" : "39b01c53ffadf3dab9871dd4c960cd81af5246b6"
-      }
-    },
-    {
-      "identity" : "colorful",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Co2333/Colorful",
-      "state" : {
-        "revision" : "eb5a350aec759bd413615273cb6d64553aead4d5",
-        "version" : "1.0.1"
       }
     },
     {

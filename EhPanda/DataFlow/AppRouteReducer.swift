@@ -51,8 +51,6 @@ struct AppRouteReducer {
         case openGallery(String, Int?)
         case presentGallery(String, Int?)
 
-        case updateReadingProgress(String, Int)
-
         case fetchGallery(URL, Bool)
         case fetchGalleryDone(URL, Result<Gallery, AppError>)
         case fetchGreetingDone(Result<Greeting, AppError>)
@@ -203,11 +201,10 @@ struct AppRouteReducer {
                     .send(.setNavigation(.detail(gid)))
                 ]
                 if let readingProgress {
-                    effects.append(.send(.updateReadingProgress(gid, readingProgress)))
                     effects.append(
                         .run { send in
                             try await Task.sleep(for: .milliseconds(500))
-                            await send(.detail(.setNavigation(.reading())))
+                            await send(.detail(.readPage(readingProgress)))
                         }
                         .cancellable(
                             id: cancelID(.deferredNavigation, state: state),
@@ -216,12 +213,6 @@ struct AppRouteReducer {
                     )
                 }
                 return .merge(effects)
-
-            case .updateReadingProgress(let gid, let progress):
-                guard !gid.isEmpty else { return .none }
-                return .run { _ in
-                    await databaseClient.updateReadingProgress(gid: gid, progress: progress)
-                }
 
             case .fetchGallery(let url, let isGalleryImageURL):
                 state.hudConfig = .loading

@@ -78,7 +78,7 @@ struct DetailReducer {
         case clearSubStates
         case resetSubStates
         case onPostCommentAppear
-        case onAppear(String, Bool)
+        case onAppear(String, Bool, session: Int? = BrowsingSession.recordingID)
         case onPreviewAppear(String)
 
         case toggleShowFullTitle
@@ -95,11 +95,10 @@ struct DetailReducer {
         case syncGalleryComments
         case syncGreeting(Greeting)
         case syncPreviewConfig(PreviewConfig)
-        case saveGalleryHistory
-        case updateReadingProgress(Int)
+        case readPage(Int)
 
         case teardown
-        case fetchDatabaseInfos(String, recordsHistory: Bool = true)
+        case fetchDatabaseInfos(String, session: Int? = BrowsingSession.recordingID)
         case fetchDatabaseInfosDone(GalleryState)
         case fetchGalleryDetail
         case fetchGalleryDetailDone(Result<(GalleryDetail, GalleryState, String, Greeting?), AppError>)
@@ -190,7 +189,7 @@ struct DetailReducer {
                     cancelInFlight: true
                 )
 
-            case .onAppear(let gid, let showsNewDawnGreeting):
+            case .onAppear(let gid, let showsNewDawnGreeting, let session):
                 state.showsNewDawnGreeting = showsNewDawnGreeting
                 if state.detailSearchState.wrappedValue == nil {
                     state.detailSearchState.wrappedValue = .init()
@@ -199,13 +198,13 @@ struct DetailReducer {
                     state.commentsState.wrappedValue = .init()
                 }
                 return .merge(
-                    .send(.fetchDatabaseInfos(gid)),
+                    .send(.fetchDatabaseInfos(gid, session: session)),
                     .send(.observeCache(gid))
                 )
 
             case .onPreviewAppear(let gid):
                 return .merge(
-                    .send(.fetchDatabaseInfos(gid, recordsHistory: false)),
+                    .send(.fetchDatabaseInfos(gid, session: nil)),
                     .send(.observeCache(gid))
                 )
 
@@ -276,16 +275,9 @@ struct DetailReducer {
                     await databaseClient.updatePreviewConfig(gid: state.gallery.id, config: config)
                 }
 
-            case .saveGalleryHistory:
-                return .run { [state] _ in
-                    await databaseClient.updateLastOpenDate(gid: state.gallery.id)
-                    await SystemSearchIndexService.shared.synchronizeCurrent(using: databaseClient)
-                }
-
-            case .updateReadingProgress(let progress):
-                return .run { [state] _ in
-                    await databaseClient.updateReadingProgress(gid: state.gallery.id, progress: progress)
-                }
+            case .readPage(let page):
+                state.readingState.requestedPage = page
+                return .send(.setNavigation(.reading()))
 
             case .teardown:
                 var effects = CancelOperation.allCases.map {
@@ -305,7 +297,7 @@ struct DetailReducer {
                 }
                 return .merge(effects)
 
-            case .fetchDatabaseInfos(let gid, let recordsHistory):
+            case .fetchDatabaseInfos(let gid, let session):
                 let gallery = databaseClient.fetchGallery(gid: gid)
                     ?? (state.gallery.id == gid ? state.gallery : nil)
                 guard let gallery else { return .none }
@@ -320,8 +312,11 @@ struct DetailReducer {
                     }
                     .cancellable(id: cancelID(.fetchDatabaseInfos, state: state))
                 ]
-                if recordsHistory {
-                    effects.append(.send(.saveGalleryHistory))
+                if BrowsingSession.canRecord(session) {
+                    effects.append(.run { _ in
+                        await databaseClient.updateLastOpenDate(gid: gid, session: session)
+                        await SystemSearchIndexService.shared.synchronizeCurrent(using: databaseClient)
+                    })
                 }
                 return .merge(effects)
 
@@ -391,7 +386,9 @@ struct DetailReducer {
 
             case .enqueueCache(let options):
                 guard let detail = state.galleryDetail else { return .none }
-                return .run { [gallery = state.gallery] _ in
+                var gallery = state.gallery
+                if !state.galleryTags.isEmpty { gallery.tags = state.galleryTags }
+                return .run { [gallery] _ in
                     await cacheClient.enqueue(gallery, detail, options)
                 }
 
@@ -530,48 +527,6 @@ struct DetailReducer {
              action: \.detailSearch,
              then: DetailSearchReducer.init
         )
-    }
-
-    func hapticsReducer(
-        @ReducerBuilder<State, Action> reducer: () -> some Reducer<State, Action>
-    ) -> some Reducer<State, Action> {
-        reducer()
-            .haptics(
-                unwrapping: \.route,
-                case: \.detailSearch,
-                hapticsClient: hapticsClient,
-                style: .soft
-            )
-            .haptics(
-                unwrapping: \.route,
-                case: \.postComment,
-                hapticsClient: hapticsClient
-            )
-            .haptics(
-                unwrapping: \.route,
-                case: \.tagDetail,
-                hapticsClient: hapticsClient
-            )
-            .haptics(
-                unwrapping: \.route,
-                case: \.torrents,
-                hapticsClient: hapticsClient
-            )
-            .haptics(
-                unwrapping: \.route,
-                case: \.archives,
-                hapticsClient: hapticsClient
-            )
-            .haptics(
-                unwrapping: \.route,
-                case: \.reading,
-                hapticsClient: hapticsClient
-            )
-            .haptics(
-                unwrapping: \.route,
-                case: \.share,
-                hapticsClient: hapticsClient
-            )
     }
 
     var body: some Reducer<State, Action> {

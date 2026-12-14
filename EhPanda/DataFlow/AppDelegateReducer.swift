@@ -56,7 +56,8 @@ struct AppDelegateReducer {
 
 // MARK: AppDelegate
 class AppDelegate: UIResponder, UIApplicationDelegate {
-    let store = Store(initialState: AppDelegateReducer.State()) {
+    // The XCTest host skips app launch and must not resolve live dependencies before the runner connects.
+    private(set) lazy var store = Store(initialState: AppDelegateReducer.State()) {
         AppDelegateReducer()
     }
 

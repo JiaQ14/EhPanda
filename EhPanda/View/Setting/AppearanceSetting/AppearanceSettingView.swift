@@ -75,6 +75,7 @@ struct AppearanceSettingView: View {
                 Toggle(isOn: $showsTagsInList) {
                     Text(L10n.Localizable.AppearanceSettingView.Title.showsTagsInList)
                 }
+                .disabled(listDisplayMode == .covers)
 
                 Picker(
                     L10n.Localizable.AppearanceSettingView.Title.maximumNumberOfTags,
@@ -89,7 +90,7 @@ struct AppearanceSettingView: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .disabled(!showsTagsInList)
+                .disabled(!showsTagsInList || listDisplayMode == .covers)
             }
             Section(L10n.Localizable.AppearanceSettingView.Section.Title.gallery) {
                 Toggle(
@@ -99,7 +100,7 @@ struct AppearanceSettingView: View {
             }
         }
         .background(navigationLink)
-        .settingRootNavigationTitle(L10n.Localizable.AppearanceSettingView.Title.appearance)
+        .appNavigationTitle(L10n.Localizable.AppearanceSettingView.Title.appearance)
     }
 
     private var navigationLink: some View {
@@ -131,7 +132,7 @@ private struct AppIconView: View {
                 }
             }
         }
-        .navigationTitle(L10n.Localizable.AppIconView.Title.appIcon)
+        .appNavigationTitle(L10n.Localizable.AppIconView.Title.appIcon)
     }
 }
 

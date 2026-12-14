@@ -24,6 +24,7 @@ struct FiltersReducer {
         var focusedBound: FocusedBound?
 
         var searchFilter = Filter()
+        var localSearch: Filter?
         var globalFilter = Filter()
         var watchedFilter = Filter()
     }
@@ -86,6 +87,10 @@ struct FiltersReducer {
                 let filter: Filter
                 switch range {
                 case .search:
+                    if state.localSearch != nil {
+                        state.localSearch = state.searchFilter
+                        return .none
+                    }
                     filter = state.searchFilter
                 case .global:
                     filter = state.globalFilter
@@ -114,7 +119,7 @@ struct FiltersReducer {
                 }
 
             case .fetchFiltersDone(let appEnv):
-                state.searchFilter = appEnv.searchFilter
+                state.searchFilter = state.localSearch ?? appEnv.searchFilter
                 state.globalFilter = appEnv.globalFilter
                 state.watchedFilter = appEnv.watchedFilter
                 return .none

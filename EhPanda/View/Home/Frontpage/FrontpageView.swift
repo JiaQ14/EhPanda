@@ -51,7 +51,7 @@ struct FrontpageView: View {
             isPresented: $isSearchPresented,
             tagTranslator: tagTranslator,
             setting: setting,
-            prompt: Text(L10n.Localizable.Searchable.Prompt.filter)
+            prompt: Text(L10n.Localizable.Beta.local)
         )
         .onAppear {
             if store.galleries.isEmpty {
@@ -61,7 +61,7 @@ struct FrontpageView: View {
             }
         }
         .toolbar(content: toolbar)
-        .navigationTitle(L10n.Localizable.FrontpageView.Title.frontpage)
+        .appNavigationTitle(L10n.Localizable.FrontpageView.Title.frontpage)
 
         content.adaptiveGalleryDetail(
             selection: $store.route.sending(\.setNavigation).detail,
@@ -75,7 +75,9 @@ struct FrontpageView: View {
     }
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem {
-            FiltersButton(hideText: true) {
+            GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                .pickerStyle(.menu)
+            FiltersButton {
                 store.send(.setNavigation(.filters()))
             }
         }

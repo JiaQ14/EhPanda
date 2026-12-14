@@ -10,6 +10,12 @@ import ComposableArchitecture
 
 struct HomeView: View {
     @Bindable private var store: StoreOf<HomeReducer>
+    private let cache: StoreOf<CacheReducer>?
+    @AppStorage("home.modules.v1") private var layoutValue = ""
+    @State private var editingHome = false
+    @State private var localShelf: LocalShelf?
+    private var recent: [Gallery] { ReadingLibrary.shared.recentShelf }
+    @State private var selectedBook: Gallery?
     private let user: User
     @Binding private var setting: Setting
     private let blurRadius: Double
@@ -18,10 +24,12 @@ struct HomeView: View {
 
     init(
         store: StoreOf<HomeReducer>,
+        cache: StoreOf<CacheReducer>? = nil,
         user: User, setting: Binding<Setting>, blurRadius: Double, tagTranslator: TagTranslator,
         embedsInNavigationStack: Bool = true
     ) {
         self.store = store
+        self.cache = cache
         self.user = user
         _setting = setting
         self.blurRadius = blurRadius
@@ -35,6 +43,9 @@ struct HomeView: View {
             .navigationDestination(item: navigationRoute) { route in
                 destination(for: route)
             }
+            .navigationDestination(item: $localShelf) { shelf in
+                LocalShelfView(shelf: shelf, setting: $setting, blurRadius: blurRadius)
+            }
             .adaptiveGalleryDetail(
                 selection: detailRoute,
                 blurRadius: blurRadius
@@ -45,64 +56,152 @@ struct HomeView: View {
                 )
             }
             .embeddedInNavigationStack(embedsInNavigationStack)
+            .fullScreenCover(item: $selectedBook) { gallery in
+                ShelfReader(gallery: gallery, setting: $setting, blurRadius: blurRadius)
+            }
+    }
+
+    private var layout: HomeLayout { HomeLayout(layoutValue) }
+
+    private var downloads: [String: GalleryCacheItem] {
+        Dictionary(cache?.items.filter(\.isLibraryBook).map { ($0.id, $0) } ?? [],
+                   uniquingKeysWith: { _, latest in latest })
+    }
+
+    private var pinned: [DownloadGroup] {
+        cache?.groups.groups.filter { $0.pinned == true } ?? []
+    }
+
+    private var recentDownloads: [Gallery] {
+        downloads.values.sorted {
+            $0.createdDate == $1.createdDate ? $0.id < $1.id : $0.createdDate > $1.createdDate
+        }.map { item in
+            var gallery = item.gallery
+            gallery.pageCount = item.pageCount
+            if setting.displaysJapaneseTitle, let title = item.detail.jpnTitle, !title.isEmpty {
+                gallery.title = title
+            }
+            return gallery
+        }
     }
 
     private var content: some View {
-        ZStack {
-            ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 28) {
-                    if !store.popularGalleries.isEmpty {
-                        CardSlideSection(
-                            galleries: store.popularGalleries,
-                            navigateAction: navigateTo(gid:)
-                        )
-                        .equatable()
-                    }
-                    if store.frontpageGalleries.count > 1 {
-                        CoverWallSection(
-                            galleries: store.frontpageGalleries,
-                            isLoading: store.frontpageLoadingState == .loading,
-                            navigateAction: navigateTo(gid:),
-                            showAllAction: { store.send(.setNavigation(.section(.frontpage))) },
-                            reloadAction: { store.send(.fetchFrontpageGalleries) }
-                        )
-                    }
-                    ToplistsSection(
-                        galleries: store.toplistsGalleries,
-                        isLoading: !store.toplistsLoadingState
-                            .values.allSatisfy({ $0 != .loading }),
-                        navigateAction: navigateTo(gid:),
-                        showAllAction: { store.send(.setNavigation(.section(.toplists))) },
-                        reloadAction: { store.send(.fetchAllToplistsGalleries) }
-                    )
-                    .equatable()
+        ScrollView(showsIndicators: false) {
+            LazyVStack(alignment: .leading, spacing: 28) {
+                ForEach(layout.visible) { section in
+                    module(section)
                 }
-                .padding(.vertical, 12)
+                if layout.visible.allSatisfy({ $0 == .resume || $0 == .downloads || $0 == .pinned }),
+                   (layout.hidden.contains(.pinned) || pinned.isEmpty),
+                   (layout.hidden.contains(.resume) || recent.isEmpty),
+                   (layout.hidden.contains(.downloads) || downloads.isEmpty) {
+                    ContentUnavailableView(layout.visible == [.pinned] ? L10n.Localizable.Session.noGroups
+                                           : L10n.Localizable.Books.empty, systemImage: "books.vertical")
+                }
             }
-            .opacity(store.popularGalleries.isEmpty ? 0 : 1)
-            .zIndex(2)
-
-            LoadingView()
-                .opacity(
-                    store.popularLoadingState == .loading
-                    && store.popularGalleries.isEmpty ? 1 : 0
-                )
-                .zIndex(0)
-
-            let error = store.popularLoadingState.failed
-            ErrorView(error: error ?? .unknown) {
-                store.send(.fetchAllGalleries)
-            }
-            .opacity(store.popularGalleries.isEmpty && error != nil ? 1 : 0)
-            .zIndex(1)
+            .padding(.vertical, 12)
         }
-        .animation(.default, value: store.popularLoadingState)
-        .onAppear {
+        .appNavigationTitle(L10n.Localizable.HomeView.Title.home, isRoot: embedsInNavigationStack)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(L10n.Localizable.Books.editHome, systemImage: "slider.horizontal.3") {
+                    editingHome = true
+                }
+            }
+        }
+        .sheet(isPresented: $editingHome) {
+            HomeLayoutEditor(layout: layout) { layoutValue = $0.serialized }
+                .autoBlur(radius: blurRadius)
+                .tint(setting.accentColor)
+                .presentationDetents([.medium, .large])
+        }
+        .onChange(of: layoutValue, initial: true) {
+            store.send(.loadModules(layout.visible))
+        }
+    }
+
+    @ViewBuilder private func module(_ section: HomeSectionType) -> some View {
+        let all = { _ = store.send(.setNavigation(.section(section))) }
+        switch section {
+        case .resume, .downloads:
+            let galleries = section == .resume ? recent : recentDownloads
+            if !galleries.isEmpty {
+                HomeShelf(section: section, galleries: galleries, downloads: downloads, showAll: all, open: read)
+            }
+        case .pinned:
+            if !pinned.isEmpty {
+                let grouped = pinnedBooks
+                SubSection(title: section.title, showAll: pinned.count > 4, showAllAction: all) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: GalleryStyle.spacing) {
+                            ForEach(pinned) { group in
+                                groupLink(group, books: grouped[group.id] ?? [])
+                            }
+                        }
+                    }
+                    .contentMargins(.horizontal, GalleryStyle.gutter, for: .scrollContent)
+                }
+            }
+        case .popular:
             if store.popularGalleries.isEmpty {
-                store.send(.fetchAllGalleries)
+                placeholder(section, failed: store.popularLoadingState.failed != nil) {
+                    store.send(.fetchPopularGalleries)
+                }
+            } else {
+                SubSection(
+                    title: section.title, isLoading: store.popularLoadingState == .loading,
+                    reloadAction: { store.send(.fetchPopularGalleries) }, showAllAction: all
+                ) {
+                    CardSlideSection(galleries: store.popularGalleries, navigateAction: navigateTo(gid:))
+                        .equatable()
+                }
+            }
+        case .frontpage:
+            if store.frontpageGalleries.isEmpty {
+                placeholder(section, failed: store.frontpageLoadingState.failed != nil) {
+                    store.send(.fetchFrontpageGalleries)
+                }
+            } else {
+                CoverWallSection(
+                    galleries: store.frontpageGalleries, isLoading: store.frontpageLoadingState == .loading,
+                    navigateAction: navigateTo(gid:), showAllAction: all,
+                    reloadAction: { store.send(.fetchFrontpageGalleries) }
+                )
+            }
+        case .toplists:
+            let loading = store.toplistsLoadingState.values.contains(.loading)
+            if store.toplistsGalleries.isEmpty {
+                placeholder(section, failed: !loading && !store.toplistsLoadingState.isEmpty) {
+                    store.send(.fetchAllToplistsGalleries)
+                }
+            } else {
+                ToplistsSection(
+                    galleries: store.toplistsGalleries, isLoading: loading,
+                    navigateAction: navigateTo(gid:), showAllAction: all,
+                    reloadAction: { store.send(.fetchAllToplistsGalleries) }
+                )
+                .equatable()
             }
         }
-        .navigationTitle(L10n.Localizable.HomeView.Title.home)
+    }
+
+    private func placeholder(_ section: HomeSectionType, failed: Bool, retry: @escaping () -> Void) -> some View {
+        HStack {
+            Text(section.title).font(.title3.bold())
+            Spacer()
+            if failed {
+                Button(L10n.Localizable.CacheView.Button.retry, systemImage: "arrow.clockwise", action: retry)
+                    .font(.subheadline)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    private func read(_ gallery: Gallery) {
+        if let item = downloads[gallery.id] { DatabaseClient.live.prepareDownload(item) }
+        selectedBook = gallery
     }
 
     private var navigationRoute: Binding<HomeReducer.Route?> {
@@ -143,6 +242,24 @@ private extension HomeView {
             )
         case .section(let section):
             switch section {
+            case .resume, .downloads:
+                ShelfGrid(
+                    section: section, downloadsList: section == .downloads ? recentDownloads : [],
+                    downloads: downloads, open: read
+                )
+            case .pinned:
+                let grouped = pinnedBooks
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 144))], spacing: 20) {
+                        ForEach(pinned) { group in groupLink(group, books: grouped[group.id] ?? []) }
+                    }.padding()
+                }.appNavigationTitle(section.title)
+            case .popular:
+                PopularView(
+                    store: store.scope(state: \.popularSectionState, action: \.popularSection),
+                    user: user, setting: $setting, blurRadius: blurRadius, tagTranslator: tagTranslator,
+                    embedsInNavigationStack: false
+                )
             case .frontpage:
                 FrontpageView(
                     store: store.scope(state: \.frontpageState, action: \.frontpage),
@@ -155,6 +272,33 @@ private extension HomeView {
                 )
             }
         }
+    }
+
+    private var pinnedBooks: [UUID: [GalleryCacheItem]] {
+        guard let cache else { return [:] }
+        let groups = cache.groups.assignments
+        let ids = Set(pinned.map(\.id))
+        var result = [UUID: [GalleryCacheItem]]()
+        for item in cache.items where item.isLibraryBook {
+            if let id = groups[item.id], ids.contains(id) { result[id, default: []].append(item) }
+        }
+        return result
+    }
+
+    private func groupLink(_ group: DownloadGroup, books: [GalleryCacheItem]) -> some View {
+        Button {
+            localShelf = .group(group.id, group.name)
+        } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                GroupCollage(books: books, cover: group.coverID, style: group)
+                    .frame(width: 136, height: 104)
+                    .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
+                Text(group.name).lineLimit(1).font(.subheadline.weight(.medium))
+                Text(books.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .frame(width: 136, alignment: .leading)
+        }
+        .buttonStyle(.plain)
     }
 
     func navigateTo(gid: String) {
@@ -203,8 +347,9 @@ private struct CardSlideSection: View, Equatable {
 
     var body: some View {
         GeometryReader { proxy in
-            let cardWidth = min(max(proxy.size.width - 48, 1), 620)
-            let horizontalMargin = max((proxy.size.width - cardWidth) / 2, 16)
+            let columns = max(1, floor((proxy.size.width - 20) / 358))
+            let horizontalMargin = GalleryStyle.gutter
+            let cardWidth = max(1, (proxy.size.width - 2 * horizontalMargin + 12) / columns - 12)
 
             GlassEffectContainer(spacing: 12) {
                 ScrollView(.horizontal) {
@@ -230,7 +375,7 @@ private struct CardSlideSection: View, Equatable {
                 .scrollIndicators(.hidden)
                 .contentMargins(.horizontal, horizontalMargin, for: .scrollContent)
                 .scrollTargetBehavior(
-                    .viewAligned(limitBehavior: .alwaysByOne, anchor: .center)
+                    .viewAligned(limitBehavior: .alwaysByOne, anchor: .leading)
                 )
             }
         }
@@ -260,13 +405,8 @@ private struct CoverWallSection: View {
     }
 
     private var dataSource: [[Gallery]] {
-        var galleries = galleries
-        if galleries.isEmpty {
-            galleries = Gallery.mockGalleries(count: 25)
-        }
-        if galleries.count % 2 != 0 { galleries = galleries.dropLast() }
-        return stride(from: 0, to: galleries.count, by: 2).map { index in
-            [galleries[index], galleries[index + 1]]
+        stride(from: 0, to: galleries.count, by: 2).map { index in
+            Array(galleries[index...].prefix(2))
         }
     }
 
@@ -278,7 +418,7 @@ private struct CoverWallSection: View {
             showAllAction: showAllAction
         ) {
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                LazyHStack(alignment: .top, spacing: GalleryStyle.spacing) {
                     ForEach(dataSource, id: \.first) {
                         VerticalCoverStack(galleries: $0, navigateAction: navigateAction)
                     }
@@ -311,9 +451,10 @@ private struct VerticalCoverStack: View {
                 .defaultModifier()
                 .scaledToFill()
                 .frame(width: Defaults.ImageSize.rowW, height: Defaults.ImageSize.rowH)
-                .clipShape(.rect(cornerRadius: 6))
+                .overlay(alignment: .bottomLeading) { GalleryProgressOverlay(gallery: gallery) }
+                .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: GalleryStyle.coverRadius)
                         .stroke(Color(uiColor: .separator).opacity(0.3), lineWidth: 0.5)
                 }
         }
@@ -335,18 +476,6 @@ private struct ToplistsSection: View, Equatable {
     private let navigateAction: (String) -> Void
     private let showAllAction: () -> Void
     private let reloadAction: () -> Void
-
-    private static let placeholderDataSource: [Int: [Gallery]] = {
-        var gallery: Gallery = .empty
-        gallery.title = "......"
-        gallery.uploader = "......"
-        let galleries = Array(repeating: gallery, count: 6)
-        return Dictionary(
-            uniqueKeysWithValues: ToplistsType.allCases.map {
-                ($0.categoryIndex, galleries)
-            }
-        )
-    }()
 
     init(
         galleries: [Int: [Gallery]], isLoading: Bool,
@@ -388,13 +517,8 @@ private struct ToplistsSection: View, Equatable {
         }
     }
 
-    private var dataSource: [Int: [Gallery]] {
-        galleries.isEmpty ? Self.placeholderDataSource : galleries
-    }
     private func galleries(type: ToplistsType, range: ClosedRange<Int>) -> [Gallery] {
-        let galleries = dataSource[type.categoryIndex] ?? []
-        guard galleries.count > range.upperBound else { return [] }
-        return Array(galleries[range])
+        Array((galleries[type.categoryIndex] ?? []).dropFirst(range.lowerBound).prefix(range.count))
     }
 
     var body: some View {
@@ -405,8 +529,10 @@ private struct ToplistsSection: View, Equatable {
             showAllAction: showAllAction
         ) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 24) {
-                    ForEach(ToplistsType.allCases, content: verticalStacks)
+                HStack(alignment: .top, spacing: 24) {
+                    ForEach(ToplistsType.allCases) { type in
+                        if galleries[type.categoryIndex]?.isEmpty == false { verticalStacks(type: type) }
+                    }
                 }
             }
             .contentMargins(.horizontal, 16, for: .scrollContent)
@@ -416,12 +542,12 @@ private struct ToplistsSection: View, Equatable {
         VStack(alignment: .leading, spacing: 10) {
             Text(type.value)
                 .font(.headline)
-            HStack(spacing: 20) {
+            HStack(alignment: .top, spacing: 20) {
                 VerticalToplistsStack(
                     galleries: galleries(type: type, range: 0...2), startRanking: 1,
                     navigateAction: navigateAction
                 )
-                if DeviceUtil.isPad {
+                if DeviceUtil.isPad, (galleries[type.categoryIndex]?.count ?? 0) > 3 {
                     VerticalToplistsStack(
                         galleries: galleries(type: type, range: 3...5), startRanking: 4,
                         navigateAction: navigateAction
@@ -467,13 +593,6 @@ private struct VerticalToplistsStack: View {
         }
         .frame(width: Defaults.FrameSize.rankingCellWidth)
     }
-}
-
-enum HomeSectionType: String, CaseIterable, Identifiable {
-    var id: String { rawValue }
-
-    case frontpage
-    case toplists
 }
 
 struct HomeView_Previews: PreviewProvider {

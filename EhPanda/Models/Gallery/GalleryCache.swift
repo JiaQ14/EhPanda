@@ -125,7 +125,12 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
         return Self.validatedChildURL(named: coverFileName, in: directoryURL)
     }
     var localImageURLs: [Int: URL] {
-        guard Self.isValidPageCount(pageCount), let directoryURL else { return [:] }
+        guard let directoryURL else { return [:] }
+        return localImages(in: directoryURL)
+    }
+
+    func localImages(in directoryURL: URL) -> [Int: URL] {
+        guard Self.isValidPageCount(pageCount) else { return [:] }
         return Dictionary(uniqueKeysWithValues: pageFiles.compactMap { index, fileName in
             guard index >= 1, index <= pageCount,
                   let url = Self.validatedChildURL(named: fileName, in: directoryURL)
@@ -155,11 +160,32 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
     var updatedDate: Date
     var byteCount: Int64
     var errorDescription: String?
+    var pageFailures: [Int: String]?
+    var retryPage: Int?
+    var resumeOnLaunch: Bool?
+    var waitingForNetwork: Bool?
+    var shouldRestore: Bool { status == .paused && resumeOnLaunch == true && !isComplete }
+
+    var taskLabel: String {
+        if waitingForNetwork == true { return L10n.Localizable.Beta.waiting }
+        if status == .paused, let resumeOnLaunch {
+            return resumeOnLaunch ? L10n.Localizable.Beta.interrupted : L10n.Localizable.Beta.manual
+        }
+        return status.value
+    }
     var coverFileName: String?
     var pageFiles: [Int: String]
     var pageIdentifiers: [Int: UUID]?
     var remoteImageURLs: [Int: URL]
     var originalImageURLs: [Int: URL]
+
+    func missingPages(only page: Int? = nil) -> [Int] {
+        guard Self.isValidPageCount(pageCount) else { return [] }
+        if let page {
+            return (1...pageCount).contains(page) && pageFiles[page] == nil ? [page] : []
+        }
+        return (1...pageCount).filter { pageFiles[$0] == nil }
+    }
 
     static func isValidPageCount(_ pageCount: Int) -> Bool {
         (1...maximumPageCount).contains(pageCount)
@@ -169,6 +195,10 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
 struct DownloadGroup: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String
+    var coverID: String?
+    var icon: String?
+    var tint: Int?
+    var pinned: Bool?
 }
 
 enum DownloadGroupFilter: Hashable {
@@ -186,6 +216,9 @@ enum DownloadGroupFilter: Hashable {
 }
 
 enum DownloadGroupMutation: Equatable {
+    case cover(UUID, String?)
+    case style(UUID, icon: String?, tint: Int?, pinned: Bool)
+    case order([UUID])
     case create(UUID, String)
     case rename(UUID, String)
     case delete(UUID)
@@ -216,6 +249,22 @@ struct DownloadGroupLibrary: Codable, Equatable {
 
     mutating func apply(_ mutation: DownloadGroupMutation) throws {
         switch mutation {
+        case .style(let id, let icon, let tint, let pinned):
+            guard let index = groups.firstIndex(where: { $0.id == id }) else { throw DownloadGroupError.missingGroup }
+            groups[index].icon = icon
+            groups[index].tint = tint
+            groups[index].pinned = pinned
+            groups = groups.filter { $0.pinned == true } + groups.filter { $0.pinned != true }
+        case .order(let ids):
+            guard ids.count == groups.count, Set(ids) == Set(groups.map(\.id)) else { throw DownloadGroupError.missingGroup }
+            let byID = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
+            let ordered = ids.compactMap { byID[$0] }
+            groups = ordered.filter { $0.pinned == true } + ordered.filter { $0.pinned != true }
+        case .cover(let id, let gid):
+            guard let index = groups.firstIndex(where: { $0.id == id }),
+                  gid == nil || gid.map({ assignments[$0] == id }) == true
+            else { throw DownloadGroupError.missingGroup }
+            groups[index].coverID = gid
         case .create(let id, let name):
             guard !groups.contains(where: { $0.id == id }) else { return }
             groups.append(.init(id: id, name: try validatedName(name)))
@@ -230,6 +279,11 @@ struct DownloadGroupLibrary: Codable, Equatable {
         case .assign(let gids, let groupID):
             if let groupID, !groups.contains(where: { $0.id == groupID }) {
                 throw DownloadGroupError.missingGroup
+            }
+            for index in groups.indices where groups[index].id != groupID {
+                if let cover = groups[index].coverID, gids.contains(cover) {
+                    groups[index].coverID = nil
+                }
             }
             for gid in gids where !gid.isEmpty {
                 assignments[gid] = groupID

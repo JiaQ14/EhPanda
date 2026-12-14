@@ -50,7 +50,7 @@ struct LogsView: View {
         }
         .toolbar(content: toolbar)
         .background(navigationLink)
-        .navigationTitle(L10n.Localizable.LogsView.Title.logs)
+        .appNavigationTitle(L10n.Localizable.LogsView.Title.logs)
     }
 
     private var navigationLink: some View {
@@ -63,7 +63,7 @@ struct LogsView: View {
             Button {
                 store.send(.navigateToFileApp)
             } label: {
-                Image(systemSymbol: .folderBadgeGearshape)
+                Label(L10n.Localizable.ToolbarItem.Button.openInFiles, systemSymbol: .folderBadgeGearshape)
             }
         }
     }

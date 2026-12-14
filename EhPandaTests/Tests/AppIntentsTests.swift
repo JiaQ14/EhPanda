@@ -330,6 +330,49 @@ final class AppIntentsTests: XCTestCase {
     }
 
     @MainActor
+    func testPrivateBrowsingSkipsIndexingButStillAllowsTurningOffSpotlight() async {
+        let recorder = SystemSearchIndexRecorder()
+        let entity = GalleryEntity(gallery: makeGallery())
+        let service = makeSystemSearchService(recorder: recorder) { [entity] }
+        var setting = Setting()
+        setting.enablesSystemContentSearch = true
+        let session = BrowsingSession.shared
+        let old = session.isPrivate
+        defer { session.isPrivate = old }
+        session.isPrivate = true
+        await service.synchronize(using: setting)
+        let snapshot = await recorder.recordedOperations()
+        XCTAssertTrue(snapshot.isEmpty)
+        setting.enablesSystemContentSearch = false
+        await service.synchronize(using: setting)
+        let cleared = await recorder.recordedOperations()
+        XCTAssertEqual(cleared, [.delete])
+    }
+
+    @MainActor
+    func testClearingHistoryWhilePrivateDeletesIndexUntilRecordingResumes() async {
+        let recorder = SystemSearchIndexRecorder()
+        let download = GalleryEntity(gallery: makeGallery())
+        let service = makeSystemSearchService(recorder: recorder) { [download] }
+        let identifier = GalleryEntity.spotlightIdentifier(for: download.id)
+        var setting = Setting()
+        setting.enablesSystemContentSearch = true
+        let session = BrowsingSession.shared
+        let old = session.isPrivate
+        defer { session.isPrivate = old }
+        session.isPrivate = false
+        await service.synchronize(using: setting)
+        session.isPrivate = true
+        await service.synchronize(using: setting, historyCleared: true)
+        let cleared = await recorder.recordedOperations()
+        XCTAssertEqual(cleared, [.delete, .index([identifier]), .delete])
+        session.isPrivate = false
+        await service.synchronize(using: setting)
+        let restored = await recorder.recordedOperations()
+        XCTAssertEqual(restored.last, .index([identifier]))
+    }
+
+    @MainActor
     func testSpotlightSynchronizationSkipsUnchangedSnapshots() async {
         let recorder = SystemSearchIndexRecorder()
         let entity = GalleryEntity(gallery: makeGallery())

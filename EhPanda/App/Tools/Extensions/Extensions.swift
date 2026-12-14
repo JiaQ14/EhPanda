@@ -110,9 +110,6 @@ extension String {
     var localizedKey: LocalizedStringKey {
         .init(self)
     }
-    var linkStyled: String {
-        "[\(self)](\(Defaults.URL.ehentai.absoluteString))"
-    }
     var stringsBesideColon: (String?, String) {
         let strings = split(separator: ":").map(String.init)
         if strings.count == 2, strings[0].notEmpty {
@@ -267,18 +264,12 @@ extension Color {
 
 // MARK: Array
 extension Array {
-    func removeDuplicates(by predicate: (Element, Element) -> Bool) -> Self {
-        var result = [Element]()
-        for value in self where result.filter({ predicate($0, value) }).isEmpty {
-            result.append(value)
-        }
-        return result
+    func removeDuplicates<Key: Hashable>(by keyPath: KeyPath<Element, Key>) -> Self {
+        var seen = Set<Key>()
+        return filter { seen.insert($0[keyPath: keyPath]).inserted }
     }
-    func removeDuplicates(by keyPath: KeyPath<Element, String>) -> Self {
-        removeDuplicates(by: { $0[keyPath: keyPath] == $1[keyPath: keyPath] })
-    }
-    func removeDuplicates() -> Self where Element: Equatable {
-        removeDuplicates(by: ==)
+    func removeDuplicates() -> Self where Element: Hashable {
+        removeDuplicates(by: \.self)
     }
 }
 

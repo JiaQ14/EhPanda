@@ -50,7 +50,7 @@ struct GalleryTag: Codable, Equatable, Hashable, Identifiable {
             let namespace = tag.namespace?.abbreviation ?? tag.namespace?.rawValue ?? tag.rawNamespace.lowercased()
             return tag.namespace == .temp ? text : [namespace, text].joined(separator: ":")
         }
-        func serachKeyword(tag: GalleryTag) -> String {
+        func searchKeyword(tag: GalleryTag) -> String {
             let keyword = text.contains(" ") ? "\"\(text)$\"" : "\(text)$"
             let namespace = tag.namespace?.abbreviation ?? tag.namespace?.rawValue ?? tag.rawNamespace.lowercased()
             return tag.namespace == .temp ? keyword : [namespace, keyword].joined(separator: ":")

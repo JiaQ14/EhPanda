@@ -6,6 +6,8 @@
 import Foundation
 
 struct TagTranslator: Codable, Equatable {
+    static let didChange = Notification.Name("EhPanda.tagTranslatorChanged")
+
     struct RenderRevision: Equatable, Hashable {
         let languageCode: String?
         let hasCustomTranslations: Bool

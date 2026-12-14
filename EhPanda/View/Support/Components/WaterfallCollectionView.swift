@@ -18,6 +18,7 @@ struct WaterfallCollectionView: UIViewControllerRepresentable {
     @Environment(\.galleryContextMenuConfiguration)
     private var galleryContextMenuConfiguration
 
+    @Binding var columnOffset: Int
     let galleries: [Gallery]
     let setting: Setting
     let translationRevision: TagTranslator.RenderRevision?
@@ -57,7 +58,7 @@ struct WaterfallCollectionView: UIViewControllerRepresentable {
             collectionViewLayout: layout
         )
         collectionView.alwaysBounceVertical = true
-        collectionView.backgroundColor = .systemGroupedBackground
+        collectionView.backgroundColor = .systemBackground
         collectionView.contentInsetAdjustmentBehavior = .automatic
         collectionView.keyboardDismissMode = .interactive
         collectionView.showsVerticalScrollIndicator = true
@@ -124,6 +125,7 @@ extension WaterfallCollectionView {
         private var refreshHasPendingTerminalContent = false
         private var contentCommitGeneration = 0
         private var pendingContentCommitGeneration: Int?
+        private var pinchAnchor: WaterfallPinchAnchor?
 
         init(parent: WaterfallCollectionView) {
             self.parent = parent
@@ -150,12 +152,15 @@ extension WaterfallCollectionView {
             }
             self.collectionView = collectionView
             self.layout = layout
+            layout.columnOffset = parent.columnOffset
+            collectionView.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch)))
+            collectionView.panGestureRecognizer.maximumNumberOfTouches = 1
 
             let registration = UICollectionView.CellRegistration<
                 WaterfallHostingCell,
                 WaterfallItemID
-            > { [weak self] cell, indexPath, itemIdentifier in
-                self?.configure(cell: cell, at: indexPath, itemIdentifier: itemIdentifier)
+            > { [weak self] cell, _, itemIdentifier in
+                self?.configure(cell: cell, itemIdentifier: itemIdentifier)
             }
             dataSource = UICollectionViewDiffableDataSource<WaterfallSection, WaterfallItemID>(
                 collectionView: collectionView
@@ -197,6 +202,14 @@ extension WaterfallCollectionView {
                 return
             }
             deferredContentParent = nil
+
+            if let layout, pinchAnchor == nil, layout.columnOffset != parent.columnOffset {
+                let anchor = captureAnchor(in: collectionView)
+                pendingMeasuredHeights.removeAll()
+                layout.columnOffset = parent.columnOffset
+                layout.invalidateLayout()
+                restoreAfterLayout(anchor: anchor, in: collectionView)
+            }
 
             let oldSettingSignature = settingSignature
             let oldEnvironment = environment
@@ -481,6 +494,7 @@ extension WaterfallCollectionView {
         }
 
         func tearDown() {
+            pinchAnchor = nil
             refreshTask?.cancel()
             refreshTask = nil
             refreshStateMachine.cancel()
@@ -500,9 +514,43 @@ extension WaterfallCollectionView {
 }
 
 private extension WaterfallCollectionView.Coordinator {
+    @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
+        guard let collectionView, let layout else { return }
+        switch gesture.state {
+        case .began:
+            guard pendingContentCommitGeneration == nil, pendingResetGeneration == nil,
+                  collectionView.refreshControl?.isRefreshing != true,
+                  !collectionView.isDragging, !collectionView.isDecelerating
+            else { return }
+            pinchAnchor = layout.pinchAnchor(at: gesture.location(in: collectionView))
+            if pinchAnchor != nil { cancelScheduledScrollRestore() }
+        case .changed:
+            guard let pinchAnchor, pendingContentCommitGeneration == nil else { return }
+            let density = WaterfallDensity(width: collectionView.bounds.width)
+            let offset = density.adjustedOffset(from: layout.columnOffset, scale: gesture.scale)
+            guard offset != layout.columnOffset else { return }
+            pendingMeasuredHeights.removeAll()
+            layout.reflow(columnOffset: offset, anchor: pinchAnchor)
+            gesture.scale = 1
+        case .ended, .cancelled, .failed:
+            guard pinchAnchor != nil else { return }
+            pinchAnchor = nil
+            if parent.columnOffset != layout.columnOffset {
+                parent.columnOffset = layout.columnOffset
+            }
+            // Tracking can stay active until UIKit finishes delivering the last touch.
+            DispatchQueue.main.async { [weak self, weak collectionView] in
+                guard let self, let collectionView else { return }
+                self.scrollingDidEnd()
+                self.flushMeasuredHeightsIfPossible()
+                self.fetchMoreIfNeeded(in: collectionView)
+            }
+        default: break
+        }
+    }
+
     func configure(
         cell: WaterfallHostingCell,
-        at indexPath: IndexPath,
         itemIdentifier: WaterfallItemID
     ) {
         let measurementGeneration = measurementGenerations[itemIdentifier, default: 0]
@@ -523,10 +571,6 @@ private extension WaterfallCollectionView.Coordinator {
                 cell.contentConfiguration = nil
                 return
             }
-            let itemWidth =
-                layout?.layoutAttributesForItem(at: indexPath)?.size.width
-                ?? layout?.currentItemWidth
-                ?? Defaults.ImageSize.rowW * 2
             let setting = parent.setting
             let environment = environment
             let contextMenuConfiguration = parent.galleryContextMenuConfiguration
@@ -537,21 +581,17 @@ private extension WaterfallCollectionView.Coordinator {
             }
 
             cell.contentConfiguration = UIHostingConfiguration {
-                GalleryThumbnailCell(
-                    gallery: gallery,
-                    setting: setting,
-                    availableWidth: itemWidth,
-                    informationHeight: GalleryThumbnailCell.informationHeight(
+                // Existing cells survive rotations and density changes; use the live layout width.
+                GeometryReader { proxy in
+                    GalleryThumbnailCell(
                         gallery: gallery,
                         setting: setting,
-                        availableWidth: itemWidth,
+                        availableWidth: max(1, proxy.size.width),
                         presentation: presentation,
+                        actions: actions,
                         translateAction: translateAction
-                    ),
-                    presentation: presentation,
-                    actions: actions,
-                    translateAction: translateAction
-                )
+                    )
+                }
                 .multilineTextAlignment(.leading)
                 .galleryContextMenu(gallery: gallery, actions: actions)
                 .environment(\.colorScheme, environment.colorScheme)
@@ -687,7 +727,8 @@ private extension WaterfallCollectionView.Coordinator {
 
         let loadingStateChanged = loadingState != parent.loadingState
         let contentChanged: Bool
-        if settingSignature != .init(setting: parent.setting)
+        if layout?.columnOffset != parent.columnOffset
+            || settingSignature != .init(setting: parent.setting)
             || environment != parent.hostEnvironment
             || translationRevision != parent.translationRevision
             || datasetIdentity != parent.datasetIdentity
@@ -835,7 +876,7 @@ private extension WaterfallCollectionView.Coordinator {
     }
 
     func fetchMoreIfNeeded(in collectionView: UICollectionView) {
-        guard deferredContentParent == nil,
+        guard pinchAnchor == nil, deferredContentParent == nil,
               pendingContentCommitGeneration == nil,
               parent.loadingState == .idle,
               parent.pageNumber?.hasNextPage() == true,
@@ -981,24 +1022,12 @@ private extension WaterfallCollectionView.Coordinator {
             attributes.frame.minY
             + anchor.offsetFromVisibleTop
             - collectionView.adjustedContentInset.top
-        let minimumOffset = -collectionView.adjustedContentInset.top
-        let maximumOffset = max(
-            minimumOffset,
-            collectionView.contentSize.height
-                - collectionView.bounds.height
-                + collectionView.adjustedContentInset.bottom
-        )
-        collectionView.setContentOffset(
-            CGPoint(
-                x: collectionView.contentOffset.x,
-                y: min(max(proposedOffset, minimumOffset), maximumOffset)
-            ),
-            animated: false
-        )
+        layout.setClampedOffset(proposedOffset)
     }
 
     func isActivelyScrolling(_ collectionView: UICollectionView) -> Bool {
-        collectionView.isTracking
+        pinchAnchor != nil
+            || collectionView.isTracking
             || collectionView.isDragging
             || collectionView.isDecelerating
     }
@@ -1270,12 +1299,14 @@ private struct WaterfallHostEnvironment: Equatable {
 }
 
 private struct WaterfallSettingSignature: Equatable {
+    let displayMode: ListDisplayMode
     let showsTagsInList: Bool
     let listTagsNumberMaximum: Int
     let showsImagesInTags: Bool
     let translatesTags: Bool
 
     init(setting: Setting) {
+        displayMode = setting.listDisplayMode
         showsTagsInList = setting.showsTagsInList
         listTagsNumberMaximum = setting.listTagsNumberMaximum
         showsImagesInTags = setting.showsImagesInTags
@@ -1521,7 +1552,84 @@ enum WaterfallLayoutCalculator {
     }
 }
 
+struct WaterfallDensity {
+    let width: CGFloat
+
+    private var preferred: Int {
+        switch width {
+        case ..<540: return 2
+        case ..<720: return 3
+        case ..<960: return 4
+        case ..<1200: return 5
+        default: return 6
+        }
+    }
+
+    func count(offset: Int) -> Int {
+        let minimum = max(1, Int(ceil(width / 480)))
+        let maximum = max(minimum, min(9, Int((width - 20) / 118)))
+        return min(maximum, max(minimum, preferred + min(9, max(-9, offset))))
+    }
+
+    func adjustedOffset(from offset: Int, scale: CGFloat) -> Int {
+        guard scale < 0.83 || scale > 1.2 else { return offset }
+        let current = count(offset: offset)
+        let target = current + (scale < 1 ? 1 : -1)
+        return count(offset: target - preferred) == target ? target - preferred : offset
+    }
+}
+
+struct WaterfallPinchAnchor {
+    let item: WaterfallItemID
+    let fraction: CGFloat
+    let viewportY: CGFloat
+}
+
 final class WaterfallCollectionLayout: UICollectionViewLayout {
+    var columnOffset = 0
+
+    func pinchAnchor(at point: CGPoint) -> WaterfallPinchAnchor? {
+        guard let collectionView else { return nil }
+        // The midpoint often falls in a gutter. Use the nearest cover in that case.
+        let cells = collectionView.indexPathsForVisibleItems.compactMap { path -> UICollectionViewLayoutAttributes? in
+            guard case .gallery = itemIdentifier(at: path) else { return nil }
+            return layoutAttributesForItem(at: path)
+        }
+        func distance(_ frame: CGRect) -> CGFloat {
+            hypot(max(0, frame.minX - point.x, point.x - frame.maxX),
+                  max(0, frame.minY - point.y, point.y - frame.maxY))
+        }
+        guard let cell = cells.min(by: { distance($0.frame) < distance($1.frame) }),
+              let item = itemIdentifier(at: cell.indexPath), cell.frame.height > 0 else { return nil }
+        let y = min(cell.frame.maxY, max(cell.frame.minY, point.y))
+        return WaterfallPinchAnchor(
+            item: item, fraction: (y - cell.frame.minY) / cell.frame.height,
+            viewportY: y - collectionView.contentOffset.y
+        )
+    }
+
+    func reflow(columnOffset: Int, anchor: WaterfallPinchAnchor) {
+        guard let collectionView, let path = indexPath(for: anchor.item) else { return }
+        UIView.performWithoutAnimation {
+            self.columnOffset = columnOffset
+            invalidateLayout()
+            collectionView.layoutIfNeeded()
+            guard let frame = layoutAttributesForItem(at: path)?.frame else { return }
+            setClampedOffset(frame.minY + frame.height * anchor.fraction - anchor.viewportY)
+            collectionView.layoutIfNeeded()
+        }
+    }
+
+    func setClampedOffset(_ offset: CGFloat) {
+        guard let collectionView else { return }
+        let insets = collectionView.adjustedContentInset
+        let maximum = collectionView.contentSize.height - collectionView.bounds.height + insets.bottom
+        collectionView.setContentOffset(
+            CGPoint(x: collectionView.contentOffset.x, y: max(-insets.top, min(offset, maximum))),
+            animated: false
+        )
+    }
+
     private static let spatialBucketHeight: CGFloat = 512
 
     private var itemIdentifiers = [WaterfallItemID]()
@@ -1680,7 +1788,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         guard let collectionView else { return }
 
         let bounds = collectionView.bounds
-        let columnCount = Self.columnCount(for: bounds, collectionView: collectionView)
+        let columnCount = WaterfallDensity(width: bounds.width).count(offset: columnOffset)
         let sectionInsets = Self.sectionInsets(for: bounds)
         let displayScale = max(collectionView.traitCollection.displayScale, 1)
         let geometryChanged =
@@ -1855,10 +1963,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
         guard let collectionView else { return false }
         return abs(collectionView.bounds.width - newBounds.width) > 0.5
-            || lastColumnCount != Self.columnCount(
-                for: newBounds,
-                collectionView: collectionView
-            )
+            || lastColumnCount != WaterfallDensity(width: newBounds.width).count(offset: columnOffset)
     }
 
     override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
@@ -1876,21 +1981,6 @@ private extension WaterfallCollectionLayout {
 
     static func isWidePad(bounds: CGRect) -> Bool {
         UIDevice.current.userInterfaceIdiom == .pad && bounds.width >= 744
-    }
-
-    static func columnCount(
-        for bounds: CGRect,
-        collectionView: UICollectionView
-    ) -> Int {
-        guard isWidePad(bounds: bounds) else { return 2 }
-        let orientation = collectionView.window?
-            .windowScene?
-            .effectiveGeometry
-            .interfaceOrientation
-        let isLandscape = orientation.map {
-            [.landscapeLeft, .landscapeRight].contains($0)
-        } ?? false
-        return isLandscape ? 5 : 4
     }
 
     static func sectionInsets(for bounds: CGRect) -> UIEdgeInsets {

@@ -14,162 +14,10 @@ internal enum L10n {
     internal enum App {
       /// Copyright © 2025 EhPanda Team
       internal static let copyright = L10n.tr("Constant", "app.copyright", fallback: "Copyright © 2025 EhPanda Team")
-      internal enum Acknowledgement {
-        internal enum Link {
-          /// https://github.com/rebeloper/AlertKit
-          internal static let alertKit = L10n.tr("Constant", "app.acknowledgement.link.alertKit", fallback: "https://github.com/rebeloper/AlertKit")
-          /// https://github.com/Co2333/Colorful
-          internal static let colorful = L10n.tr("Constant", "app.acknowledgement.link.colorful", fallback: "https://github.com/Co2333/Colorful")
-          /// https://github.com/EhTagTranslation/Database
-          internal static let ehTagTranslationDatabase = L10n.tr("Constant", "app.acknowledgement.link.ehTagTranslationDatabase", fallback: "https://github.com/EhTagTranslation/Database")
-          /// https://github.com/markrenaud/FilePicker
-          internal static let filePicker = L10n.tr("Constant", "app.acknowledgement.link.filePicker", fallback: "https://github.com/markrenaud/FilePicker")
-          /// https://github.com/tid-kijyun/Kanna
-          internal static let kanna = L10n.tr("Constant", "app.acknowledgement.link.kanna", fallback: "https://github.com/tid-kijyun/Kanna")
-          /// https://github.com/onevcat/Kingfisher
-          internal static let kingfisher = L10n.tr("Constant", "app.acknowledgement.link.kingfisher", fallback: "https://github.com/onevcat/Kingfisher")
-          /// https://github.com/SFSafeSymbols/SFSafeSymbols
-          internal static let sfSafeSymbols = L10n.tr("Constant", "app.acknowledgement.link.sfSafeSymbols", fallback: "https://github.com/SFSafeSymbols/SFSafeSymbols")
-          /// https://github.com/gonzalezreal/SwiftCommonMark
-          internal static let swiftCommonMark = L10n.tr("Constant", "app.acknowledgement.link.swiftCommonMark", fallback: "https://github.com/gonzalezreal/SwiftCommonMark")
-          /// https://github.com/SwiftGen/SwiftGen
-          internal static let swiftGen = L10n.tr("Constant", "app.acknowledgement.link.swiftGen", fallback: "https://github.com/SwiftGen/SwiftGen")
-          /// https://github.com/pointfreeco/swiftui-navigation
-          internal static let swiftUINavigation = L10n.tr("Constant", "app.acknowledgement.link.swiftUINavigation", fallback: "https://github.com/pointfreeco/swiftui-navigation")
-          /// https://github.com/SwiftyBeaver/SwiftyBeaver
-          internal static let swiftyBeaver = L10n.tr("Constant", "app.acknowledgement.link.swiftyBeaver", fallback: "https://github.com/SwiftyBeaver/SwiftyBeaver")
-          /// https://github.com/ddddxxx/SwiftyOpenCC
-          internal static let swiftyOpenCC = L10n.tr("Constant", "app.acknowledgement.link.swiftyOpenCC", fallback: "https://github.com/ddddxxx/SwiftyOpenCC")
-          /// https://github.com/pointfreeco/swift-composable-architecture
-          internal static let tca = L10n.tr("Constant", "app.acknowledgement.link.tca", fallback: "https://github.com/pointfreeco/swift-composable-architecture")
-          /// https://github.com/honkmaster/TTProgressHUD
-          internal static let ttProgressHUD = L10n.tr("Constant", "app.acknowledgement.link.ttProgressHUD", fallback: "https://github.com/honkmaster/TTProgressHUD")
-          /// https://github.com/jathu/UIImageColors
-          internal static let uiImageColors = L10n.tr("Constant", "app.acknowledgement.link.uiImageColors", fallback: "https://github.com/jathu/UIImageColors")
-        }
-        internal enum Text {
-          /// AlertKit
-          internal static let alertKit = L10n.tr("Constant", "app.acknowledgement.text.alertKit", fallback: "AlertKit")
-          /// Colorful
-          internal static let colorful = L10n.tr("Constant", "app.acknowledgement.text.colorful", fallback: "Colorful")
-          /// EhTagTranslation/Database
-          internal static let ehTagTranslationDatabase = L10n.tr("Constant", "app.acknowledgement.text.ehTagTranslationDatabase", fallback: "EhTagTranslation/Database")
-          /// FilePicker
-          internal static let filePicker = L10n.tr("Constant", "app.acknowledgement.text.filePicker", fallback: "FilePicker")
-          /// Kanna
-          internal static let kanna = L10n.tr("Constant", "app.acknowledgement.text.kanna", fallback: "Kanna")
-          /// Kingfisher
-          internal static let kingfisher = L10n.tr("Constant", "app.acknowledgement.text.kingfisher", fallback: "Kingfisher")
-          /// SFSafeSymbols
-          internal static let sfSafeSymbols = L10n.tr("Constant", "app.acknowledgement.text.sfSafeSymbols", fallback: "SFSafeSymbols")
-          /// SwiftCommonMark
-          internal static let swiftCommonMark = L10n.tr("Constant", "app.acknowledgement.text.swiftCommonMark", fallback: "SwiftCommonMark")
-          /// SwiftGen
-          internal static let swiftGen = L10n.tr("Constant", "app.acknowledgement.text.swiftGen", fallback: "SwiftGen")
-          /// SwiftUI Navigation
-          internal static let swiftUINavigation = L10n.tr("Constant", "app.acknowledgement.text.swiftUINavigation", fallback: "SwiftUI Navigation")
-          /// SwiftyBeaver
-          internal static let swiftyBeaver = L10n.tr("Constant", "app.acknowledgement.text.swiftyBeaver", fallback: "SwiftyBeaver")
-          /// SwiftyOpenCC
-          internal static let swiftyOpenCC = L10n.tr("Constant", "app.acknowledgement.text.swiftyOpenCC", fallback: "SwiftyOpenCC")
-          /// The Composable Architecture
-          internal static let tca = L10n.tr("Constant", "app.acknowledgement.text.tca", fallback: "The Composable Architecture")
-          /// TTProgressHUD
-          internal static let ttProgressHUD = L10n.tr("Constant", "app.acknowledgement.text.ttProgressHUD", fallback: "TTProgressHUD")
-          /// UIImageColors
-          internal static let uiImageColors = L10n.tr("Constant", "app.acknowledgement.text.uiImageColors", fallback: "UIImageColors")
-        }
-      }
-      internal enum CodeLevelContributor {
-        internal enum Link {
-          /// https://github.com/aalberrty
-          internal static let aalberrty = L10n.tr("Constant", "app.code_level_contributor.link.aalberrty", fallback: "https://github.com/aalberrty")
-          /// https://github.com/chihchy
-          internal static let chihchy = L10n.tr("Constant", "app.code_level_contributor.link.chihchy", fallback: "https://github.com/chihchy")
-          /// https://github.com/Jimmy-Prime
-          internal static let jimmyPrime = L10n.tr("Constant", "app.code_level_contributor.link.Jimmy-Prime", fallback: "https://github.com/Jimmy-Prime")
-          /// https://github.com/vvbbnn00
-          internal static let vvbbnn00 = L10n.tr("Constant", "app.code_level_contributor.link.vvbbnn00", fallback: "https://github.com/vvbbnn00")
-          /// https://github.com/xioxin
-          internal static let xioxin = L10n.tr("Constant", "app.code_level_contributor.link.xioxin", fallback: "https://github.com/xioxin")
-        }
-        internal enum Text {
-          /// Zack Asahina
-          internal static let aalberrty = L10n.tr("Constant", "app.code_level_contributor.text.aalberrty", fallback: "Zack Asahina")
-          /// Chihchy
-          internal static let chihchy = L10n.tr("Constant", "app.code_level_contributor.text.chihchy", fallback: "Chihchy")
-          /// Jimmy Prime
-          internal static let jimmyPrime = L10n.tr("Constant", "app.code_level_contributor.text.Jimmy-Prime", fallback: "Jimmy Prime")
-          /// vvbbnn00
-          internal static let vvbbnn00 = L10n.tr("Constant", "app.code_level_contributor.text.vvbbnn00", fallback: "vvbbnn00")
-          /// xioxin
-          internal static let xioxin = L10n.tr("Constant", "app.code_level_contributor.text.xioxin", fallback: "xioxin")
-        }
-      }
       internal enum Contact {
         internal enum Link {
-          /// altstore://source?url=https://github.com/EhPanda-Team/EhPanda/raw/main/AltStore.json
-          internal static let altStore = L10n.tr("Constant", "app.contact.link.altStore", fallback: "altstore://source?url=https://github.com/EhPanda-Team/EhPanda/raw/main/AltStore.json")
-          /// https://discord.gg/BSBE9FCBTq
-          internal static let discord = L10n.tr("Constant", "app.contact.link.discord", fallback: "https://discord.gg/BSBE9FCBTq")
-          /// https://github.com/EhPanda-Team/EhPanda
-          internal static let gitHub = L10n.tr("Constant", "app.contact.link.gitHub", fallback: "https://github.com/EhPanda-Team/EhPanda")
-          /// https://t.me/ehpanda
-          internal static let telegram = L10n.tr("Constant", "app.contact.link.telegram", fallback: "https://t.me/ehpanda")
-          /// https://ehpanda.app
-          internal static let website = L10n.tr("Constant", "app.contact.link.website", fallback: "https://ehpanda.app")
-        }
-        internal enum Text {
-          /// Discord
-          internal static let discord = L10n.tr("Constant", "app.contact.text.discord", fallback: "Discord")
-          /// GitHub
-          internal static let gitHub = L10n.tr("Constant", "app.contact.text.gitHub", fallback: "GitHub")
-          /// Telegram
-          internal static let telegram = L10n.tr("Constant", "app.contact.text.telegram", fallback: "Telegram")
-        }
-      }
-      internal enum SpecialThanks {
-        internal enum Link {
-          /// https://github.com/caxerx
-          internal static let caxerx = L10n.tr("Constant", "app.special_thanks.link.caxerx", fallback: "https://github.com/caxerx")
-          /// https://github.com/honjow
-          internal static let honjow = L10n.tr("Constant", "app.special_thanks.link.honjow", fallback: "https://github.com/honjow")
-          /// 
-          internal static let luminescentYq = L10n.tr("Constant", "app.special_thanks.link.luminescent_yq", fallback: "")
-          /// https://github.com/taylorlannister
-          internal static let taylorlannister = L10n.tr("Constant", "app.special_thanks.link.taylorlannister", fallback: "https://github.com/taylorlannister")
-        }
-        internal enum Text {
-          /// caxerx
-          internal static let caxerx = L10n.tr("Constant", "app.special_thanks.text.caxerx", fallback: "caxerx")
-          /// honjow
-          internal static let honjow = L10n.tr("Constant", "app.special_thanks.text.honjow", fallback: "honjow")
-          /// Luminescent_yq
-          internal static let luminescentYq = L10n.tr("Constant", "app.special_thanks.text.luminescent_yq", fallback: "Luminescent_yq")
-          /// taylorlannister
-          internal static let taylorlannister = L10n.tr("Constant", "app.special_thanks.text.taylorlannister", fallback: "taylorlannister")
-        }
-      }
-      internal enum TranslationContributor {
-        internal enum Link {
-          /// https://github.com/caxerx
-          internal static let caxerx = L10n.tr("Constant", "app.translation_contributor.link.caxerx", fallback: "https://github.com/caxerx")
-          /// https://github.com/Nebulosa-Cat
-          internal static let nebulosaCat = L10n.tr("Constant", "app.translation_contributor.link.nebulosa-cat", fallback: "https://github.com/Nebulosa-Cat")
-          /// https://github.com/NeKoOuO
-          internal static let neKoOuO = L10n.tr("Constant", "app.translation_contributor.link.NeKoOuO", fallback: "https://github.com/NeKoOuO")
-          /// https://github.com/PaulHaeussler
-          internal static let paulHaeussler = L10n.tr("Constant", "app.translation_contributor.link.paulHaeussler", fallback: "https://github.com/PaulHaeussler")
-        }
-        internal enum Text {
-          /// caxerx
-          internal static let caxerx = L10n.tr("Constant", "app.translation_contributor.text.caxerx", fallback: "caxerx")
-          /// 雲豹 ΦωΦ
-          internal static let nebulosaCat = L10n.tr("Constant", "app.translation_contributor.text.nebulosa-cat", fallback: "雲豹 ΦωΦ")
-          /// ɴᴇᴋᴏ
-          internal static let neKoOuO = L10n.tr("Constant", "app.translation_contributor.text.NeKoOuO", fallback: "ɴᴇᴋᴏ")
-          /// PaulHaeussler
-          internal static let paulHaeussler = L10n.tr("Constant", "app.translation_contributor.text.paulHaeussler", fallback: "PaulHaeussler")
+          /// https://github.com/zjq9714/EhPanda
+          internal static let gitHub = L10n.tr("Constant", "app.contact.link.gitHub", fallback: "https://github.com/zjq9714/EhPanda")
         }
       }
     }
@@ -195,8 +43,8 @@ internal enum L10n {
     internal static let nsPhotoLibraryAddUsageDescription = L10n.tr("InfoPlist", "NSPhotoLibraryAddUsageDescription", fallback: "We need this permission to save images to your photo library.")
   }
   internal enum Localizable {
-    /// Downloads
-    internal static let cache = L10n.tr("Localizable", "Cache", fallback: "Downloads")
+    /// Library
+    internal static let cache = L10n.tr("Localizable", "Cache", fallback: "Library")
     /// Continue Reading
     internal static let continueReading = L10n.tr("Localizable", "Continue Reading", fallback: "Continue Reading")
     /// Continue reading a recent gallery in EhPanda.
@@ -217,8 +65,8 @@ internal enum L10n {
     internal static let navigate = L10n.tr("Localizable", "Navigate", fallback: "Navigate")
     /// Open a section in EhPanda.
     internal static let openASectionInEhPanda = L10n.tr("Localizable", "Open a section in EhPanda.", fallback: "Open a section in EhPanda.")
-    /// Open Downloads
-    internal static let openCache = L10n.tr("Localizable", "Open Cache", fallback: "Open Downloads")
+    /// Open Library
+    internal static let openCache = L10n.tr("Localizable", "Open Cache", fallback: "Open Library")
     /// Open Gallery
     internal static let openGallery = L10n.tr("Localizable", "Open Gallery", fallback: "Open Gallery")
     /// Open in New Window
@@ -256,18 +104,12 @@ internal enum L10n {
     /// There is no recent gallery to continue.
     internal static let thereIsNoRecentGalleryToContinue = L10n.tr("Localizable", "There is no recent gallery to continue.", fallback: "There is no recent gallery to continue.")
     internal enum AboutView {
-      internal enum Button {
-        /// AltStore source
-        internal static let altStoreSource = L10n.tr("Localizable", "about_view.button.altStore_source", fallback: "AltStore source")
-        /// Website
-        internal static let website = L10n.tr("Localizable", "about_view.button.website", fallback: "Website")
-      }
       internal enum Section {
         internal enum Title {
-          /// Acknowledgements
-          internal static let acknowledgements = L10n.tr("Localizable", "about_view.section.title.acknowledgements", fallback: "Acknowledgements")
-          /// Code-level contributors
-          internal static let codeLevelContributors = L10n.tr("Localizable", "about_view.section.title.code_level_contributors", fallback: "Code-level contributors")
+          /// Libraries and tools
+          internal static let acknowledgements = L10n.tr("Localizable", "about_view.section.title.acknowledgements", fallback: "Libraries and tools")
+          /// Code contributors
+          internal static let codeLevelContributors = L10n.tr("Localizable", "about_view.section.title.code_level_contributors", fallback: "Code contributors")
           /// Special thanks
           internal static let specialThanks = L10n.tr("Localizable", "about_view.section.title.special_thanks", fallback: "Special thanks")
           /// Translation contributors
@@ -277,6 +119,8 @@ internal enum L10n {
       internal enum Title {
         /// EhPanda
         internal static let ehPanda = L10n.tr("Localizable", "about_view.title.ehPanda", fallback: "EhPanda")
+        /// Legacy credits
+        internal static let legacyCredits = L10n.tr("Localizable", "about_view.title.legacy_credits", fallback: "Legacy credits")
         /// Version
         internal static let version = L10n.tr("Localizable", "about_view.title.version", fallback: "Version")
       }
@@ -352,6 +196,244 @@ internal enum L10n {
         /// Archives
         internal static let archives = L10n.tr("Localizable", "archives_view.title.archives", fallback: "Archives")
       }
+    }
+    internal enum Beta {
+      /// New Smart Group
+      internal static let addSmart = L10n.tr("Localizable", "beta.add_smart", fallback: "New Smart Group")
+      /// Advanced
+      internal static let advanced = L10n.tr("Localizable", "beta.advanced", fallback: "Advanced")
+      /// Keep Screen Awake
+      internal static let awake = L10n.tr("Localizable", "beta.awake", fallback: "Keep Screen Awake")
+      /// Show Back Cover Separately
+      internal static let back = L10n.tr("Localizable", "beta.back", fallback: "Show Back Cover Separately")
+      /// Sort by Loaded Page
+      internal static let batch = L10n.tr("Localizable", "beta.batch", fallback: "Sort by Loaded Page")
+      /// Before
+      internal static let before = L10n.tr("Localizable", "beta.before", fallback: "Before")
+      /// This Book
+      internal static let book = L10n.tr("Localizable", "beta.book", fallback: "This Book")
+      /// Browsing & Search
+      internal static let browse = L10n.tr("Localizable", "beta.browse", fallback: "Browsing & Search")
+      /// Check Library
+      internal static let check = L10n.tr("Localizable", "beta.check", fallback: "Check Library")
+      /// Clear Browsing History
+      internal static let clearBrowsing = L10n.tr("Localizable", "beta.clear_browsing", fallback: "Clear Browsing History")
+      /// Clear Search History
+      internal static let clearSearch = L10n.tr("Localizable", "beta.clear_search", fallback: "Clear Search History")
+      /// Books
+      internal static let comics = L10n.tr("Localizable", "beta.comics", fallback: "Books")
+      /// Add Condition
+      internal static let condition = L10n.tr("Localizable", "beta.condition", fallback: "Add Condition")
+      /// Contains
+      internal static let contains = L10n.tr("Localizable", "beta.contains", fallback: "Contains")
+      /// Trim White Margins
+      internal static let crop = L10n.tr("Localizable", "beta.crop", fallback: "Trim White Margins")
+      /// Damaged Images
+      internal static let damaged = L10n.tr("Localizable", "beta.damaged", fallback: "Damaged Images")
+      /// Library & Downloads
+      internal static let downloads = L10n.tr("Localizable", "beta.downloads", fallback: "Library & Downloads")
+      /// Duplicate Books
+      internal static let duplicates = L10n.tr("Localizable", "beta.duplicates", fallback: "Duplicate Books")
+      /// Edit Smart Group
+      internal static let editSmart = L10n.tr("Localizable", "beta.edit_smart", fallback: "Edit Smart Group")
+      /// Edit Tag
+      internal static let editTag = L10n.tr("Localizable", "beta.edit_tag", fallback: "Edit Tag")
+      /// End of Book
+      internal static let end = L10n.tr("Localizable", "beta.end", fallback: "End of Book")
+      /// Exact Match
+      internal static let exact = L10n.tr("Localizable", "beta.exact", fallback: "Exact Match")
+      /// Exclude
+      internal static let exclude = L10n.tr("Localizable", "beta.exclude", fallback: "Exclude")
+      /// Failed Pages
+      internal static let failedPages = L10n.tr("Localizable", "beta.failed_pages", fallback: "Failed Pages")
+      /// Search Favorites Online
+      internal static let favorites = L10n.tr("Localizable", "beta.favorites", fallback: "Search Favorites Online")
+      /// Use Global Settings
+      internal static let follow = L10n.tr("Localizable", "beta.follow", fallback: "Use Global Settings")
+      /// Full Check
+      internal static let full = L10n.tr("Localizable", "beta.full", fallback: "Full Check")
+      /// Gestures
+      internal static let gestures = L10n.tr("Localizable", "beta.gestures", fallback: "Gestures")
+      /// Global
+      internal static let global = L10n.tr("Localizable", "beta.global", fallback: "Global")
+      /// Group by
+      internal static let groupBy = L10n.tr("Localizable", "beta.group_by", fallback: "Group by")
+      /// Groups
+      internal static let groups = L10n.tr("Localizable", "beta.groups", fallback: "Groups")
+      /// With Bookmarks
+      internal static let has = L10n.tr("Localizable", "beta.has", fallback: "With Bookmarks")
+      /// Icon
+      internal static let icon = L10n.tr("Localizable", "beta.icon", fallback: "Icon")
+      /// Include
+      internal static let include = L10n.tr("Localizable", "beta.include", fallback: "Include")
+      /// Interrupted
+      internal static let interrupted = L10n.tr("Localizable", "beta.interrupted", fallback: "Interrupted")
+      /// Search Local Library
+      internal static let library = L10n.tr("Localizable", "beta.library", fallback: "Search Local Library")
+      /// Open the book to refresh its page links.
+      internal static let libraryError = L10n.tr("Localizable", "beta.library_error", fallback: "Open the book to refresh its page links.")
+      /// Light
+      internal static let light = L10n.tr("Localizable", "beta.light", fallback: "Light")
+      /// Sort loaded results
+      internal static let loadedSort = L10n.tr("Localizable", "beta.loaded_sort", fallback: "Sort loaded results")
+      /// Filter locally
+      internal static let local = L10n.tr("Localizable", "beta.local", fallback: "Filter locally")
+      /// Manage Searches
+      internal static let manage = L10n.tr("Localizable", "beta.manage", fallback: "Manage Searches")
+      /// Paused Manually
+      internal static let manual = L10n.tr("Localizable", "beta.manual", fallback: "Paused Manually")
+      /// Match All
+      internal static let matchAll = L10n.tr("Localizable", "beta.match_all", fallback: "Match All")
+      /// Match Any
+      internal static let matchAny = L10n.tr("Localizable", "beta.match_any", fallback: "Match Any")
+      /// %d matches
+      internal static func matches(_ p1: Int) -> String {
+        return L10n.tr("Localizable", "beta.matches", p1, fallback: "%d matches")
+      }
+      /// Missing Pages
+      internal static let missing = L10n.tr("Localizable", "beta.missing", fallback: "Missing Pages")
+      /// Next Book
+      internal static let next = L10n.tr("Localizable", "beta.next", fallback: "Next Book")
+      /// Search online
+      internal static let online = L10n.tr("Localizable", "beta.online", fallback: "Search online")
+      /// Site order
+      internal static let original = L10n.tr("Localizable", "beta.original", fallback: "Site order")
+      /// Background
+      internal static let paper = L10n.tr("Localizable", "beta.paper", fallback: "Background")
+      /// Pin
+      internal static let pin = L10n.tr("Localizable", "beta.pin", fallback: "Pin")
+      /// Pinned Searches
+      internal static let pinned = L10n.tr("Localizable", "beta.pinned", fallback: "Pinned Searches")
+      /// Previous Book
+      internal static let previous = L10n.tr("Localizable", "beta.previous", fallback: "Previous Book")
+      /// Move to Front
+      internal static let priority = L10n.tr("Localizable", "beta.priority", fallback: "Move to Front")
+      /// Privacy & Security
+      internal static let privacy = L10n.tr("Localizable", "beta.privacy", fallback: "Privacy & Security")
+      /// Quick Check
+      internal static let quick = L10n.tr("Localizable", "beta.quick", fallback: "Quick Check")
+      /// Added in the Last 7 Days
+      internal static let recent = L10n.tr("Localizable", "beta.recent", fallback: "Added in the Last 7 Days")
+      /// %d pages left
+      internal static func remaining(_ p1: Int) -> String {
+        return L10n.tr("Localizable", "beta.remaining", p1, fallback: "%d pages left")
+      }
+      /// Download Missing Pages
+      internal static let repair = L10n.tr("Localizable", "beta.repair", fallback: "Download Missing Pages")
+      /// Resume incomplete downloads with valid links? Existing files will be kept.
+      internal static let repairNote = L10n.tr("Localizable", "beta.repair_note", fallback: "Resume incomplete downloads with valid links? Existing files will be kept.")
+      /// Retry This Page
+      internal static let retryPage = L10n.tr("Localizable", "beta.retry_page", fallback: "Retry This Page")
+      /// Back to Library
+      internal static let returnLibrary = L10n.tr("Localizable", "beta.return_library", fallback: "Back to Library")
+      /// Save Search
+      internal static let save = L10n.tr("Localizable", "beta.save", fallback: "Save Search")
+      /// Saved Searches
+      internal static let saved = L10n.tr("Localizable", "beta.saved", fallback: "Saved Searches")
+      /// Shift Page Pairs
+      internal static let shift = L10n.tr("Localizable", "beta.shift", fallback: "Shift Page Pairs")
+      /// Show Books
+      internal static let showBooks = L10n.tr("Localizable", "beta.show_books", fallback: "Show Books")
+      /// Since
+      internal static let since = L10n.tr("Localizable", "beta.since", fallback: "Since")
+      /// Smart Groups
+      internal static let smart = L10n.tr("Localizable", "beta.smart", fallback: "Smart Groups")
+      /// Show Wide Pages Separately
+      internal static let spread = L10n.tr("Localizable", "beta.spread", fallback: "Show Wide Pages Separately")
+      /// Standard
+      internal static let standard = L10n.tr("Localizable", "beta.standard", fallback: "Standard")
+      /// Reading Status
+      internal static let state = L10n.tr("Localizable", "beta.state", fallback: "Reading Status")
+      /// Swipe to Switch Books
+      internal static let swipeBook = L10n.tr("Localizable", "beta.swipe_book", fallback: "Swipe to Switch Books")
+      /// Raw Query
+      internal static let syntax = L10n.tr("Localizable", "beta.syntax", fallback: "Raw Query")
+      /// System Integration
+      internal static let system = L10n.tr("Localizable", "beta.system", fallback: "System Integration")
+      /// Color
+      internal static let tint = L10n.tr("Localizable", "beta.tint", fallback: "Color")
+      /// Unknown
+      internal static let unknown = L10n.tr("Localizable", "beta.unknown", fallback: "Unknown")
+      /// Unrecognized Folders
+      internal static let unknownFolder = L10n.tr("Localizable", "beta.unknown_folder", fallback: "Unrecognized Folders")
+      /// Unpin
+      internal static let unpin = L10n.tr("Localizable", "beta.unpin", fallback: "Unpin")
+      /// Waiting for Network
+      internal static let waiting = L10n.tr("Localizable", "beta.waiting", fallback: "Waiting for Network")
+      /// Search Watched Online
+      internal static let watched = L10n.tr("Localizable", "beta.watched", fallback: "Search Watched Online")
+      /// Wi-Fi Only
+      internal static let wifi = L10n.tr("Localizable", "beta.wifi", fallback: "Wi-Fi Only")
+    }
+    internal enum Books {
+      /// Add Bookmark
+      internal static let addBookmark = L10n.tr("Localizable", "books.add_bookmark", fallback: "Add Bookmark")
+      /// Recently Added
+      internal static let added = L10n.tr("Localizable", "books.added", fallback: "Recently Added")
+      /// All
+      internal static let all = L10n.tr("Localizable", "books.all", fallback: "All")
+      /// Continue · p. %d
+      internal static func atPage(_ p1: Int) -> String {
+        return L10n.tr("Localizable", "books.at_page", p1, fallback: "Continue · p. %d")
+      }
+      /// Automatic
+      internal static let automatic = L10n.tr("Localizable", "books.automatic", fallback: "Automatic")
+      /// Bookmarks
+      internal static let bookmarks = L10n.tr("Localizable", "books.bookmarks", fallback: "Bookmarks")
+      /// Show Less
+      internal static let collapse = L10n.tr("Localizable", "books.collapse", fallback: "Show Less")
+      /// Set Group Cover
+      internal static let cover = L10n.tr("Localizable", "books.cover", fallback: "Set Group Cover")
+      /// Covers
+      internal static let covers = L10n.tr("Localizable", "books.covers", fallback: "Covers")
+      /// Delete selected downloads?
+      internal static let deleteSelection = L10n.tr("Localizable", "books.delete_selection", fallback: "Delete selected downloads?")
+      /// Open Downloads in Reader
+      internal static let direct = L10n.tr("Localizable", "books.direct", fallback: "Open Downloads in Reader")
+      /// Customize Home
+      internal static let editHome = L10n.tr("Localizable", "books.edit_home", fallback: "Customize Home")
+      /// No matching galleries
+      internal static let empty = L10n.tr("Localizable", "books.empty", fallback: "No matching galleries")
+      /// Finished
+      internal static let finished = L10n.tr("Localizable", "books.finished", fallback: "Finished")
+      /// My Groups
+      internal static let groups = L10n.tr("Localizable", "books.groups", fallback: "My Groups")
+      /// Remove from Continue Reading
+      internal static let hide = L10n.tr("Localizable", "books.hide", fallback: "Remove from Continue Reading")
+      /// Go to Page
+      internal static let jump = L10n.tr("Localizable", "books.jump", fallback: "Go to Page")
+      /// Last Read
+      internal static let lastRead = L10n.tr("Localizable", "books.last_read", fallback: "Last Read")
+      /// Mark as Read
+      internal static let markRead = L10n.tr("Localizable", "books.mark_read", fallback: "Mark as Read")
+      /// Mark as Unread
+      internal static let markUnread = L10n.tr("Localizable", "books.mark_unread", fallback: "Mark as Unread")
+      /// Pages
+      internal static let overview = L10n.tr("Localizable", "books.overview", fallback: "Pages")
+      /// Reading
+      internal static let reading = L10n.tr("Localizable", "books.reading", fallback: "Reading")
+      /// Recently Downloaded
+      internal static let recent = L10n.tr("Localizable", "books.recent", fallback: "Recently Downloaded")
+      /// Remove Bookmark
+      internal static let removeBookmark = L10n.tr("Localizable", "books.remove_bookmark", fallback: "Remove Bookmark")
+      /// Read Again
+      internal static let restart = L10n.tr("Localizable", "books.restart", fallback: "Read Again")
+      /// Continue Reading
+      internal static let resume = L10n.tr("Localizable", "books.resume", fallback: "Continue Reading")
+      /// Could not save reading history or bookmarks.
+      internal static let saveError = L10n.tr("Localizable", "books.save_error", fallback: "Could not save reading history or bookmarks.")
+      /// Sort by
+      internal static let sort = L10n.tr("Localizable", "books.sort", fallback: "Sort by")
+      /// Start Reading
+      internal static let start = L10n.tr("Localizable", "books.start", fallback: "Start Reading")
+      /// Tags
+      internal static let tags = L10n.tr("Localizable", "books.tags", fallback: "Tags")
+      /// Download Tasks
+      internal static let tasks = L10n.tr("Localizable", "books.tasks", fallback: "Download Tasks")
+      /// Title
+      internal static let title = L10n.tr("Localizable", "books.title", fallback: "Title")
+      /// Unread
+      internal static let unread = L10n.tr("Localizable", "books.unread", fallback: "Unread")
     }
     internal enum CacheSettingView {
       internal enum Section {
@@ -457,8 +539,8 @@ internal enum L10n {
         internal static let resolving = L10n.tr("Localizable", "cache_view.status.resolving", fallback: "Resolving pages")
       }
       internal enum Title {
-        /// Downloads
-        internal static let cache = L10n.tr("Localizable", "cache_view.title.cache", fallback: "Downloads")
+        /// Library
+        internal static let cache = L10n.tr("Localizable", "cache_view.title.cache", fallback: "Library")
       }
       internal enum Value {
         /// %@ of %@ pages downloaded
@@ -541,8 +623,8 @@ internal enum L10n {
         internal static let reset = L10n.tr("Localizable", "confirmation_dialog.button.reset", fallback: "Reset")
       }
       internal enum Title {
-        /// Are you sure to clear?
-        internal static let clear = L10n.tr("Localizable", "confirmation_dialog.title.clear", fallback: "Are you sure to clear?")
+        /// Are you sure you want to clear this?
+        internal static let clear = L10n.tr("Localizable", "confirmation_dialog.title.clear", fallback: "Are you sure you want to clear this?")
         /// Are you sure to delete this item?
         internal static let delete = L10n.tr("Localizable", "confirmation_dialog.title.delete", fallback: "Are you sure to delete this item?")
         /// You will lose all your data in this app.
@@ -2311,10 +2393,34 @@ internal enum L10n {
           internal static let share = L10n.tr("Localizable", "reading_view.context_menu.button.share", fallback: "Share")
         }
       }
+      internal enum TextMode {
+        /// App Language
+        internal static let appLanguage = L10n.tr("Localizable", "reading_view.text_mode.app_language", fallback: "App Language")
+        /// Translating…
+        internal static let busy = L10n.tr("Localizable", "reading_view.text_mode.busy", fallback: "Translating…")
+        /// Translation failed. Tap to retry.
+        internal static let failed = L10n.tr("Localizable", "reading_view.text_mode.failed", fallback: "Translation failed. Tap to retry.")
+        /// Live Text
+        internal static let liveText = L10n.tr("Localizable", "reading_view.text_mode.live_text", fallback: "Live Text")
+        /// Text Mode
+        internal static let mode = L10n.tr("Localizable", "reading_view.text_mode.mode", fallback: "Text Mode")
+        /// No text recognized
+        internal static let noText = L10n.tr("Localizable", "reading_view.text_mode.no_text", fallback: "No text recognized")
+        /// Off
+        internal static let off = L10n.tr("Localizable", "reading_view.text_mode.off", fallback: "Off")
+        /// Already in the target language
+        internal static let sameLanguage = L10n.tr("Localizable", "reading_view.text_mode.same_language", fallback: "Already in the target language")
+        /// Translate To
+        internal static let target = L10n.tr("Localizable", "reading_view.text_mode.target", fallback: "Translate To")
+        /// Live Translation
+        internal static let translate = L10n.tr("Localizable", "reading_view.text_mode.translate", fallback: "Live Translation")
+        /// Language pair not supported
+        internal static let unsupported = L10n.tr("Localizable", "reading_view.text_mode.unsupported", fallback: "Language pair not supported")
+      }
       internal enum ToolbarItem {
         internal enum Button {
-          /// Reading setting
-          internal static let readingSetting = L10n.tr("Localizable", "reading_view.toolbar_item.button.reading_setting", fallback: "Reading setting")
+          /// Reading Settings
+          internal static let readingSetting = L10n.tr("Localizable", "reading_view.toolbar_item.button.reading_setting", fallback: "Reading Settings")
           /// Reload all images
           internal static let reloadAllImages = L10n.tr("Localizable", "reading_view.toolbar_item.button.reload_all_images", fallback: "Reload all images")
           /// Retry all failed images
@@ -2358,10 +2464,54 @@ internal enum L10n {
         }
       }
     }
+    internal enum Session {
+      /// By This Artist in Library
+      internal static let artistLibrary = L10n.tr("Localizable", "session.artist_library", fallback: "By This Artist in Library")
+      /// Clear Reading Statistics
+      internal static let clearStats = L10n.tr("Localizable", "session.clear_stats", fallback: "Clear Reading Statistics")
+      /// Clear Text Recognition & Translation Cache
+      internal static let clearTranslations = L10n.tr("Localizable", "session.clear_translations", fallback: "Clear Text Recognition & Translation Cache")
+      /// Copy Translation
+      internal static let copyTranslation = L10n.tr("Localizable", "session.copy_translation", fallback: "Copy Translation")
+      /// Day
+      internal static let day = L10n.tr("Localizable", "session.day", fallback: "Day")
+      /// Reading Time
+      internal static let duration = L10n.tr("Localizable", "session.duration", fallback: "Reading Time")
+      /// Previous Period
+      internal static let earlier = L10n.tr("Localizable", "session.earlier", fallback: "Previous Period")
+      /// Next Period
+      internal static let later = L10n.tr("Localizable", "session.later", fallback: "Next Period")
+      /// Month
+      internal static let month = L10n.tr("Localizable", "session.month", fallback: "Month")
+      /// No Pinned Groups
+      internal static let noGroups = L10n.tr("Localizable", "session.no_groups", fallback: "No Pinned Groups")
+      /// Applies to every window until you quit. History, progress, statistics and translation results aren’t saved. Bookmarks, downloads, favorites and normal image caching still work. This doesn’t hide activity from websites.
+      internal static let notice = L10n.tr("Localizable", "session.notice", fallback: "Applies to every window until you quit. History, progress, statistics and translation results aren’t saved. Bookmarks, downloads, favorites and normal image caching still work. This doesn’t hide activity from websites.")
+      /// Pages Read
+      internal static let pages = L10n.tr("Localizable", "session.pages", fallback: "Pages Read")
+      /// Pinned Groups
+      internal static let pinnedGroups = L10n.tr("Localizable", "session.pinned_groups", fallback: "Pinned Groups")
+      /// Private Browsing
+      internal static let privateMode = L10n.tr("Localizable", "session.private_mode", fallback: "Private Browsing")
+      /// Select
+      internal static let select = L10n.tr("Localizable", "session.select", fallback: "Select")
+      /// Show Original Page
+      internal static let showOriginal = L10n.tr("Localizable", "session.show_original", fallback: "Show Original Page")
+      /// Reading Statistics
+      internal static let statistics = L10n.tr("Localizable", "session.statistics", fallback: "Reading Statistics")
+      /// Longest Streak (Days)
+      internal static let streak = L10n.tr("Localizable", "session.streak", fallback: "Longest Streak (Days)")
+      /// Record Reading Activity
+      internal static let track = L10n.tr("Localizable", "session.track", fallback: "Record Reading Activity")
+      /// Only on this device, from the moment you turn this on. Private browsing is excluded. Each page counts once per day.
+      internal static let trackNotice = L10n.tr("Localizable", "session.track_notice", fallback: "Only on this device, from the moment you turn this on. Private browsing is excluded. Each page counts once per day.")
+      /// Week
+      internal static let week = L10n.tr("Localizable", "session.week", fallback: "Week")
+    }
     internal enum SettingView {
       internal enum Title {
-        /// Setting
-        internal static let setting = L10n.tr("Localizable", "setting_view.title.setting", fallback: "Setting")
+        /// Settings
+        internal static let setting = L10n.tr("Localizable", "setting_view.title.setting", fallback: "Settings")
       }
     }
     internal enum Struct {
@@ -2414,8 +2564,8 @@ internal enum L10n {
     }
     internal enum TabItem {
       internal enum Title {
-        /// Downloads
-        internal static let cache = L10n.tr("Localizable", "tab_item.title.cache", fallback: "Downloads")
+        /// Library
+        internal static let cache = L10n.tr("Localizable", "tab_item.title.cache", fallback: "Library")
         /// Favorites
         internal static let favorites = L10n.tr("Localizable", "tab_item.title.favorites", fallback: "Favorites")
         /// Home
@@ -2424,8 +2574,8 @@ internal enum L10n {
         internal static let more = L10n.tr("Localizable", "tab_item.title.more", fallback: "All")
         /// Search
         internal static let search = L10n.tr("Localizable", "tab_item.title.search", fallback: "Search")
-        /// Setting
-        internal static let setting = L10n.tr("Localizable", "tab_item.title.setting", fallback: "Setting")
+        /// Settings
+        internal static let setting = L10n.tr("Localizable", "tab_item.title.setting", fallback: "Settings")
       }
     }
     internal enum TagDetailView {
@@ -2440,12 +2590,24 @@ internal enum L10n {
     }
     internal enum ToolbarItem {
       internal enum Button {
+        /// Favorites Category
+        internal static let favoriteCategory = L10n.tr("Localizable", "toolbar_item.button.favorite_category", fallback: "Favorites Category")
         /// Filters
         internal static let filters = L10n.tr("Localizable", "toolbar_item.button.filters", fallback: "Filters")
         /// Jump page
         internal static let jumpPage = L10n.tr("Localizable", "toolbar_item.button.jump_page", fallback: "Jump page")
+        /// More Actions
+        internal static let more = L10n.tr("Localizable", "toolbar_item.button.more", fallback: "More Actions")
+        /// Open in Files
+        internal static let openInFiles = L10n.tr("Localizable", "toolbar_item.button.open_in_files", fallback: "Open in Files")
         /// Quick search
         internal static let quickSearch = L10n.tr("Localizable", "toolbar_item.button.quick_search", fallback: "Quick search")
+        /// Save Changes
+        internal static let saveChanges = L10n.tr("Localizable", "toolbar_item.button.save_changes", fallback: "Save Changes")
+        /// Time Range
+        internal static let timeRange = L10n.tr("Localizable", "toolbar_item.button.time_range", fallback: "Time Range")
+        /// Website Settings
+        internal static let websiteSettings = L10n.tr("Localizable", "toolbar_item.button.website_settings", fallback: "Website Settings")
       }
     }
     internal enum ToplistsView {

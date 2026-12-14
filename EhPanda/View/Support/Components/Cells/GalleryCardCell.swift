@@ -45,7 +45,7 @@ struct GalleryCardCell: View {
         usesAccessibilityLayout ? 16 : 20
     }
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: GalleryStyle.contentRadius, style: .continuous)
 
         ZStack {
             HStack(spacing: usesAccessibilityLayout ? 12 : 15) {
@@ -59,15 +59,14 @@ struct GalleryCardCell: View {
                     .resizable()
                     .scaledToFill()
                     .frame(width: coverWidth, height: coverHeight)
-                    .clipShape(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
+                    .overlay(alignment: .bottomLeading) { GalleryProgressOverlay(gallery: gallery) }
+                    .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
                 VStack(alignment: .leading, spacing: 8) {
                     Text(title)
                         .font(.title3.bold())
                         .lineLimit(usesAccessibilityLayout ? 5 : 4)
                     Spacer(minLength: 0)
-                    RatingView(rating: gallery.rating).foregroundColor(.yellow)
+                    GalleryMetadata(gallery: gallery)
                 }
             }
             .padding(.horizontal, horizontalPadding)
@@ -75,10 +74,7 @@ struct GalleryCardCell: View {
         }
         .frame(width: width, height: height)
         .contentShape(shape)
-        .background(.regularMaterial, in: shape)
-        .overlay {
-            shape.stroke(.primary.opacity(0.08), lineWidth: 0.5)
-        }
+        .background(Color(uiColor: .tertiarySystemFill), in: shape)
         .hoverEffect(.highlight)
     }
 }

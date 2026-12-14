@@ -5,6 +5,27 @@
 
 import SwiftUI
 
+extension View {
+    func appNavigationTitle(_ title: String, isRoot: Bool = false) -> some View {
+        modifier(AppNavigationTitle(title: title, isRoot: isRoot))
+    }
+}
+
+private struct AppNavigationTitle: ViewModifier {
+    @Environment(\.inSheet) private var inSheet
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    let title: String
+    let isRoot: Bool
+
+    func body(content: Content) -> some View {
+        let leading = DeviceUtil.isPad && !inSheet && sizeClass == .regular
+        content
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(isRoot && !inSheet && !leading ? .automatic : .inline)
+            .toolbarRole(leading ? .editor : .automatic)
+    }
+}
+
 struct CustomToolbarItem<Content: View>: ToolbarContent {
     private let placement: ToolbarItemPlacement
     private let tint: Color?
@@ -31,81 +52,82 @@ struct CustomToolbarItem<Content: View>: ToolbarContent {
 }
 
 struct ToolbarFeaturesMenu<Content: View>: View {
-    private let content: Content
-    private let symbolRenderingMode: SymbolRenderingMode
+    @ViewBuilder let content: () -> Content
 
-    init(symbolRenderingMode: SymbolRenderingMode = .monochrome, @ViewBuilder content: () -> Content) {
-        self.content = content()
-        self.symbolRenderingMode = symbolRenderingMode
+    var body: some View {
+        Menu(L10n.Localizable.ToolbarItem.Button.more, systemImage: "ellipsis", content: content)
+    }
+}
+
+struct GalleryDisplayPicker: View {
+    @Binding var mode: ListDisplayMode
+
+    private func icon(_ mode: ListDisplayMode) -> String {
+        switch mode {
+        case .detail: return "list.bullet.rectangle"
+        case .waterfall: return "rectangle.grid.2x2"
+        case .covers: return "square.grid.3x3"
+        }
     }
 
     var body: some View {
-        Menu {
-            content
+        Picker(selection: $mode) {
+            ForEach(ListDisplayMode.allCases) { option in
+                Label(option.value, systemImage: icon(option)).tag(option)
+            }
         } label: {
-            Image(systemSymbol: .ellipsisCircle)
-                .symbolRenderingMode(symbolRenderingMode)
+            Label(L10n.Localizable.AppearanceSettingView.Title.displayMode, systemImage: icon(mode))
         }
+        .accessibilityIdentifier("gallery.displayMode")
     }
 }
 
 struct FiltersButton: View {
-    private let hideText: Bool
-    private let action: () -> Void
-
-    init(hideText: Bool = false, action: @escaping () -> Void) {
-        self.hideText = hideText
-        self.action = action
-    }
+    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemSymbol: .line3HorizontalDecrease)
-            if !hideText {
-                Text(L10n.Localizable.ToolbarItem.Button.filters)
-            }
-        }
+        Button(L10n.Localizable.ToolbarItem.Button.filters, systemImage: "line.3.horizontal.decrease", action: action)
     }
 }
 
 struct QuickSearchButton: View {
-    private let hideText: Bool
-    private let action: () -> Void
+    let action: () -> Void
 
-    init(hideText: Bool = false, action: @escaping () -> Void) {
-        self.hideText = hideText
-        self.action = action
+    var body: some View {
+        Button(L10n.Localizable.Beta.manage, systemImage: "bookmark.square", action: action)
+    }
+}
+
+struct GallerySearchOrderPicker: View {
+    @Binding var selection: GallerySearchOrder
+
+    private func symbol(_ option: GallerySearchOrder) -> String {
+        switch option {
+        case .site: "globe"
+        case .rating: "star"
+        case .pages: "doc.on.doc"
+        case .title: "textformat"
+        }
     }
 
     var body: some View {
-        Button(action: action) {
-            Image(systemSymbol: .magnifyingglass)
-            if !hideText {
-                Text(L10n.Localizable.ToolbarItem.Button.quickSearch)
+        Picker(selection: $selection) {
+            ForEach(GallerySearchOrder.allCases, id: \.self) { option in
+                Label(option.label, systemImage: symbol(option)).tag(option)
             }
+        } label: {
+            Label(L10n.Localizable.Beta.batch, systemImage: "arrow.up.arrow.down")
         }
     }
 }
 
 struct JumpPageButton: View {
-    private let pageNumber: PageNumber
-    private let hideText: Bool
-    private let action: () -> Void
-
-    init(pageNumber: PageNumber, hideText: Bool = false, action: @escaping () -> Void) {
-        self.pageNumber = pageNumber
-        self.hideText = hideText
-        self.action = action
-    }
+    let pageNumber: PageNumber
+    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemSymbol: .arrowshapeBounceForward)
-            if !hideText {
-                Text(L10n.Localizable.ToolbarItem.Button.jumpPage)
-            }
-        }
-        .disabled(pageNumber.isSinglePage)
+        Button(L10n.Localizable.ToolbarItem.Button.jumpPage, systemImage: "arrowshape.bounce.forward", action: action)
+            .disabled(pageNumber.isSinglePage)
     }
 }
 
@@ -133,7 +155,7 @@ struct FavoritesIndexMenu: View {
                 }
             }
         } label: {
-            Image(systemSymbol: .dialLow)
+            Label(L10n.Localizable.ToolbarItem.Button.favoriteCategory, systemSymbol: .dialLow)
                 .symbolRenderingMode(.hierarchical)
         }
     }
@@ -161,7 +183,7 @@ struct ToplistsTypeMenu: View {
                 }
             }
         } label: {
-            Image(systemSymbol: .dialLow)
+            Label(L10n.Localizable.ToolbarItem.Button.timeRange, systemSymbol: .dialLow)
                 .symbolRenderingMode(.hierarchical)
         }
     }
@@ -189,7 +211,7 @@ struct SortOrderMenu: View {
                 }
             }
         } label: {
-            Image(systemSymbol: .arrowUpArrowDownCircle)
+            Label(L10n.Localizable.Books.sort, systemSymbol: .arrowUpArrowDown)
                 .symbolRenderingMode(.hierarchical)
         }
     }

@@ -77,7 +77,7 @@ struct GenericList: View {
                         await GalleryListRefresh.perform(fetchAction)
                     }
                 }
-            case .waterfall:
+            case .waterfall, .covers:
                 WaterfallList(
                     galleries: galleries, setting: setting,
                     translationRevision: translationRevision,
@@ -165,9 +165,6 @@ private struct DetailList: View {
                     actions: actions,
                     translateAction: translateAction
                 )
-                .contentShape(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                )
                 .galleryContextMenu(gallery: gallery, actions: actions)
                 .onTapGesture {
                     navigateAction?(gallery.id)
@@ -187,9 +184,9 @@ private struct DetailList: View {
                     )
                 }
                 .listRowInsets(
-                    .init(top: 6, leading: 16, bottom: 6, trailing: 16)
+                    .init(top: 12, leading: GalleryStyle.gutter, bottom: 12, trailing: GalleryStyle.gutter)
                 )
-                .listRowSeparator(.hidden)
+                .listRowSeparator(.visible, edges: .bottom)
                 .listRowBackground(Color.clear)
                 .onAppear {
                     if gallery == galleries.last,
@@ -212,7 +209,7 @@ private struct DetailList: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Color(uiColor: .systemBackground))
         // Preserve the list behind the translucent keyboard, including its dismissal.
         .ignoresSafeArea(.all, edges: .bottom)
     }
@@ -231,6 +228,7 @@ private struct DetailList: View {
 
 // MARK: WaterfallList
 private struct WaterfallList: View {
+    @AppStorage("gallery.columnOffset") private var columnOffset = 0
     @State private var refreshRevision = 0
 
     private let galleries: [Gallery]
@@ -277,6 +275,7 @@ private struct WaterfallList: View {
 
     var body: some View {
         WaterfallCollectionView(
+            columnOffset: $columnOffset,
             galleries: galleries,
             setting: setting,
             translationRevision: translationRevision,
@@ -293,7 +292,7 @@ private struct WaterfallList: View {
             translateAction: translateAction
         )
         .ignoresSafeArea(.all, edges: [.top, .bottom])
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Color(uiColor: .systemBackground))
     }
 
     @MainActor

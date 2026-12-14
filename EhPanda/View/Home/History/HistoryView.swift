@@ -48,7 +48,7 @@ struct HistoryView: View {
             isPresented: $isSearchPresented,
             tagTranslator: tagTranslator,
             setting: setting,
-            prompt: Text(L10n.Localizable.Searchable.Prompt.filter)
+            prompt: Text(L10n.Localizable.Beta.local)
         )
         .onAppear {
             if store.galleries.isEmpty {
@@ -58,7 +58,7 @@ struct HistoryView: View {
             }
         }
         .toolbar(content: toolbar)
-        .navigationTitle(L10n.Localizable.HistoryView.Title.history)
+        .appNavigationTitle(L10n.Localizable.HistoryView.Title.history, isRoot: embedsInNavigationStack)
 
         content
             .adaptiveGalleryDetail(
@@ -74,12 +74,17 @@ struct HistoryView: View {
     }
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem {
-            Button {
-                store.send(.setNavigation(.clearHistory))
-            } label: {
-                Image(systemSymbol: .trashCircle)
+            ToolbarFeaturesMenu {
+                GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                    .pickerStyle(.inline)
+                Divider()
+                Button(role: .destructive) {
+                    store.send(.setNavigation(.clearHistory))
+                } label: {
+                    Label(L10n.Localizable.ConfirmationDialog.Button.clear, systemImage: "trash")
+                }
+                .disabled(store.loadingState != .idle || store.galleries.isEmpty)
             }
-            .disabled(store.loadingState != .idle || store.galleries.isEmpty)
             .confirmationDialog(
                 message: L10n.Localizable.ConfirmationDialog.Title.clear,
                 unwrapping: $store.route,

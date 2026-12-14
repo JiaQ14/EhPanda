@@ -52,6 +52,12 @@
 "toolbar_item.button.filters" = "筛选";
 "toolbar_item.button.jump_page" = "页码跳转";
 "toolbar_item.button.quick_search" = "快速搜索";
+"toolbar_item.button.more" = "更多操作";
+"toolbar_item.button.favorite_category" = "收藏夹";
+"toolbar_item.button.time_range" = "时间范围";
+"toolbar_item.button.open_in_files" = "在“文件”中打开";
+"toolbar_item.button.website_settings" = "网站设置";
+"toolbar_item.button.save_changes" = "保存更改";
 
 // MARK: JumpPage
 "jump_page_view.title.jump_page" = "页码跳转";
@@ -260,13 +266,12 @@
 
 // MARK: AboutView
 "about_view.title.ehPanda" = "EhPanda";
-"about_view.button.website" = "网站";
-"about_view.button.altStore_source" = "AltStore 源";
+"about_view.title.legacy_credits" = "旧版致谢（Legacy）";
 "about_view.title.version" = "版本";
 "about_view.section.title.special_thanks" = "特别致谢";
-"about_view.section.title.code_level_contributors" = "代码级贡献者";
+"about_view.section.title.code_level_contributors" = "代码贡献者";
 "about_view.section.title.translation_contributors" = "翻译贡献者";
-"about_view.section.title.acknowledgements" = "致谢";
+"about_view.section.title.acknowledgements" = "开源库与工具";
 
 // MARK: DetailView
 "detail_view.button.read" = "阅读";
@@ -350,6 +355,17 @@
 "previews_view.title.previews" = "预览";
 
 // MARK: ReadingView
+"reading_view.text_mode.mode" = "文字模式";
+"reading_view.text_mode.off" = "关闭";
+"reading_view.text_mode.live_text" = "实况文本";
+"reading_view.text_mode.translate" = "实时翻译";
+"reading_view.text_mode.target" = "翻译为";
+"reading_view.text_mode.app_language" = "跟随 App 语言";
+"reading_view.text_mode.no_text" = "未识别到文字";
+"reading_view.text_mode.same_language" = "已是目标语言";
+"reading_view.text_mode.unsupported" = "不支持此语言组合";
+"reading_view.text_mode.failed" = "翻译失败，轻点重试";
+"reading_view.text_mode.busy" = "正在翻译…";
 "reading_view.context_menu.button.reload" = "重新加载";
 "reading_view.context_menu.button.copy" = "复制";
 "reading_view.context_menu.button.save" = "保存";
@@ -914,7 +930,42 @@
 "enum.browsing_country.name.zimbabwe" = "津巴布韦";
 
 // 缓存
-"tab_item.title.cache" = "下载";
+"tab_item.title.cache" = "书库";
+
+"books.resume" = "继续阅读";
+"books.start" = "开始阅读";
+"books.restart" = "重新阅读";
+"books.at_page" = "续读 · 第 %d 页";
+"books.unread" = "未读";
+"books.reading" = "阅读中";
+"books.finished" = "已读";
+"books.mark_read" = "标为已读";
+"books.mark_unread" = "标为未读";
+"books.hide" = "从继续阅读中移除";
+"books.recent" = "最近下载";
+"books.edit_home" = "编辑主页";
+"books.covers" = "纯封面";
+"books.all" = "全部";
+"books.overview" = "页面总览";
+"books.bookmarks" = "书签";
+"books.add_bookmark" = "添加书签";
+"books.remove_bookmark" = "移除书签";
+"books.jump" = "跳转至页码";
+"books.tasks" = "下载任务";
+"books.sort" = "排序方式";
+"books.added" = "最近添加";
+"books.last_read" = "最近阅读";
+"books.title" = "标题";
+"books.groups" = "我的分组";
+"books.direct" = "已下载漫画直接阅读";
+"books.collapse" = "收起";
+"books.tags" = "标签";
+"books.empty" = "没有符合条件的漫画";
+"books.save_error" = "无法保存阅读记录或书签。";
+"books.delete_selection" = "删除所选下载？";
+"books.cover" = "设为分组封面";
+"books.automatic" = "自动";
+
 "enum.setting_state_route.value.cache" = "下载";
 
 "cache_setting_view.title.cache" = "下载";
@@ -931,7 +982,7 @@
 "cache_setting_view.value.standard" = "标准图";
 "cache_setting_view.value.original" = "原图";
 
-"cache_view.title.cache" = "下载";
+"cache_view.title.cache" = "书库";
 "cache_view.empty.title.cache" = "暂无下载漫画";
 "cache_view.empty.description.cache" = "可从漫画详情页的菜单中下载漫画。";
 "cache_view.search.prompt.cache" = "搜索下载漫画";
@@ -996,7 +1047,7 @@
 "Popular" = "热门";
 "History" = "历史";
 "Favorites" = "收藏";
-"Cache" = "下载";
+"Cache" = "书库";
 "Search" = "搜索";
 "Settings" = "设置";
 "Open Section" = "打开分区";
@@ -1013,8 +1064,111 @@
 "Synchronize the EhPanda cache library with files on disk." = "将 EhPanda 下载列表与磁盘上的文件同步。";
 "The cache library now contains %lld galleries." = "下载列表现在包含 %lld 部漫画。";
 "Search Galleries from Image" = "通过图片搜索漫画";
-"Open Cache" = "打开下载";
+"Open Cache" = "打开书库";
 "Refresh Cache" = "刷新下载";
 "Navigate" = "导航";
 "Refresh" = "刷新";
 "Open in New Window" = "在新窗口中打开";
+"beta.online" = "在线搜索";
+"beta.local" = "本地筛选";
+"beta.pin" = "固定";
+"beta.unpin" = "取消固定";
+"beta.saved" = "已保存的搜索";
+"beta.save" = "保存搜索条件";
+"beta.edit_tag" = "编辑标签";
+"beta.loaded_sort" = "已加载结果排序";
+"beta.original" = "站点顺序";
+"beta.previous" = "上一本";
+"beta.next" = "下一本";
+"beta.return_library" = "返回书库";
+"beta.browse" = "浏览与搜索";
+"beta.downloads" = "书库与下载";
+"beta.privacy" = "隐私与安全";
+"beta.system" = "系统集成";
+"beta.advanced" = "高级";
+"beta.clear_search" = "清除搜索历史";
+"beta.smart" = "智能分组";
+"beta.group_by" = "聚合方式";
+"beta.recent" = "最近 7 天添加";
+"beta.failed_pages" = "失败页面";
+"beta.retry_page" = "重试此页";
+"beta.unknown" = "未知";
+"beta.add_smart" = "新建智能分组";
+"beta.edit_smart" = "编辑智能分组";
+"beta.show_books" = "图书视图";
+"beta.gestures" = "手势";
+"beta.swipe_book" = "轻扫切换同组漫画";
+"beta.clear_browsing" = "清除浏览历史";
+"beta.end" = "已读至末页";
+"beta.library_error" = "请打开漫画刷新页面链接。";
+"beta.global" = "全局设置";
+"beta.book" = "当前漫画";
+"beta.follow" = "恢复跟随全局设置";
+"beta.crop" = "裁剪白边";
+"beta.light" = "轻度";
+"beta.standard" = "标准";
+"beta.awake" = "屏幕常亮";
+"beta.paper" = "阅读背景";
+"beta.spread" = "横向跨页独立显示";
+"beta.back" = "封底独立显示";
+"beta.shift" = "错开双页配对";
+"beta.comics" = "漫画";
+"beta.groups" = "分组";
+"beta.match_all" = "全部满足";
+"beta.match_any" = "任一满足";
+"beta.condition" = "添加条件";
+"beta.contains" = "包含";
+"beta.icon" = "图标";
+"beta.tint" = "颜色";
+"beta.state" = "阅读状态";
+"beta.since" = "晚于";
+"beta.before" = "早于";
+"beta.has" = "有书签";
+"beta.matches" = "匹配到 %d 本";
+"beta.waiting" = "等待网络";
+"beta.manual" = "手动暂停";
+"beta.interrupted" = "意外中断";
+"beta.remaining" = "剩余 %d 页";
+"beta.priority" = "优先下载";
+"beta.wifi" = "仅 Wi-Fi 下载";
+"beta.check" = "书库检查";
+"beta.quick" = "快速检查";
+"beta.full" = "完整检查";
+"beta.missing" = "缺失页面";
+"beta.damaged" = "损坏图片";
+"beta.unknown_folder" = "未识别文件夹";
+"beta.duplicates" = "重复漫画";
+"beta.repair" = "补下载缺失页面";
+"beta.repair_note" = "恢复有有效链接的未完成下载？保留现有文件。";
+"beta.include" = "包含";
+"beta.exclude" = "排除";
+"beta.exact" = "精确匹配";
+"beta.syntax" = "原始语法";
+"beta.favorites" = "在线搜索收藏";
+"beta.watched" = "在线搜索关注";
+"beta.library" = "搜索本地书库";
+"beta.manage" = "管理搜索收藏";
+"beta.pinned" = "固定搜索";
+"beta.batch" = "按已加载批次排序";
+
+"session.private_mode" = "无痕浏览";
+"session.notice" = "所有窗口生效，退出应用后关闭。不保存历史、进度、统计和新译文。主动添加的书签、下载、收藏和常规图片缓存仍会保留，网站仍可看到访问。";
+"session.copy_translation" = "复制译文";
+"session.show_original" = "显示整页原文";
+"session.clear_translations" = "清除文字识别与翻译缓存";
+"session.statistics" = "阅读统计";
+"session.track" = "记录阅读活动";
+"session.track_notice" = "仅在本机记录启用后的阅读活动，不含无痕浏览。每天同一页只计一次。";
+"session.day" = "日";
+"session.week" = "周";
+"session.month" = "月";
+"session.earlier" = "上一时段";
+"session.later" = "下一时段";
+"session.duration" = "阅读时长";
+"session.pages" = "阅读页数";
+"session.streak" = "最长连续阅读天数";
+"session.clear_stats" = "清除阅读统计";
+"session.pinned_groups" = "常用分组";
+"session.select" = "选择";
+"session.artist_library" = "此作者的本地漫画";
+"session.no_groups" = "暂无固定分组";

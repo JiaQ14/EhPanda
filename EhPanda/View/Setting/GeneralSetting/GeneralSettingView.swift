@@ -18,11 +18,8 @@ struct GeneralSettingView: View {
     @Binding private var showsImagesInTags: Bool
     @Binding private var redirectsLinksToSelectedHost: Bool
     @Binding private var detectsLinksFromClipboard: Bool
-    @Binding private var backgroundBlurRadius: Double
-    @Binding private var autoLockPolicy: AutoLockPolicy
-    @Binding private var enablesSystemContentSearch: Bool
-    @Binding private var displaysCoversInSystemSearch: Bool
-    @Binding private var enablesVisualSearch: Bool
+    @State private var showFilters = false
+    @State private var filters = Store(initialState: FiltersReducer.State()) { FiltersReducer() }
 
     init(
         store: StoreOf<GeneralSettingReducer>,
@@ -30,9 +27,7 @@ struct GeneralSettingView: View {
         tagTranslatorHasCustomTranslations: Bool, enablesTagsExtension: Binding<Bool>,
         translatesTags: Binding<Bool>, showsTagsSearchSuggestion: Binding<Bool>,
         showsImagesInTags: Binding<Bool>, redirectsLinksToSelectedHost: Binding<Bool>,
-        detectsLinksFromClipboard: Binding<Bool>, backgroundBlurRadius: Binding<Double>,
-        autoLockPolicy: Binding<AutoLockPolicy>, enablesSystemContentSearch: Binding<Bool>,
-        displaysCoversInSystemSearch: Binding<Bool>, enablesVisualSearch: Binding<Bool>
+        detectsLinksFromClipboard: Binding<Bool>
     ) {
         self.store = store
         self.tagTranslatorLoadingState = tagTranslatorLoadingState
@@ -44,11 +39,6 @@ struct GeneralSettingView: View {
         _showsImagesInTags = showsImagesInTags
         _redirectsLinksToSelectedHost = redirectsLinksToSelectedHost
         _detectsLinksFromClipboard = detectsLinksFromClipboard
-        _backgroundBlurRadius = backgroundBlurRadius
-        _autoLockPolicy = autoLockPolicy
-        _enablesSystemContentSearch = enablesSystemContentSearch
-        _displaysCoversInSystemSearch = displaysCoversInSystemSearch
-        _enablesVisualSearch = enablesVisualSearch
     }
 
     private var language: String {
@@ -67,10 +57,8 @@ struct GeneralSettingView: View {
                     }
                     .foregroundStyle(.tint)
                 }
-                Button(L10n.Localizable.GeneralSettingView.Button.logs) {
-                    store.send(.setNavigation(.logs))
-                }
-                .foregroundColor(.primary).withArrow()
+                Button(L10n.Localizable.FiltersView.Title.filters) { showFilters = true }
+                    .foregroundStyle(.primary).withArrow()
             }
             Section(L10n.Localizable.GeneralSettingView.Section.Title.tags) {
                 HStack {
@@ -137,6 +125,24 @@ struct GeneralSettingView: View {
                     isOn: $detectsLinksFromClipboard
                 )
             }
+        }
+        .animation(.default, value: tagTranslatorHasCustomTranslations)
+        .animation(.default, value: tagTranslatorLoadingState)
+        .animation(.default, value: enablesTagsExtension)
+        .animation(.default, value: tagTranslatorEmpty)
+        .sheet(isPresented: $showFilters) { FiltersView(store: filters) }
+        .appNavigationTitle(L10n.Localizable.Beta.browse)
+    }
+
+}
+
+struct SystemSettings: View {
+    @Binding var enablesSystemContentSearch: Bool
+    @Binding var displaysCoversInSystemSearch: Bool
+    @Binding var enablesVisualSearch: Bool
+
+    var body: some View {
+        Form {
             Section {
                 Toggle(
                     L10n.Localizable.GeneralSettingView.Title.enablesSystemContentSearch,
@@ -156,6 +162,34 @@ struct GeneralSettingView: View {
                 Text(L10n.Localizable.GeneralSettingView.Section.Title.siriAndSystemSearch)
             } footer: {
                 Text(L10n.Localizable.GeneralSettingView.Description.systemSearchPrivacy)
+            }
+        }
+        .appNavigationTitle(L10n.Localizable.Beta.system)
+    }
+}
+
+struct PrivacySettings: View {
+    @Bindable var store: StoreOf<GeneralSettingReducer>
+    @Binding var autoLockPolicy: AutoLockPolicy
+    @Binding var backgroundBlurRadius: Double
+    private enum History {
+        case search, browsing
+
+        var title: String {
+            self == .search ? L10n.Localizable.Beta.clearSearch : L10n.Localizable.Beta.clearBrowsing
+        }
+    }
+    @State private var confirmation: History?
+    private var privateMode: Binding<Bool> {
+        Bindable(BrowsingSession.shared).isPrivate
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(L10n.Localizable.Session.privateMode, systemImage: "eye.slash", isOn: privateMode)
+            } footer: {
+                Text(L10n.Localizable.Session.notice)
             }
             Section(L10n.Localizable.GeneralSettingView.Section.Title.security) {
                 HStack {
@@ -181,43 +215,23 @@ struct GeneralSettingView: View {
                     }
                 }
             }
-            Section(L10n.Localizable.GeneralSettingView.Section.Title.caches) {
-                Button {
-                    store.send(.setNavigation(.clearCache))
-                } label: {
-                    HStack {
-                        Text(L10n.Localizable.GeneralSettingView.Button.clearImageCaches)
-                        Spacer()
-                        Text(store.diskImageCacheSize).foregroundStyle(.tint)
-                    }
-                    .foregroundColor(.primary)
+            Section {
+                Button(L10n.Localizable.Beta.clearBrowsing, role: .destructive) {
+                    confirmation = .browsing
                 }
-                .confirmationDialog(
-                    message: L10n.Localizable.ConfirmationDialog.Title.clear,
-                    unwrapping: $store.route,
-                    case: \.clearCache
-                ) {
-                    Button(L10n.Localizable.ConfirmationDialog.Button.clear, role: .destructive) {
-                        store.send(.clearWebImageCache)
-                    }
+                Button(L10n.Localizable.Beta.clearSearch, role: .destructive) {
+                    confirmation = .search
                 }
             }
         }
-        .animation(.default, value: tagTranslatorHasCustomTranslations)
-        .animation(.default, value: tagTranslatorLoadingState)
-        .animation(.default, value: enablesTagsExtension)
-        .animation(.default, value: tagTranslatorEmpty)
-        .onAppear {
-            store.send(.checkPasscodeSetting)
-            store.send(.calculateWebImageDiskCache)
-        }
-        .background(navigationLink)
-        .settingRootNavigationTitle(L10n.Localizable.GeneralSettingView.Title.general)
-    }
-
-    private var navigationLink: some View {
-        NavigationLink(unwrapping: $store.route, case: \.logs) { _ in
-            LogsView(store: store.scope(state: \.logsState, action: \.logs))
+        .onAppear { store.send(.checkPasscodeSetting) }
+        .appNavigationTitle(L10n.Localizable.Beta.privacy)
+        .confirmationDialog(confirmation?.title ?? "", isPresented: Binding(
+            get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
+        ), titleVisibility: .visible, presenting: confirmation) { action in
+            Button(L10n.Localizable.ConfirmationDialog.Button.clear, role: .destructive) {
+                store.send(action == .search ? .clearSearch : .clearBrowsing)
+            }
         }
     }
 }
@@ -235,12 +249,7 @@ struct GeneralSettingView_Previews: PreviewProvider {
                 showsTagsSearchSuggestion: .constant(false),
                 showsImagesInTags: .constant(false),
                 redirectsLinksToSelectedHost: .constant(false),
-                detectsLinksFromClipboard: .constant(false),
-                backgroundBlurRadius: .constant(10),
-                autoLockPolicy: .constant(.never),
-                enablesSystemContentSearch: .constant(false),
-                displaysCoversInSystemSearch: .constant(false),
-                enablesVisualSearch: .constant(false)
+                detectsLinksFromClipboard: .constant(false)
             )
         }
     }

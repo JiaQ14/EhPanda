@@ -20,7 +20,7 @@ struct GeneralSettingReducer {
     struct State: Equatable {
         var route: Route?
 
-        var loadingState: LoadingState = .idle
+        var isClearingImages = false
         var diskImageCacheSize = "0 KB"
         var passcodeNotSet = false
 
@@ -35,13 +35,18 @@ struct GeneralSettingReducer {
         case onRemoveCustomTranslations
 
         case clearWebImageCache
+        case clearSearch
+        case clearBrowsing
         case checkPasscodeSetting
         case navigateToSystemSetting
         case calculateWebImageDiskCache
         case calculateWebImageDiskCacheDone(UInt?)
+        case imageCacheCleared
 
         case logs(LogsReducer.Action)
     }
+
+    private enum CancelID { case measureCache }
 
     @Dependency(\.authorizationClient) private var authorizationClient
     @Dependency(\.uiApplicationClient) private var uiApplicationClient
@@ -73,12 +78,27 @@ struct GeneralSettingReducer {
             case .onRemoveCustomTranslations:
                 return .none
 
+            case .clearSearch:
+                return .run { _ in await databaseClient.changeSearchHistory(.clear) }
+
+            case .clearBrowsing:
+                return .run { _ in await databaseClient.clearHistoryGalleries() }
+
             case .clearWebImageCache:
-                return .merge(
-                    .run(operation: { _ in libraryClient.clearWebImageDiskCache() }),
-                    .run(operation: { _ in await databaseClient.removeImageURLs() }),
-                    .send(.calculateWebImageDiskCache)
+                guard !state.isClearingImages else { return .none }
+                state.isClearingImages = true
+                return .concatenate(
+                    .cancel(id: CancelID.measureCache),
+                    .merge(
+                        .run { _ in await libraryClient.clearWebImageDiskCache() },
+                        .run { _ in await databaseClient.removeImageURLs() }
+                    ),
+                    .send(.imageCacheCleared)
                 )
+
+            case .imageCacheCleared:
+                state.isClearingImages = false
+                return .send(.calculateWebImageDiskCache)
 
             case .checkPasscodeSetting:
                 state.passcodeNotSet = authorizationClient.passcodeNotSet()
@@ -88,13 +108,15 @@ struct GeneralSettingReducer {
                 return .run(operation: { _ in await uiApplicationClient.openSettings() })
 
             case .calculateWebImageDiskCache:
+                guard !state.isClearingImages else { return .none }
                 return .run { send in
                     let size = await libraryClient.calculateWebImageDiskCacheSize()
                     await send(.calculateWebImageDiskCacheDone(size))
                 }
+                .cancellable(id: CancelID.measureCache, cancelInFlight: true)
 
             case .calculateWebImageDiskCacheDone(let bytes):
-                guard let bytes = bytes else { return .none }
+                guard !state.isClearingImages, let bytes else { return .none }
                 let formatter = ByteCountFormatter()
                 formatter.allowedUnits = .useAll
                 state.diskImageCacheSize = formatter.string(fromByteCount: .init(bytes))

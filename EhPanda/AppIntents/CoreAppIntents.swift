@@ -122,7 +122,7 @@ struct ContinueReadingIntent: AppIntent {
         let target = if let gallery {
             gallery
         } else {
-            await service.recentEntities(limit: 1).first
+            await service.nextRead()
         }
         guard let target else {
             return .result(dialog: "There is no recent gallery to continue.")

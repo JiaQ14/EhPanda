@@ -52,6 +52,12 @@
 "toolbar_item.button.filters" = "フィルター";
 "toolbar_item.button.jump_page" = "ページジャンプ";
 "toolbar_item.button.quick_search" = "クイック検索";
+"toolbar_item.button.more" = "その他の操作";
+"toolbar_item.button.favorite_category" = "お気に入りのカテゴリ";
+"toolbar_item.button.time_range" = "期間";
+"toolbar_item.button.open_in_files" = "ファイルで開く";
+"toolbar_item.button.website_settings" = "サイト設定";
+"toolbar_item.button.save_changes" = "変更を保存";
 
 // MARK: JumpPage
 "jump_page_view.title.jump_page" = "ページジャンプ";
@@ -260,13 +266,12 @@
 
 // MARK: AboutView
 "about_view.title.ehPanda" = "EhPanda";
-"about_view.button.website" = "ウェブサイト";
-"about_view.button.altStore_source" = "AltStore ソース";
+"about_view.title.legacy_credits" = "旧版の謝辞（Legacy）";
 "about_view.title.version" = "バージョン";
-"about_view.section.title.special_thanks" = "特別な感謝";
-"about_view.section.title.code_level_contributors" = "コードレベル貢献者";
-"about_view.section.title.translation_contributors" = "翻訳貢献者";
-"about_view.section.title.acknowledgements" = "謝辞";
+"about_view.section.title.special_thanks" = "特別な謝辞";
+"about_view.section.title.code_level_contributors" = "コードの貢献者";
+"about_view.section.title.translation_contributors" = "翻訳の貢献者";
+"about_view.section.title.acknowledgements" = "ライブラリとツール";
 
 // MARK: DetailView
 "detail_view.button.read" = "閲覧";
@@ -350,6 +355,17 @@
 "previews_view.title.previews" = "プレビュー";
 
 // MARK: ReadingView
+"reading_view.text_mode.mode" = "テキストモード";
+"reading_view.text_mode.off" = "オフ";
+"reading_view.text_mode.live_text" = "テキスト認識表示";
+"reading_view.text_mode.translate" = "リアルタイム翻訳";
+"reading_view.text_mode.target" = "翻訳先";
+"reading_view.text_mode.app_language" = "アプリの言語";
+"reading_view.text_mode.no_text" = "テキストが見つかりません";
+"reading_view.text_mode.same_language" = "すでに翻訳先の言語です";
+"reading_view.text_mode.unsupported" = "この言語の組み合わせは未対応です";
+"reading_view.text_mode.failed" = "翻訳できません。タップして再試行";
+"reading_view.text_mode.busy" = "翻訳中…";
 "reading_view.context_menu.button.reload" = "再読み込み";
 "reading_view.context_menu.button.copy" = "コピー";
 "reading_view.context_menu.button.save" = "保存";
@@ -914,7 +930,42 @@
 "enum.browsing_country.name.zimbabwe" = "ジンバブエ";
 
 // キャッシュ
-"tab_item.title.cache" = "ダウンロード";
+"tab_item.title.cache" = "ライブラリ";
+
+"books.resume" = "続きを読む";
+"books.start" = "読み始める";
+"books.restart" = "最初から読む";
+"books.at_page" = "続き · %dページ";
+"books.unread" = "未読";
+"books.reading" = "読書中";
+"books.finished" = "読了";
+"books.mark_read" = "既読にする";
+"books.mark_unread" = "未読にする";
+"books.hide" = "「続きを読む」から削除";
+"books.recent" = "最近のダウンロード";
+"books.edit_home" = "ホームを編集";
+"books.covers" = "表紙のみ";
+"books.all" = "すべて";
+"books.overview" = "ページ一覧";
+"books.bookmarks" = "しおり";
+"books.add_bookmark" = "しおりを追加";
+"books.remove_bookmark" = "しおりを削除";
+"books.jump" = "ページに移動";
+"books.tasks" = "ダウンロード状況";
+"books.sort" = "並べ替え";
+"books.added" = "最近の追加";
+"books.last_read" = "最近読んだ順";
+"books.title" = "タイトル";
+"books.groups" = "マイグループ";
+"books.direct" = "ダウンロード済みの作品を直接読む";
+"books.collapse" = "折りたたむ";
+"books.tags" = "タグ";
+"books.empty" = "該当する作品はありません";
+"books.save_error" = "読書履歴またはしおりを保存できませんでした。";
+"books.delete_selection" = "選択したダウンロードを削除しますか？";
+"books.cover" = "グループの表紙に設定";
+"books.automatic" = "自動";
+
 "enum.setting_state_route.value.cache" = "ダウンロード";
 
 "cache_setting_view.title.cache" = "ダウンロード";
@@ -931,7 +982,7 @@
 "cache_setting_view.value.standard" = "標準";
 "cache_setting_view.value.original" = "原寸";
 
-"cache_view.title.cache" = "ダウンロード";
+"cache_view.title.cache" = "ライブラリ";
 "cache_view.empty.title.cache" = "ダウンロードはありません";
 "cache_view.empty.description.cache" = "ギャラリーの詳細ページにあるメニューからダウンロードできます。";
 "cache_view.search.prompt.cache" = "ダウンロードを検索";
@@ -996,7 +1047,7 @@
 "Popular" = "人気";
 "History" = "履歴";
 "Favorites" = "お気に入り";
-"Cache" = "ダウンロード";
+"Cache" = "ライブラリ";
 "Search" = "検索";
 "Settings" = "設定";
 "Open Section" = "セクションを開く";
@@ -1013,8 +1064,111 @@
 "Synchronize the EhPanda cache library with files on disk." = "EhPandaのダウンロード一覧をディスク上のファイルと同期します。";
 "The cache library now contains %lld galleries." = "ダウンロード一覧には%lld件の漫画があります。";
 "Search Galleries from Image" = "画像から漫画を検索";
-"Open Cache" = "ダウンロードを開く";
+"Open Cache" = "ライブラリを開く";
 "Refresh Cache" = "ダウンロードを更新";
 "Navigate" = "移動";
 "Refresh" = "更新";
 "Open in New Window" = "新しいウインドウで開く";
+"beta.online" = "オンライン検索";
+"beta.local" = "ローカル絞り込み";
+"beta.pin" = "ピン留め";
+"beta.unpin" = "ピン留めを解除";
+"beta.saved" = "保存した検索";
+"beta.save" = "検索条件を保存";
+"beta.edit_tag" = "タグを編集";
+"beta.loaded_sort" = "読み込み済みの結果を並べ替え";
+"beta.original" = "サイトの順序";
+"beta.previous" = "前の本";
+"beta.next" = "次の本";
+"beta.return_library" = "ライブラリに戻る";
+"beta.browse" = "ブラウズと検索";
+"beta.downloads" = "ライブラリとダウンロード";
+"beta.privacy" = "プライバシーとセキュリティ";
+"beta.system" = "システム連携";
+"beta.advanced" = "詳細設定";
+"beta.clear_search" = "検索履歴を消去";
+"beta.smart" = "スマートグループ";
+"beta.group_by" = "グループ化";
+"beta.recent" = "過去7日間に追加";
+"beta.failed_pages" = "失敗したページ";
+"beta.retry_page" = "このページを再試行";
+"beta.unknown" = "不明";
+"beta.add_smart" = "スマートグループを作成";
+"beta.edit_smart" = "スマートグループを編集";
+"beta.show_books" = "本を表示";
+"beta.gestures" = "ジェスチャ";
+"beta.swipe_book" = "スワイプで本を切り替え";
+"beta.clear_browsing" = "閲覧履歴を消去";
+"beta.end" = "最終ページ";
+"beta.library_error" = "本を開いてリンクを更新してください。";
+"beta.global" = "全体";
+"beta.book" = "この作品";
+"beta.follow" = "全体設定に戻す";
+"beta.crop" = "余白を削除";
+"beta.light" = "弱";
+"beta.standard" = "標準";
+"beta.awake" = "画面を常にオン";
+"beta.paper" = "背景";
+"beta.spread" = "見開きを単独表示";
+"beta.back" = "裏表紙を単独表示";
+"beta.shift" = "ページの組をずらす";
+"beta.comics" = "作品";
+"beta.groups" = "グループ";
+"beta.match_all" = "すべて一致";
+"beta.match_any" = "いずれか一致";
+"beta.condition" = "条件を追加";
+"beta.contains" = "含む";
+"beta.icon" = "アイコン";
+"beta.tint" = "色";
+"beta.state" = "読書状況";
+"beta.since" = "以降";
+"beta.before" = "以前";
+"beta.has" = "しおりあり";
+"beta.matches" = "%d 件一致";
+"beta.waiting" = "ネットワーク待ち";
+"beta.manual" = "手動で停止";
+"beta.interrupted" = "中断";
+"beta.remaining" = "残り %d ページ";
+"beta.priority" = "先頭に移動";
+"beta.wifi" = "Wi-Fi のみ";
+"beta.check" = "ライブラリを確認";
+"beta.quick" = "簡易確認";
+"beta.full" = "完全確認";
+"beta.missing" = "欠落ページ";
+"beta.damaged" = "破損画像";
+"beta.unknown_folder" = "未認識フォルダ";
+"beta.duplicates" = "重複した作品";
+"beta.repair" = "欠落ページを取得";
+"beta.repair_note" = "有効なリンクのある作品を再開しますか？既存のファイルは残ります。";
+"beta.include" = "含める";
+"beta.exclude" = "除外";
+"beta.exact" = "完全一致";
+"beta.syntax" = "検索構文";
+"beta.favorites" = "お気に入りをオンライン検索";
+"beta.watched" = "ウォッチをオンライン検索";
+"beta.library" = "端末のライブラリを検索";
+"beta.manage" = "検索を管理";
+"beta.pinned" = "固定した検索";
+"beta.batch" = "読込ページごとに並べ替え";
+
+"session.private_mode" = "プライベートブラウズ";
+"session.notice" = "アプリ終了まで全ウインドウに適用。履歴、進捗、統計、新しい翻訳は保存されません。ブックマーク、ダウンロード、お気に入り、画像キャッシュは残ります。サイト側の記録は防げません。";
+"session.copy_translation" = "翻訳をコピー";
+"session.show_original" = "ページの原文を表示";
+"session.clear_translations" = "文字認識と翻訳のキャッシュを消去";
+"session.statistics" = "読書統計";
+"session.track" = "読書を記録";
+"session.track_notice" = "オンにした後、このデバイスにのみ記録します。プライベートブラウズは除外し、同じページは1日1回数えます。";
+"session.day" = "日";
+"session.week" = "週";
+"session.month" = "月";
+"session.earlier" = "前の期間";
+"session.later" = "次の期間";
+"session.duration" = "読書時間";
+"session.pages" = "読んだページ数";
+"session.streak" = "最長連続読書日数";
+"session.clear_stats" = "読書統計を消去";
+"session.pinned_groups" = "固定したグループ";
+"session.select" = "選択";
+"session.artist_library" = "この作家のライブラリ内の作品";
+"session.no_groups" = "固定したグループはありません";

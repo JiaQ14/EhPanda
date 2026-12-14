@@ -10,7 +10,7 @@ import Kingfisher
 import ComposableArchitecture
 
 struct ImageClient {
-    let prefetchImages: ([URL]) -> Void
+    let prefetchImages: ([URL]) async -> Void
     let saveImageToPhotoLibrary: (UIImage) async -> Bool
     let downloadImage: (URL) async -> Result<UIImage, Error>
 }
@@ -18,14 +18,18 @@ struct ImageClient {
 extension ImageClient {
     static let live: Self = .init(
         prefetchImages: { urls in
-            let remoteURLs = urls.filter { !$0.isFileURL }
-            let localURLs = urls.filter(\.isFileURL)
-            if !remoteURLs.isEmpty {
-                ImagePrefetcher(urls: remoteURLs).start()
-            }
-            if !localURLs.isEmpty {
-                ImagePrefetcher(urls: localURLs, options: [.cacheMemoryOnly]).start()
-            }
+            var seen = Set<URL>()
+            let remote = urls.filter { !$0.isFileURL && seen.insert($0).inserted }
+            guard !remote.isEmpty, !Task.isCancelled else { return }
+            // An interrupted reader effect must also stop Kingfisher's pending requests.
+            let (events, completion) = AsyncStream<Void>.makeStream()
+            let worker = ImagePrefetcher(urls: remote, completionHandler: { _, _, _ in
+                completion.finish()
+            })
+            worker.maxConcurrentDownloads = 2
+            worker.start()
+            defer { worker.stop() }
+            for await _ in events {}
         },
         saveImageToPhotoLibrary: { image in
             await withCheckedContinuation { continuation in
@@ -87,23 +91,6 @@ extension ImageClient {
         } else {
             return await downloadImage(url)
         }
-    }
-}
-
-private final class ImageSaver: NSObject {
-    private let completion: (Bool) -> Void
-
-    init(completion: @escaping (Bool) -> Void) {
-        self.completion = completion
-    }
-
-    func saveImage(_ image: UIImage) {
-        UIImageWriteToSavedPhotosAlbum(image, self, #selector(didFinishSavingImage), nil)
-    }
-    @objc func didFinishSavingImage(
-        _ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer
-    ) {
-        completion(error == nil)
     }
 }
 

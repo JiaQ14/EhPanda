@@ -41,8 +41,7 @@ struct PreviewsView: View {
                         index: index,
                         originalURL: store.previewURLs[index],
                         selectAction: {
-                            store.send(.updateReadingProgress(index))
-                            store.send(.setNavigation(.reading()))
+                            store.send(.readPage(index))
                         },
                         loadAction: {
                             store.send(.fetchPreviewURLs(index))
@@ -59,38 +58,40 @@ struct PreviewsView: View {
                 store: store.scope(state: \.readingState, action: \.reading),
                 gid: gid, setting: $setting, blurRadius: blurRadius
             )
-            .accentColor(setting.accentColor)
             .autoBlur(radius: blurRadius)
         }
         .onAppear {
             store.send(.fetchDatabaseInfos(gid))
         }
-        .navigationTitle(L10n.Localizable.PreviewsView.Title.previews)
+        .appNavigationTitle(L10n.Localizable.PreviewsView.Title.previews)
     }
 }
 
-private struct PreviewGridCell: View, Equatable {
+struct PreviewGridCell: View, Equatable {
     @Environment(\.displayScale) private var displayScale
 
     private let index: Int
     private let originalURL: URL?
+    private let revision: UUID?
     private let selectAction: () -> Void
     private let loadAction: () -> Void
 
     init(
         index: Int,
         originalURL: URL?,
+        revision: UUID? = nil,
         selectAction: @escaping () -> Void,
         loadAction: @escaping () -> Void
     ) {
         self.index = index
         self.originalURL = originalURL
+        self.revision = revision
         self.selectAction = selectAction
         self.loadAction = loadAction
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.index == rhs.index && lhs.originalURL == rhs.originalURL
+        lhs.index == rhs.index && lhs.originalURL == rhs.originalURL && lhs.revision == rhs.revision
     }
 
     var body: some View {
@@ -106,18 +107,17 @@ private struct PreviewGridCell: View, Equatable {
                 Color.clear
                     .aspectRatio(resource.aspectRatio, contentMode: .fit)
                     .overlay {
-                        KFImage.url(resource.sourceURL)
+                        previewImage(resource, target: targetPixelSize)
                             .placeholder {
                                 Placeholder(style: .activity(ratio: resource.aspectRatio))
                             }
-                            .setProcessor(resource.processor(targetPixelSize: targetPixelSize))
-                            .cacheOriginalImage()
                             .backgroundDecode()
                             .loadDiskFileSynchronously(false)
                             .cancelOnDisappear(true)
                             .resizable()
                             .scaledToFit()
                             .id(resource.originalURL?.absoluteString)
+                            .id(revision)
                     }
                     .clipShape(.rect(cornerRadius: 6))
             }
@@ -131,6 +131,16 @@ private struct PreviewGridCell: View, Equatable {
             guard originalURL == nil else { return }
             loadAction()
         }
+    }
+
+    private func previewImage(_ resource: PreviewImageResource, target: CGSize) -> KFImage {
+        if let url = resource.sourceURL, url.isFileURL {
+            let cacheKey = revision.map { url.cacheKey + "|" + $0.uuidString }
+            return KFImage.url(url, cacheKey: cacheKey).downsampling(size: target).cacheMemoryOnly()
+        }
+        return KFImage.url(resource.sourceURL)
+            .setProcessor(resource.processor(targetPixelSize: target))
+            .cacheOriginalImage()
     }
 }
 

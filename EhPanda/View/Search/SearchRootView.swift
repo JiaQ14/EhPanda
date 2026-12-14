@@ -10,6 +10,7 @@ struct SearchRootView: View {
     @Bindable private var store: StoreOf<SearchRootReducer>
     @State private var isSearchPresented = false
     @State private var pendingQuickSearch: String?
+    @State private var pendingPreset: SavedGallerySearch?
     private let user: User
     @Binding private var setting: Setting
     private let blurRadius: Double
@@ -64,13 +65,16 @@ struct SearchRootView: View {
     private var navigationContent: some View {
         let needsSubtitle = store.historyKeywords.isEmpty && store.historyGalleries.isEmpty
         return ScrollView(showsIndicators: false) {
+            SavedSearches(
+                open: { store.send(.restore($0)) },
+                search: submitSearch
+            )
             SuggestionsPanel(
                 historyKeywords: store.historyKeywords.reversed(),
                 historyGalleries: store.historyGalleries,
                 quickSearchWords: store.quickSearchWords,
                 navigateGalleryAction: { store.send(.setNavigation(.detail($0))) },
                 navigateHistoryAction: { store.send(.setNavigation(.history)) },
-                navigateQuickSearchAction: { store.send(.setNavigation(.quickSearch())) },
                 searchKeywordAction: submitSearch,
                 removeKeywordAction: { store.send(.removeHistoryKeyword($0)) }
             )
@@ -81,7 +85,11 @@ struct SearchRootView: View {
         }
         .sheet(item: $store.route.sending(\.setNavigation).quickSearch, onDismiss: submitQuickSearch) { _ in
             QuickSearchView(
-                store: store.scope(state: \.quickSearchState, action: \.quickSearch)
+                store: store.scope(state: \.quickSearchState, action: \.quickSearch),
+                openSaved: { preset in
+                    pendingPreset = preset
+                    store.send(.setNavigation(nil))
+                }
             ) { keyword in
                 pendingQuickSearch = keyword
                 store.send(.setNavigation(nil))
@@ -107,12 +115,17 @@ struct SearchRootView: View {
             isSearchPresented = false
         }
         .toolbar(content: toolbar)
-        .navigationTitle(L10n.Localizable.SearchView.Title.search)
+        .appNavigationTitle(L10n.Localizable.SearchView.Title.search, isRoot: embedsInNavigationStack)
         // Keep the compact title workaround without replacing the search field on the first search.
-        .navigationSubtitle(Text(needsSubtitle ? " " : ""))
+        .navigationSubtitle(Text(needsSubtitle && !DeviceUtil.isPad ? " " : ""))
     }
 
     private func submitQuickSearch() {
+        if let preset = pendingPreset {
+            pendingPreset = nil
+            store.send(.restore(preset))
+            return
+        }
         guard let keyword = pendingQuickSearch else { return }
         pendingQuickSearch = nil
         submitSearch(keyword)
@@ -125,13 +138,11 @@ struct SearchRootView: View {
 
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem(tint: .primary) {
-            ToolbarFeaturesMenu(symbolRenderingMode: .hierarchical) {
-                FiltersButton {
-                    store.send(.setNavigation(.filters()))
-                }
-                QuickSearchButton {
-                    store.send(.setNavigation(.quickSearch()))
-                }
+            FiltersButton {
+                store.send(.setNavigation(.filters()))
+            }
+            QuickSearchButton {
+                store.send(.setNavigation(.quickSearch()))
             }
         }
     }
@@ -139,33 +150,13 @@ struct SearchRootView: View {
 
 // MARK: SuggestionsPanel
 private struct SuggestionsPanel: View {
-    private let historyKeywords: [String]
-    private let historyGalleries: [Gallery]
-    private let quickSearchWords: [QuickSearchWord]
-    private let navigateGalleryAction: (String) -> Void
-    private let navigateHistoryAction: () -> Void
-    private let navigateQuickSearchAction: () -> Void
-    private let searchKeywordAction: (String) -> Void
-    private let removeKeywordAction: (String) -> Void
-
-    init(
-        historyKeywords: [String], historyGalleries: [Gallery],
-        quickSearchWords: [QuickSearchWord],
-        navigateGalleryAction: @escaping (String) -> Void,
-        navigateHistoryAction: @escaping () -> Void,
-        navigateQuickSearchAction: @escaping () -> Void,
-        searchKeywordAction: @escaping (String) -> Void,
-        removeKeywordAction: @escaping (String) -> Void
-    ) {
-        self.historyKeywords = historyKeywords
-        self.historyGalleries = historyGalleries
-        self.quickSearchWords = quickSearchWords
-        self.navigateGalleryAction = navigateGalleryAction
-        self.navigateHistoryAction = navigateHistoryAction
-        self.navigateQuickSearchAction = navigateQuickSearchAction
-        self.searchKeywordAction = searchKeywordAction
-        self.removeKeywordAction = removeKeywordAction
-    }
+    let historyKeywords: [String]
+    let historyGalleries: [Gallery]
+    let quickSearchWords: [QuickSearchWord]
+    let navigateGalleryAction: (String) -> Void
+    let navigateHistoryAction: () -> Void
+    let searchKeywordAction: (String) -> Void
+    let removeKeywordAction: (String) -> Void
 
     var body: some View {
         ZStack {
@@ -173,7 +164,6 @@ private struct SuggestionsPanel: View {
                 if !quickSearchWords.isEmpty {
                     QuickSearchWordsSection(
                         quickSearchWords: quickSearchWords,
-                        showAllAction: navigateQuickSearchAction,
                         searchAction: searchKeywordAction
                     )
                 }
@@ -202,19 +192,8 @@ private struct SuggestionsPanel: View {
 
 // MARK: QuickSearchWordsSection
 private struct QuickSearchWordsSection: View {
-    private let quickSearchWords: [QuickSearchWord]
-    private let showAllAction: () -> Void
-    private let searchAction: (String) -> Void
-
-    init(
-        quickSearchWords: [QuickSearchWord],
-        showAllAction: @escaping () -> Void,
-        searchAction: @escaping (String) -> Void
-    ) {
-        self.quickSearchWords = quickSearchWords
-        self.showAllAction = showAllAction
-        self.searchAction = searchAction
-    }
+    let quickSearchWords: [QuickSearchWord]
+    let searchAction: (String) -> Void
 
     private var keywords: [WrappedKeyword] {
         quickSearchWords
@@ -223,11 +202,7 @@ private struct QuickSearchWordsSection: View {
     }
 
     var body: some View {
-        SubSection(
-            title: L10n.Localizable.SearchView.Section.Title.quickSearch,
-            showAll: true,
-            showAllAction: showAllAction
-        ) {
+        SubSection(title: L10n.Localizable.SearchView.Section.Title.quickSearch, showAll: false) {
             DoubleVerticalKeywordsStack(keywords: keywords, searchAction: searchAction)
         }
     }
@@ -338,6 +313,7 @@ private struct VerticalKeywordsStack: View {
 }
 
 private struct KeywordCell: View {
+    @SearchFavoritesStorage private var favorites
     private let wrappedKeyword: WrappedKeyword
     private let searchAction: (String) -> Void
     private let removeAction: ((String) -> Void)?
@@ -366,6 +342,13 @@ private struct KeywordCell: View {
             .tint(.primary)
 
             if removeAction != nil {
+                let pinned = favorites.pinned.contains(wrappedKeyword.keyword)
+                Button {
+                    favorites.togglePin(wrappedKeyword.keyword)
+                } label: {
+                    Image(systemName: pinned ? "pin.fill" : "pin")
+                        .accessibilityLabel(pinned ? L10n.Localizable.Beta.unpin : L10n.Localizable.Beta.pin)
+                }
                 Button {
                     removeAction?(wrappedKeyword.keyword)
                 } label: {
@@ -430,6 +413,92 @@ private struct WrappedKeyword: Hashable {
 
     init(keyword: String) {
         self.init(keyword: keyword, displayText: .init())
+    }
+}
+
+@propertyWrapper
+struct SearchFavoritesStorage: DynamicProperty {
+    @AppStorage("search.favorites.v1") private var data = Data()
+    var wrappedValue: SearchFavorites {
+        get { (try? JSONDecoder().decode(SearchFavorites.self, from: data)) ?? .init() }
+        nonmutating set {
+            if let encoded = try? JSONEncoder().encode(newValue) { data = encoded }
+        }
+    }
+}
+
+private struct SavedSearches: View {
+    @SearchFavoritesStorage private var favorites
+    let open: (SavedGallerySearch) -> Void
+    let search: (String) -> Void
+
+    var body: some View {
+        let saved = favorites
+        if !saved.pinned.isEmpty || !saved.searches.isEmpty {
+            SubSection(title: L10n.Localizable.Beta.saved, showAll: false) {
+                VStack(spacing: 12) {
+                    ForEach(saved.pinned, id: \.self) { query in
+                        HStack {
+                            Button { search(query) } label: {
+                                Label(saved.aliases?[query] ?? query, systemImage: "pin.fill").lineLimit(2)
+                            }
+                            Spacer()
+                            Button(L10n.Localizable.Beta.unpin, systemImage: "pin.slash") {
+                                favorites.togglePin(query)
+                            }.labelStyle(.iconOnly)
+                        }
+                    }
+                    ForEach(saved.searches) { preset in
+                        HStack {
+                            Button { open(preset) } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(preset.title).lineLimit(2)
+                                        Text([preset.name.isEmpty ? nil : preset.query, preset.sort.label]
+                                            .compactMap { $0 }.joined(separator: " · "))
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                } icon: { Image(systemName: "bookmark.fill") }
+                            }
+                            Spacer()
+                            Button(L10n.Localizable.ConfirmationDialog.Button.delete, systemImage: "trash",
+                                   role: .destructive) { favorites.searches.removeAll { $0.id == preset.id } }
+                                .labelStyle(.iconOnly)
+                        }
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .padding(.horizontal)
+            }
+        }
+    }
+}
+
+extension View {
+    func saveGallerySearch(query: String, filter: Filter, sort: GallerySearchOrder,
+                           presented: Binding<Bool>) -> some View {
+        modifier(SaveSearch(query: query, filter: filter, sort: sort, presented: presented))
+    }
+}
+
+private struct SaveSearch: ViewModifier {
+    let query: String
+    let filter: Filter
+    let sort: GallerySearchOrder
+    @Binding var presented: Bool
+    @SearchFavoritesStorage private var favorites
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content.alert(L10n.Localizable.Beta.save, isPresented: $presented) {
+            TextField(L10n.Localizable.QuickSearchView.Title.name, text: $name)
+            Button(L10n.Localizable.DownloadGroups.save) {
+                favorites.save(.init(query: query, filter: filter, sort: sort,
+                                     name: name.trimmingCharacters(in: .whitespacesAndNewlines)))
+                name = ""
+            }
+            Button(role: .cancel) { name = "" }
+        } message: { Text(verbatim: query) }
     }
 }
 

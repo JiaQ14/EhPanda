@@ -63,14 +63,9 @@ struct NewDawnView: View {
 
 // MARK: TextView
 private struct TextView: View {
-    @Environment(\.colorScheme) private var colorScheme
     private let text: String
     private let font: Font
     private let fontWeight: Font.Weight
-
-    private var reversePrimary: Color {
-        colorScheme == .light ? .white : .black
-    }
 
     init(text: String, font: Font, fontWeight: Font.Weight = .bold) {
         self.text = text

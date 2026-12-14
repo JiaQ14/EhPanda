@@ -59,7 +59,7 @@ struct PreviewsReducer {
         case resetSubStates
 
         case syncPreviewURLs([Int: URL])
-        case updateReadingProgress(Int)
+        case readPage(Int)
 
         case teardown
         case fetchDatabaseInfos(String)
@@ -103,10 +103,9 @@ struct PreviewsReducer {
                     await databaseClient.updatePreviewURLs(gid: galleryID, previewURLs: previewURLs)
                 }
 
-            case .updateReadingProgress(let progress):
-                return .run { [galleryID = state.gallery.id] _ in
-                    await databaseClient.updateReadingProgress(gid: galleryID, progress: progress)
-                }
+            case .readPage(let page):
+                state.readingState.requestedPage = page
+                return .send(.setNavigation(.reading()))
 
             case .teardown:
                 state.loadingPages.removeAll()

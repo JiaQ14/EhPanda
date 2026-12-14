@@ -111,6 +111,14 @@ private struct EmbeddedNavigationStackModifier: ViewModifier {
 }
 
 private struct AdaptiveGalleryDetailModifier<Detail: View>: ViewModifier {
+    @Environment(\.returnToLibrary) private var returnToLibrary
+
+    private func gallery(_ id: String) -> some View {
+        detail(id)
+            .environment(\.returnToLibrary, returnToLibrary.map { navigate in
+                { selection = nil; navigate() }
+            })
+    }
     @Binding var selection: String?
 
     let blurRadius: Double
@@ -120,7 +128,7 @@ private struct AdaptiveGalleryDetailModifier<Detail: View>: ViewModifier {
     func body(content: Content) -> some View {
         if DeviceUtil.isPhone {
             content.navigationDestination(item: $selection) { gid in
-                detail(gid)
+                gallery(gid)
                     .id(gid)
             }
         } else {
@@ -128,15 +136,12 @@ private struct AdaptiveGalleryDetailModifier<Detail: View>: ViewModifier {
                 .sheet(item: $selection, id: \.self) { route in
                     let gid = route.wrappedValue
                     NavigationStack {
-                        detail(gid)
+                        gallery(gid)
                             .id(gid)
                             .toolbar {
                                 ToolbarItem(placement: .cancellationAction) {
-                                    Button(role: .cancel) {
-                                        selection = nil
-                                    } label: {
-                                        Image(systemSymbol: .xmark)
-                                    }
+                                    Button(role: .close) { selection = nil }
+                                        .keyboardShortcut(.cancelAction)
                                 }
                             }
                     }
@@ -231,23 +236,6 @@ struct CornersModifier: ImageModifier {
     }
 }
 
-struct OffsetModifier: ImageModifier {
-    private let size: CGSize?
-    private let offset: CGSize?
-
-    init(size: CGSize?, offset: CGSize?) {
-        self.size = size
-        self.offset = offset
-    }
-
-    func modify(_ image: KFCrossPlatformImage) -> KFCrossPlatformImage {
-        guard let size = size, let offset = offset
-        else { return image }
-
-        return image.cropping(size: size, offset: offset) ?? image
-    }
-}
-
 struct RoundedOffsetModifier: ImageModifier {
     private let size: CGSize?
     private let offset: CGSize?
@@ -264,24 +252,6 @@ struct RoundedOffsetModifier: ImageModifier {
         else { return image.withRoundedCorners(radius: 5) ?? image }
 
         return roundedCroppedImg
-    }
-}
-
-struct WebtoonModifier: ImageModifier {
-    private let minAspect: CGFloat
-    private let idealAspect: CGFloat
-
-    init(minAspect: CGFloat, idealAspect: CGFloat) {
-        self.minAspect = minAspect
-        self.idealAspect = idealAspect
-    }
-
-    func modify(_ image: KFCrossPlatformImage) -> KFCrossPlatformImage {
-        let width = image.size.width
-        let height = image.size.height
-        let idealHeight = width / idealAspect
-        guard width / height < minAspect else { return image }
-        return image.cropping(size: CGSize(width: width, height: idealHeight), offset: .zero) ?? image
     }
 }
 

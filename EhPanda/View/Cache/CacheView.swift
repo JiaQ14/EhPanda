@@ -4,6 +4,18 @@
 //
 
 import SwiftUI
+import Kingfisher
+import UniformTypeIdentifiers
+
+struct BookDrag: Codable, Transferable {
+    let id: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "dev.ehpanda.library-book"))
+            .visibility(.ownProcess)
+    }
+}
+
 import ComposableArchitecture
 
 struct CacheView: View {
@@ -16,11 +28,31 @@ struct CacheView: View {
     private let embedsInNavigationStack: Bool
     @State private var showsDeleteAllConfirmation = false
     @State private var groupSheet: GroupSheet?
+    @State private var filter = LibraryFilter()
+    @State private var showTasks = false
+    @State private var showBookmarks = false
+    @State private var queue = [ReaderEntry]()
+    @AppStorage("library.groupsView") private var showGroups = false
+    @State private var index = LibraryIndex()
+    @State private var indexed = [String: Date]()
+    @State private var tagRevision = 0
+
+    private struct IndexRequest: Equatable {
+        let versions: [String: Date]
+        let revision: Int
+    }
+    @State private var groupSearch = ""
+    @State private var checking = false
+    @State private var selectedBook: Gallery?
+    @AppStorage("library.sort") private var sort = LibrarySort.added
+    @AppStorage("library.directReading") private var directReading = false
+    private typealias Strings = L10n.Localizable.Books
 
     private enum GroupSheet: Hashable, Identifiable {
         case manage
         case move(Set<String>)
         case organize
+        case pages(String)
 
         var id: Self { self }
     }
@@ -45,11 +77,14 @@ struct CacheView: View {
         .init(setting: setting)
     }
 
-    private var filteredItems: [GalleryCacheItem] {
-        store.filteredItems
+    private var tasks: [GalleryCacheItem] {
+        store.items.filter { !$0.isLibraryBook }
     }
 
     private var groupTitle: String {
+        if let smart = filter.smart { return smart.name }
+        if filter.addedSince != nil { return L10n.Localizable.Beta.recent }
+        if let facet = filter.facet { return facet.value }
         switch store.groupFilter {
         case .all: return L10n.Localizable.CacheView.Title.cache
         case .ungrouped: return L10n.Localizable.DownloadGroups.ungrouped
@@ -60,11 +95,16 @@ struct CacheView: View {
     }
 
     private var orderedItems: [GalleryCacheItem] {
-        filteredItems.sorted { $0.createdDate > $1.createdDate }
+        filter.select(
+            store.groupItems, sortedBy: sort,
+            records: filter.status != nil || filter.smart != nil || sort == .lastRead ? ReadingLibrary.shared.records : [:],
+            displaysJapaneseTitle: setting.displaysJapaneseTitle, tags: index.tags,
+            assignments: store.groups.assignments, searchText: store.searchText
+        )
     }
 
-    private var displayGalleries: [Gallery] {
-        orderedItems.map { item in
+    private func displayGalleries(_ items: [GalleryCacheItem]) -> [Gallery] {
+        items.map { item in
             var gallery = item.gallery
             gallery.title = displayTitle(for: item)
             gallery.pageCount = item.pageCount
@@ -72,16 +112,16 @@ struct CacheView: View {
         }
     }
 
-    private var listPresentations: [String: GalleryListPresentation] {
-        Dictionary(uniqueKeysWithValues: orderedItems.map { item in
+    private func listPresentations(_ items: [GalleryCacheItem]) -> [String: GalleryListPresentation] {
+        Dictionary(uniqueKeysWithValues: items.map { item in
             (
                 item.id,
                 GalleryListPresentation(
                     coverURL: item.coverFileURL
                         ?? item.detail.coverURL
                         ?? item.gallery.coverURL,
-                    status: listStatus(for: item),
-                    actionRevision: cacheActionRevision
+                    status: nil,
+                    actionRevision: AnyHashable([cacheActionRevision, AnyHashable(store.groups.assignments[item.id])])
                 )
             )
         })
@@ -101,52 +141,118 @@ struct CacheView: View {
                     tagTranslator: tagTranslator
                 )
             }
+            .environment(\.readerQueue, queue)
             .embeddedInNavigationStack(embedsInNavigationStack)
+            .fullScreenCover(item: $selectedBook) { gallery in
+                ShelfReader(gallery: gallery, setting: $setting, blurRadius: blurRadius)
+                    .environment(\.readerQueue, queue)
+            }
+            .sheet(item: $groupSheet) { sheet in
+                Group {
+                    switch sheet {
+                    case .pages(let gid):
+                        retryPages(gid)
+                    case .manage:
+                        DownloadGroupManagerView(store: store)
+                    case .move(let ids):
+                        DownloadGroupMoveView(store: store, initialSelection: ids)
+                    case .organize:
+                        DownloadGroupMoveView(store: store, initialSelection: nil, visibleIDs: orderedItems.map(\.id))
+                    }
+                }
+                .autoBlur(radius: blurRadius)
+                .tint(setting.accentColor)
+            }
     }
 
     private var navigationContent: some View {
-        Group {
-            if store.items.isEmpty {
-                ContentUnavailableView(
-                    L10n.Localizable.CacheView.Empty.Title.cache,
-                    systemImage: "square.and.arrow.down",
-                    description: Text(L10n.Localizable.CacheView.Empty.Description.cache)
-                )
-            } else if filteredItems.isEmpty {
-                if store.searchText.isEmpty {
-                    ContentUnavailableView(
-                        L10n.Localizable.DownloadGroups.empty,
-                        systemImage: "folder"
-                    )
-                } else {
-                    ContentUnavailableView.search(text: store.searchText)
+        VStack(spacing: 0) {
+            if !isSearchPresented {
+                HStack(spacing: 6) {
+                    Picker(Strings.all, selection: $showGroups) {
+                        Text(L10n.Localizable.Beta.comics).tag(false)
+                        Text(L10n.Localizable.Beta.groups).tag(true)
+                    }.pickerStyle(.segmented).frame(maxWidth: 360)
+                    Spacer(minLength: 0)
+                    let count = store.items.count - store.completedIDs.count
+                    Button { showTasks = true } label: {
+                        Label(Strings.tasks, systemImage: "arrow.down.circle")
+                            .labelStyle(.iconOnly)
+                        if count > 0 { Text(count.formatted()).font(.caption) }
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+                    .fixedSize()
+                    Button(Strings.bookmarks, systemImage: "bookmark") { showBookmarks = true }
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }.padding(.horizontal)
+            }
+            if showGroups {
+                GroupShelf(items: store.items.filter(\.isLibraryBook), groups: store.groups, tags: index.tags,
+                           index: index, query: groupSearch) { group, selection in
+                    filter = selection
+                    store.groupFilter = group
+                    store.searchText = ""
+                    groupSearch = ""
+                    isSearchPresented = false
+                    showGroups = false
                 }
             } else {
-                cacheList
+                let items = orderedItems
+                if !store.items.isEmpty { libraryControls }
+                if store.items.isEmpty {
+                    ContentUnavailableView(
+                        L10n.Localizable.CacheView.Empty.Title.cache, systemImage: "square.and.arrow.down",
+                        description: Text(L10n.Localizable.CacheView.Empty.Description.cache)
+                    )
+                } else if items.isEmpty {
+                    ContentUnavailableView(Strings.empty, systemImage: "books.vertical")
+                } else {
+                    cacheList(items).clipped()
+                }
             }
         }
-        .navigationTitle(groupTitle)
+        .background(Color(.systemGroupedBackground))
+        .appNavigationTitle(showGroups ? L10n.Localizable.CacheView.Title.cache : groupTitle,
+                            isRoot: embedsInNavigationStack)
+        .onReceive(NotificationCenter.default.publisher(for: DatabaseClient.galleryTagsChanged)) { note in
+            guard let id = note.object as? String, store.completedIDs.contains(id) else { return }
+            indexed[id] = nil
+            tagRevision &+= 1
+        }
+        .task(id: IndexRequest(versions: indexVersions, revision: tagRevision)) { await refreshIndex() }
+        .navigationDestination(isPresented: $showBookmarks) {
+            BookmarkShelf(items: store.items, setting: $setting, blurRadius: blurRadius)
+        }
+        .navigationDestination(isPresented: $checking) {
+            LibraryCheck(items: store.items, options: options)
+        }
+        .navigationDestination(isPresented: $showTasks) {
+            DownloadManager(items: tasks, cellular: $setting.cacheAllowsCellularAccess,
+                            title: displayTitle, actions: listActions) { item in
+                openBook(item.id, in: tasks, directly: true)
+            }
+            .appNavigationTitle(Strings.tasks)
+            .toolbar { taskActions }
+        }
         .gallerySearch(
-            text: $store.searchText,
+            text: showGroups ? $groupSearch : $store.searchText,
             isPresented: $isSearchPresented,
             tagTranslator: tagTranslator,
             setting: setting,
-            prompt: Text(L10n.Localizable.CacheView.Search.Prompt.cache)
+            prompt: Text(showGroups ? L10n.Localizable.Beta.local : L10n.Localizable.Beta.library)
         )
-        .toolbar { toolbarContent }
-        .sheet(item: $groupSheet) { sheet in
-            Group {
-                switch sheet {
-                case .manage:
-                    DownloadGroupManagerView(store: store)
-                case .move(let ids):
-                    DownloadGroupMoveView(store: store, initialSelection: ids)
-                case .organize:
-                    DownloadGroupMoveView(store: store, initialSelection: nil)
+        .toolbar {
+            if !showGroups { toolbarContent }
+            else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(L10n.Localizable.DownloadGroups.manage, systemImage: "folder.badge.gearshape") {
+                        groupSheet = .manage
+                    }
                 }
             }
-            .autoBlur(radius: blurRadius)
-            .tint(setting.accentColor)
         }
         .downloadGroupErrorAlert(Binding(
             get: { groupSheet == nil ? store.groupError : nil },
@@ -174,18 +280,60 @@ struct CacheView: View {
         }
     }
 
-    private var cacheList: some View {
-        GenericList(
-            galleries: displayGalleries,
+    private var indexVersions: [String: Date] {
+        guard showGroups || filter.smart != nil || filter.facet != nil ||
+                GalleryLocalSearchMatcher(store.searchText).terms.contains(where: \.isTag) else { return indexed }
+        return Dictionary(uniqueKeysWithValues: store.items.filter(\.isLibraryBook).map { ($0.id, $0.updatedDate) })
+    }
+
+    private func refreshIndex() async {
+        let versions = indexVersions
+        guard versions != indexed else { return }
+        let changed = Set(versions.keys.filter { indexed[$0] != versions[$0] })
+        var fetched = [String: [GalleryTag]]()
+        let ids = Array(changed)
+        for start in stride(from: 0, to: ids.count, by: 64) {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            let batch = Set(ids[start..<min(ids.count, start + 64)])
+            fetched.merge(DatabaseClient.live.libraryTags(for: batch)) { _, new in new }
+        }
+        guard !Task.isCancelled else { return }
+        let books = store.items.filter(\.isLibraryBook)
+        let previous = index
+        let updated = await Task.detached(priority: .utility) {
+            var result = previous
+            result.update(books, changed: changed, fetched: fetched)
+            return result
+        }.value
+        guard !Task.isCancelled else { return }
+        index = updated
+        indexed = versions
+    }
+
+    private func openBook(_ gid: String, in items: [GalleryCacheItem], directly: Bool) {
+        guard let item = store.items.first(where: { $0.id == gid }) else { return }
+        queue = items.map { ReaderEntry(id: $0.id) }
+        DatabaseClient.live.prepareDownload(item)
+        if directly {
+            selectedBook = item.gallery
+        } else {
+            store.send(.setNavigation(.detail(gid)))
+        }
+    }
+
+    private func cacheList(_ items: [GalleryCacheItem]) -> some View {
+        return GenericList(
+            galleries: displayGalleries(items),
             setting: setting,
             translationRevision: tagTranslator.renderRevision,
-            datasetIdentity: AnyHashable(store.groupFilter),
-            presentations: listPresentations,
+            datasetIdentity: AnyHashable([AnyHashable(store.groupFilter), AnyHashable(filter), AnyHashable(sort)]),
+            presentations: listPresentations(items),
             actionsProvider: listActions,
             pageNumber: nil,
             loadingState: .idle,
             footerLoadingState: .idle,
-            navigateAction: { store.send(.openDetail($0)) },
+            navigateAction: { openBook($0, in: items, directly: directReading) },
             translateAction: {
                 tagTranslator.lookup(
                     word: $0,
@@ -204,6 +352,53 @@ struct CacheView: View {
         )
     }
 
+    private func retryPages(_ gid: String) -> some View {
+        NavigationStack {
+            Group {
+                if let item = store.items.first(where: { $0.id == gid }), !item.isLibraryBook {
+                    let missing = item.missingPages()
+                    let failed = item.pageFailures ?? [:]
+                    let pages = missing.filter { failed[$0] != nil } + missing.filter { failed[$0] == nil }
+                    List {
+                        Section {
+                            Text(displayTitle(for: item)).font(.headline)
+                            if let reason = item.errorDescription {
+                                Text(reason).foregroundStyle(.red).textSelection(.enabled)
+                            }
+                            if item.status.isActive {
+                                ProgressView(item.status.value)
+                            }
+                        }
+                        Section {
+                            ForEach(pages, id: \.self) { page in
+                                HStack {
+                                    VStack(alignment: .leading) {
+                                        Text("#\(page)").monospacedDigit()
+                                        if let reason = failed[page] {
+                                            Text(reason).font(.caption).foregroundStyle(.red)
+                                        }
+                                    }
+                                    Spacer()
+                                    Button(L10n.Localizable.Beta.retryPage, systemImage: "arrow.clockwise") {
+                                        store.send(.retryPage(gid, page, options))
+                                    }
+                                    .disabled(item.status.isActive)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    ContentUnavailableView(Strings.empty, systemImage: "checkmark.circle")
+                }
+            }
+            .navigationTitle(L10n.Localizable.Beta.failedPages)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { groupSheet = nil } }
+            }
+        }
+    }
+
     private func displayTitle(for item: GalleryCacheItem) -> String {
         if setting.displaysJapaneseTitle,
            let title = item.detail.jpnTitle,
@@ -214,37 +409,13 @@ struct CacheView: View {
         return item.detail.title.isEmpty ? item.gallery.title : item.detail.title
     }
 
-    private func listStatus(for item: GalleryCacheItem) -> GalleryListStatus {
-        let pages = L10n.Localizable.CacheView.Value.pages(
-            "\(item.cachedPageCount)",
-            "\(item.pageCount)"
-        )
-        let detailText = item.byteCount > 0
-            ? [
-                pages,
-                ByteCountFormatter.string(
-                    fromByteCount: item.byteCount,
-                    countStyle: .file
-                )
-            ].joined(separator: "  ")
-            : pages
-
-        return GalleryListStatus(
-            text: item.status.value,
-            detailText: detailText,
-            message: item.status == .failed ? item.errorDescription : nil,
-            systemImage: statusSymbol(for: item.status),
-            tone: statusTone(for: item.status),
-            progress: item.isComplete ? nil : item.progress
-        )
-    }
-
     private var cacheActionRevision: AnyHashable {
         AnyHashable([
             setting.cacheImageQuality.rawValue,
             setting.cacheConcurrentDownloads,
             setting.cacheAllowsCellularAccess ? 1 : 0,
             setting.bypassesSNIFiltering ? 1 : 0,
+            directReading ? 1 : 0,
             store.hasLoadedGroups ? 1 : 0,
             store.isSavingGroups ? 1 : 0
         ])
@@ -256,6 +427,13 @@ struct CacheView: View {
         }
 
         var actions = [GalleryListAction]()
+        if item.isLibraryBook, directReading {
+            actions.append(GalleryListAction(
+                title: L10n.Localizable.DetailView.ContextMenu.Button.detail,
+                systemImage: "info.circle", role: .normal, edge: .leading, tint: .accent,
+                action: { openBook(gid, in: orderedItems, directly: false) }
+            ))
+        }
         if item.status.isActive {
             actions.append(
                 GalleryListAction(
@@ -267,7 +445,12 @@ struct CacheView: View {
                     action: { store.send(.pause(gid)) }
                 )
             )
-        } else if !item.isComplete {
+        } else if !item.isLibraryBook {
+            actions.append(GalleryListAction(
+                title: L10n.Localizable.Beta.failedPages, systemImage: "doc.badge.arrow.up",
+                role: .normal, edge: .trailing, tint: .accent,
+                action: { groupSheet = .pages(gid) }
+            ))
             actions.append(
                 GalleryListAction(
                     title: item.status == .failed
@@ -285,6 +468,12 @@ struct CacheView: View {
         }
 
         if store.hasLoadedGroups && !store.isSavingGroups {
+            if item.isLibraryBook, let id = store.groups.assignments[gid] {
+                actions.append(GalleryListAction(
+                    title: Strings.cover, systemImage: "photo", role: .normal, edge: .leading, tint: .green,
+                    action: { store.send(.mutateGroups(.cover(id, gid))) }
+                ))
+            }
             actions.append(
                 GalleryListAction(
                     title: L10n.Localizable.DownloadGroups.move,
@@ -310,35 +499,115 @@ struct CacheView: View {
         return actions
     }
 
-    private func statusSymbol(for status: GalleryCacheStatus) -> String {
-        switch status {
-        case .queued:
-            return "clock"
-        case .resolving:
-            return "link"
-        case .downloading:
-            return "arrow.down.circle.fill"
-        case .paused:
-            return "pause.circle.fill"
-        case .completed:
-            return "checkmark.circle.fill"
-        case .failed:
-            return "exclamationmark.triangle.fill"
+    private var libraryControls: some View {
+        return VStack(spacing: 10) {
+            Picker(L10n.Localizable.CacheView.Title.cache, selection: $filter.status) {
+                Text(Strings.all).tag(nil as ReadingStatus?)
+                ForEach([ReadingStatus.reading, .unread, .finished], id: \.self) { status in
+                    Text(status.title).tag(Optional(status))
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            if filter.addedSince != nil || filter.facet != nil || filter.smart != nil {
+                Button(groupTitle, systemImage: "xmark.circle.fill") {
+                    filter.addedSince = nil
+                    filter.facet = nil
+                    filter.smart = nil
+                }
+                .font(.subheadline).lineLimit(1)
+            }
+            if store.groupFilter != .all && (isSearchPresented || store.groups.groups.isEmpty) {
+                Button(groupTitle, systemImage: "xmark.circle.fill") { store.groupFilter = .all }
+                    .font(.subheadline).lineLimit(1)
+            }
+            if !isSearchPresented && !store.groups.groups.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 18) {
+                        let books = store.items.filter(\.isLibraryBook)
+                        let groups = Dictionary(grouping: books) { store.groups.assignments[$0.id] }
+                        groupButton(.all, name: L10n.Localizable.DownloadGroups.all, members: books)
+                        ForEach(store.groups.groups) { group in
+                            groupButton(.group(group.id), name: group.name, members: groups[group.id] ?? [],
+                                        cover: group.coverID)
+                        }
+                        groupButton(.ungrouped, name: L10n.Localizable.DownloadGroups.ungrouped,
+                                    members: groups[nil] ?? [])
+                    }
+                }
+                .contentMargins(.horizontal, GalleryStyle.gutter, for: .scrollContent)
+                .frame(minHeight: 46)
+                .accessibilityLabel(L10n.Localizable.DownloadGroups.filter)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func groupButton(
+        _ selection: DownloadGroupFilter, name: String, members: [GalleryCacheItem], cover: String? = nil
+    ) -> some View {
+        let selected = store.groupFilter == selection
+        let custom = cover.flatMap { id in members.first { $0.id == id } }
+        return Button {
+            filter.facet = nil
+            filter.smart = nil
+            filter.addedSince = nil
+            store.groupFilter = selection
+        } label: {
+            HStack(spacing: 8) {
+                if members.isEmpty {
+                    Image(systemName: "folder")
+                } else {
+                    ZStack {
+                        ForEach(Array((custom.map { [$0] } ?? Array(members.prefix(2))).enumerated().reversed()),
+                                id: \.element.id) { index, item in
+                            KFImage(item.coverFileURL ?? item.gallery.coverURL)
+                                .placeholder { Color(.tertiarySystemFill) }
+                                .downsampling(size: CGSize(width: 90, height: 120))
+                                .resizable().scaledToFill()
+                                .frame(width: 28, height: 38)
+                                .clipShape(.rect(cornerRadius: 4))
+                                .offset(x: CGFloat(index * 5), y: CGFloat(index * -3))
+                        }
+                    }
+                    .frame(width: 36, height: 44)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).font(.subheadline.weight(selected ? .bold : .medium))
+                        .foregroundStyle(selected ? Color.accentColor : .primary)
+                    Text(members.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .frame(maxWidth: 150, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .dropDestination(for: BookDrag.self) { books, _ in
+            guard selection != .all, store.hasLoadedGroups, !store.isSavingGroups else { return false }
+            let ids = Set(books.map(\.id)).intersection(store.completedIDs)
+            guard !ids.isEmpty else { return false }
+            let target: UUID? = if case .group(let id) = selection { id } else { nil }
+            store.send(.mutateGroups(.assign(ids, target)))
+            return true
         }
     }
 
-    private func statusTone(
-        for status: GalleryCacheStatus
-    ) -> GalleryListStatusTone {
-        switch status {
-        case .completed:
-            return .success
-        case .failed:
-            return .failure
-        case .paused:
-            return .warning
-        case .queued, .resolving, .downloading:
-            return .accent
+    @ToolbarContentBuilder
+    private var taskActions: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(L10n.Localizable.CacheView.Button.resumeAll, systemImage: "play.fill") {
+                store.send(.resumeAll(options))
+            }
+            .disabled(!tasks.contains { !$0.status.isActive })
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(L10n.Localizable.CacheView.Button.pauseAll, systemImage: "pause.fill") {
+                store.send(.pauseAll)
+            }
+            .disabled(!tasks.contains { $0.status.isActive })
         }
     }
 
@@ -346,49 +615,42 @@ struct CacheView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Picker(L10n.Localizable.DownloadGroups.filter, selection: $store.groupFilter) {
-                    Text(L10n.Localizable.DownloadGroups.all).tag(DownloadGroupFilter.all)
-                    Text(L10n.Localizable.DownloadGroups.ungrouped).tag(DownloadGroupFilter.ungrouped)
-                    ForEach(store.groups.groups) { group in
-                        Text(group.name).tag(DownloadGroupFilter.group(group.id))
-                    }
-                }
-                Divider()
-                Button {
-                    groupSheet = .manage
-                } label: {
-                    Label(L10n.Localizable.DownloadGroups.manage, systemImage: "folder.badge.gearshape")
-                }
-            } label: {
-                Image(systemName: "folder")
-            }
-            .disabled(!store.hasLoadedGroups)
-            .accessibilityLabel(L10n.Localizable.DownloadGroups.filter)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button {
+                Button(L10n.Localizable.Beta.check, systemImage: "checkmark.shield") { checking = true }
+                Button(L10n.Localizable.DownloadGroups.organize, systemImage: "folder.badge.plus") {
                     groupSheet = .organize
-                } label: {
-                    Label(L10n.Localizable.DownloadGroups.organize, systemImage: "checklist")
                 }
-                .disabled(!store.hasLoadedGroups || filteredItems.isEmpty)
+                .disabled(!store.hasLoadedGroups || orderedItems.isEmpty)
 
                 Divider()
-                Button {
-                    store.send(.resumeAll(options))
+                GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                    .pickerStyle(.menu)
+                Picker(selection: $sort) {
+                    ForEach(LibrarySort.allCases, id: \.self) { option in
+                        Label(option.title, systemImage: option.symbol).tag(option)
+                    }
                 } label: {
-                    Label(L10n.Localizable.CacheView.Button.resumeAll, systemImage: "play.fill")
+                    Label(Strings.sort, systemImage: "arrow.up.arrow.down")
                 }
-                .disabled(!store.items.contains(where: { !$0.isComplete && !$0.status.isActive }))
-
-                Button {
-                    store.send(.pauseAll)
+                .pickerStyle(.menu)
+                Picker(selection: $filter.language) {
+                    Text(Strings.all).tag(nil as Language?)
+                    ForEach(Set(store.items.map(\.detail.language)).sorted { $0.value < $1.value }, id: \.self) {
+                        Text($0.value).tag(Optional($0))
+                    }
                 } label: {
-                    Label(L10n.Localizable.CacheView.Button.pauseAll, systemImage: "pause.fill")
+                    Label(L10n.Localizable.GalleryInfosView.Title.language, systemImage: "globe")
                 }
-                .disabled(!store.items.contains(where: \.status.isActive))
-
+                .pickerStyle(.menu)
+                Picker(selection: $filter.category) {
+                    Text(Strings.all).tag(nil as Category?)
+                    ForEach(Category.allCases) { category in
+                        Text(category.value).tag(Optional(category))
+                    }
+                } label: {
+                    Label(L10n.Localizable.GalleryInfosView.Title.category, systemImage: "square.grid.2x2")
+                }
+                .pickerStyle(.menu)
+                Toggle(Strings.direct, systemImage: "book", isOn: $directReading)
                 Divider()
 
                 Button(role: .destructive) {
@@ -396,11 +658,195 @@ struct CacheView: View {
                 } label: {
                     Label(L10n.Localizable.CacheView.Button.deleteAll, systemImage: "trash")
                 }
-                .disabled(store.items.isEmpty)
+                .disabled(store.items.isEmpty || store.groupFilter != .all || !store.searchText.isEmpty || filter != .init())
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Label(L10n.Localizable.CacheView.Button.more, systemImage:
+                        filter.language == nil && filter.category == nil ? "ellipsis" : "line.3.horizontal.decrease")
             }
-            .accessibilityLabel(L10n.Localizable.CacheView.Button.more)
+        }
+    }
+}
+
+struct GroupShelf: View {
+    let items: [GalleryCacheItem]
+    let groups: DownloadGroupLibrary
+    let tags: [String: [GalleryTag]]
+    var index: LibraryIndex?
+    var query = ""
+    @AppStorage("library.smart.v1") private var smartData = Data()
+    @State private var draft: SmartGroup?
+    let select: (DownloadGroupFilter, LibraryFilter) -> Void
+
+    private var custom: [SmartGroup] {
+        (try? JSONDecoder().decode([SmartGroup].self, from: smartData)) ?? []
+    }
+    @AppStorage("library.groupBy") private var grouping = LibraryGrouping.groups
+    private typealias Strings = L10n.Localizable.Beta
+    private let columns = [GridItem(.adaptive(minimum: 125, maximum: 200), spacing: 16)]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+                if grouping == .groups {
+                    let grouped = Dictionary(grouping: items) { groups.assignments[$0.id] }
+                    Section {
+                        tile(L10n.Localizable.Books.all, items)
+                        let records = ReadingLibrary.shared.records
+                        forStatus(records)
+                        let cutoff = Date.now.addingTimeInterval(-7 * 86400)
+                        tile(Strings.recent, items.filter { $0.createdDate >= cutoff },
+                             filter: .init(addedSince: cutoff))
+                        ForEach(custom) { group in
+                            let matching = items.filter {
+                                group.matches($0, record: records[$0.id] ?? .init(), tags: tags[$0.id],
+                                              group: groups.assignments[$0.id])
+                            }
+                            tile(group.name, matching, filter: .init(smart: group))
+                                .contextMenu {
+                                    Button(Strings.editSmart, systemImage: "pencil") { draft = group }
+                                }
+                        }
+                    } header: { header(Strings.smart) }
+                    Section {
+                        ForEach(groups.groups) { group in
+                            tile(group.name, grouped[group.id] ?? [], group: .group(group.id),
+                                 cover: group.coverID, style: group)
+                        }
+                        tile(L10n.Localizable.DownloadGroups.ungrouped, grouped[nil] ?? [], group: .ungrouped)
+                    } header: { header(grouping.label) }
+                } else {
+                    let buckets = index?.members(grouping) ?? grouping.buckets(items, tags: tags).mapValues { Set($0.map(\.id)) }
+                    let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+                    let names = buckets.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                    ForEach(names.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }, id: \.self) { name in
+                        let books = (buckets[name] ?? []).sorted().compactMap { byID[$0] }
+                        tile(name, books, filter: .init(facet: .init(kind: grouping, value: name)))
+                    }
+                }
+            }
+            .padding()
+        }
+        .sheet(item: $draft) { original in
+            SmartGroupEditor(draft: original, items: items, groups: groups, tags: tags, save: { value in
+                var saved = custom
+                if let position = saved.firstIndex(where: { $0.id == original.id }) {
+                    if let value { saved[position] = value } else { saved.remove(at: position) }
+                } else if let value { saved.append(value) }
+                if let data = try? JSONEncoder().encode(saved) { smartData = data }
+            }, existing: custom.contains { $0.id == original.id })
+        }
+        .toolbar {
+            Button(Strings.addSmart, systemImage: "plus") {
+                grouping = .groups
+                draft = SmartGroup()
+            }
+            Menu(Strings.groupBy, systemImage: "square.grid.2x2") {
+                Picker(Strings.groupBy, selection: $grouping) {
+                    ForEach(LibraryGrouping.allCases, id: \.self) { kind in
+                        Label(kind.label, systemImage: kind.symbol).tag(kind)
+                    }
+                }.pickerStyle(.inline)
+            }
+        }
+    }
+
+    private func forStatus(_ records: [String: ReadingRecord]) -> some View {
+        ForEach([ReadingStatus.unread, .reading, .finished], id: \.self) { status in
+            tile(status.title, items.filter { (records[$0.id] ?? .init()).status(total: $0.pageCount) == status },
+                 filter: .init(status: status))
+        }
+    }
+
+    private func header(_ name: String) -> some View {
+        Text(name).font(.title3.bold()).frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func tile(
+        _ title: String, _ books: [GalleryCacheItem], group: DownloadGroupFilter = .all,
+        filter: LibraryFilter = .init(), cover: String? = nil, style: DownloadGroup? = nil
+    ) -> some View {
+        if query.isEmpty || title.localizedCaseInsensitiveContains(query) {
+            Button { select(group, filter) } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    GroupCollage(books: books, cover: cover, style: style)
+                        .aspectRatio(0.82, contentMode: .fit)
+                        .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
+                    Text(title).font(.subheadline.bold()).lineLimit(2)
+                    let size = books.reduce(Int64.zero) { $0 + $1.byteCount }
+                    Text(books.count.formatted() + " · " + ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+private struct BookmarkShelf: View {
+    let items: [GalleryCacheItem]
+    @Binding var setting: Setting
+    let blurRadius: Double
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected: Destination?
+    @State private var queue = [ReaderEntry]()
+    @State private var galleries = [String: Gallery]()
+
+    private struct Destination: Identifiable {
+        let gallery: Gallery
+        let page: Int
+        var id: String { gallery.id }
+    }
+
+    var body: some View {
+        let saved = ReadingLibrary.shared.records.filter { !$0.value.metadata.bookmarks.isEmpty }
+        let ids = saved.keys.sorted {
+            let left = saved[$0]?.metadata.lastRead ?? .distantPast
+            let right = saved[$1]?.metadata.lastRead ?? .distantPast
+            return left != right ? left > right : $0 < $1
+        }
+        let downloads = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        List {
+            ForEach(ids, id: \.self) { id in
+                let local = downloads[id]
+                let gallery = local?.gallery ?? galleries[id]
+                Section(gallery?.title ?? id) {
+                    ForEach((saved[id]?.metadata.bookmarks ?? []).sorted(), id: \.self) { page in
+                        HStack {
+                            Button {
+                                guard let gallery else { return }
+                                if let local { DatabaseClient.live.prepareDownload(local) }
+                                queue = ids.flatMap { gid in
+                                    (saved[gid]?.metadata.bookmarks ?? []).sorted().map { ReaderEntry(id: gid, page: $0) }
+                                }
+                                selected = Destination(gallery: gallery, page: page)
+                            } label: {
+                                Label(L10n.Localizable.Books.atPage(page), systemImage: "book")
+                                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+                            }
+                            .disabled(gallery == nil)
+                            Button(L10n.Localizable.Books.removeBookmark, systemImage: "bookmark.slash") {
+                                ReadingLibrary.shared.toggleBookmark(id, page: page, total: page)
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+        .overlay {
+            if ids.isEmpty { ContentUnavailableView(L10n.Localizable.Books.empty, systemImage: "bookmark") }
+        }
+        .appNavigationTitle(L10n.Localizable.Books.bookmarks)
+        .task(id: ids) {
+            let books = DatabaseClient.live.galleries(withIDs: ids)
+            galleries = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+        }
+        .fullScreenCover(item: $selected) { book in
+            ShelfReader(gallery: book.gallery, setting: $setting, blurRadius: blurRadius, page: book.page)
+                .environment(\.readerQueue, queue)
+                .environment(\.returnToLibrary, { dismiss() })
         }
     }
 }
@@ -429,13 +875,43 @@ struct DownloadGroupManagerView: View {
                     }
                 }
                 Section {
+                    let grouped = Dictionary(grouping: store.items) { store.groups.assignments[$0.id] }
                     ForEach(store.groups.groups) { group in
+                        let members = grouped[group.id] ?? []
                         HStack {
-                            Label(group.name, systemImage: "folder")
+                            Label(group.name, systemImage: group.icon ?? "folder").foregroundStyle(group.color)
                             Spacer()
-                            Text(store.items.filter { store.groups.assignments[$0.id] == group.id }.count.formatted())
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .trailing) {
+                                Text(members.count.formatted())
+                                Text(ByteCountFormatter.string(
+                                    fromByteCount: members.reduce(Int64.zero) { $0 + $1.byteCount },
+                                    countStyle: .file
+                                )).font(.caption)
+                            }
+                            .foregroundStyle(.secondary)
                             Menu {
+                                Button(group.pinned == true ? L10n.Localizable.Beta.unpin : L10n.Localizable.Beta.pin,
+                                       systemImage: "pin") {
+                                    store.send(.mutateGroups(.style(group.id, icon: group.icon, tint: group.tint,
+                                                                   pinned: group.pinned != true)))
+                                }
+                                Menu(L10n.Localizable.Beta.icon) {
+                                    ForEach(DownloadGroup.symbols, id: \.self) { icon in
+                                        Button { style(group, icon: icon) } label: { Image(systemName: icon) }
+                                    }
+                                }
+                                Menu(L10n.Localizable.Beta.tint) {
+                                    ForEach(DownloadGroup.colors.indices, id: \.self) { index in
+                                        Button { style(group, tint: index) } label: {
+                                            Image(systemName: "circle.fill").tint(DownloadGroup.colors[index])
+                                        }
+                                    }
+                                }
+                                if group.coverID != nil {
+                                    Button(L10n.Localizable.Books.automatic, systemImage: "photo.stack") {
+                                        store.send(.mutateGroups(.cover(group.id, nil)))
+                                    }
+                                }
                                 Button {
                                     editedName = group.name
                                     editedGroup = group
@@ -452,6 +928,11 @@ struct DownloadGroupManagerView: View {
                             }
                             .accessibilityLabel(group.name)
                         }
+                    }
+                    .onMove { source, destination in
+                        var ids = store.groups.groups.map(\.id)
+                        ids.move(fromOffsets: source, toOffset: destination)
+                        store.send(.mutateGroups(.order(ids)))
                     }
                 }
             }
@@ -487,6 +968,11 @@ struct DownloadGroupManagerView: View {
         .downloadGroupErrorAlert($store.groupError)
     }
 
+    private func style(_ group: DownloadGroup, icon: String? = nil, tint: Int? = nil) {
+        store.send(.mutateGroups(.style(group.id, icon: icon ?? group.icon, tint: tint ?? group.tint,
+                                       pinned: group.pinned == true)))
+    }
+
     private func createGroup() {
         guard !newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !store.isSavingGroups else { return }
@@ -498,11 +984,25 @@ struct DownloadGroupManagerView: View {
 struct DownloadGroupMoveView: View {
     @Bindable var store: StoreOf<CacheReducer>
     let initialSelection: Set<String>?
+    var visibleIDs: [String]?
     @Environment(\.dismiss) private var dismiss
     @State private var selection = Set<String>()
+    @State private var confirmsDeletion = false
 
     private var items: [GalleryCacheItem] {
-        store.filteredItems.sorted { $0.createdDate > $1.createdDate }
+        guard let visibleIDs else { return store.groupItems.sorted { $0.createdDate > $1.createdDate } }
+        let byID = Dictionary(uniqueKeysWithValues: store.items.map { ($0.id, $0) })
+        return visibleIDs.compactMap { byID[$0] }
+    }
+
+    private func mark(finished: Bool) {
+        let books = items.filter { selection.contains($0.id) }.map { item in
+            var gallery = item.gallery
+            gallery.pageCount = item.pageCount
+            return gallery
+        }
+        ReadingLibrary.shared.mark(books, finished: finished)
+        dismiss()
     }
 
     var body: some View {
@@ -522,9 +1022,11 @@ struct DownloadGroupMoveView: View {
                         .tag(item.id)
                     }
                     .environment(\.editMode, .constant(.active))
+                    .safeAreaInset(edge: .bottom) { selectionActions }
                 }
             }
-            .navigationTitle(L10n.Localizable.DownloadGroups.move)
+            .navigationTitle(initialSelection == nil
+                ? L10n.Localizable.DownloadGroups.organize : L10n.Localizable.DownloadGroups.move)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -532,18 +1034,10 @@ struct DownloadGroupMoveView: View {
                 }
                 if initialSelection == nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
+                        Button(L10n.Localizable.DownloadGroups.selectAll) {
                             selection = Set(items.map(\.id))
-                        } label: {
-                            Image(systemName: "checkmark.circle")
                         }
-                        .accessibilityLabel(L10n.Localizable.DownloadGroups.selectAll)
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Menu { destinations } label: {
-                            Label(L10n.Localizable.DownloadGroups.move, systemImage: "folder")
-                        }
-                        .disabled(selection.isEmpty || store.isSavingGroups)
+                        .disabled(items.isEmpty || selection.count == items.count)
                     }
                 }
             }
@@ -552,6 +1046,48 @@ struct DownloadGroupMoveView: View {
         .onChange(of: store.items.map(\.id)) { _, ids in
             selection.formIntersection(ids)
         }
+    }
+
+    private var selectionActions: some View {
+        HStack(spacing: 12) {
+            Text(selection.count.formatted())
+                .font(.subheadline.bold().monospacedDigit())
+                .frame(minWidth: 32)
+            Divider().frame(height: 22)
+            Menu { destinations } label: {
+                Label(L10n.Localizable.DownloadGroups.move, systemImage: "folder")
+                    .frame(width: 44, height: 44)
+            }
+            .disabled(store.isSavingGroups)
+            Menu {
+                Button(L10n.Localizable.Books.markRead, systemImage: "checkmark.circle") { mark(finished: true) }
+                Button(L10n.Localizable.Books.markUnread, systemImage: "circle") { mark(finished: false) }
+            } label: {
+                Label(L10n.Localizable.Books.reading, systemImage: "book")
+                    .frame(width: 44, height: 44)
+            }
+            Button(role: .destructive) { confirmsDeletion = true } label: {
+                Label(L10n.Localizable.CacheView.Button.delete, systemImage: "trash")
+                    .frame(width: 44, height: 44)
+            }
+            .confirmationDialog(
+                L10n.Localizable.Books.deleteSelection, isPresented: $confirmsDeletion, titleVisibility: .visible
+            ) {
+                Button(L10n.Localizable.CacheView.Button.delete, role: .destructive) {
+                    store.send(.deleteSelection(selection.intersection(items.map(\.id))))
+                    dismiss()
+                }
+            } message: {
+                Text(L10n.Localizable.CacheView.Confirmation.DeleteAll.message)
+            }
+        }
+        .labelStyle(.iconOnly)
+        .font(.title3)
+        .disabled(selection.isEmpty)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
+        .glassEffect()
+        .padding(.bottom, 8)
     }
 
     @ViewBuilder private var destinations: some View {

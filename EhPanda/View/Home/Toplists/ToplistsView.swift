@@ -70,7 +70,7 @@ struct ToplistsView: View {
             isPresented: $isSearchPresented,
             tagTranslator: tagTranslator,
             setting: setting,
-            prompt: Text(L10n.Localizable.Searchable.Prompt.filter)
+            prompt: Text(L10n.Localizable.Beta.local)
         )
         .onAppear {
             if store.galleries?.isEmpty != false {
@@ -80,7 +80,7 @@ struct ToplistsView: View {
             }
         }
         .toolbar(content: toolbar)
-        .navigationTitle(navigationTitle)
+        .appNavigationTitle(navigationTitle)
 
         content.adaptiveGalleryDetail(
             selection: $store.route.sending(\.setNavigation).detail,
@@ -94,13 +94,15 @@ struct ToplistsView: View {
     }
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem {
+            GalleryDisplayPicker(mode: $setting.listDisplayMode)
+                .pickerStyle(.menu)
             ToplistsTypeMenu(type: store.type) { type in
                 if type != store.type {
                     store.send(.setToplistsType(type))
                 }
             }
             if AppUtil.galleryHost == .ehentai {
-                JumpPageButton(pageNumber: store.pageNumber ?? .init(), hideText: true) {
+                JumpPageButton(pageNumber: store.pageNumber ?? .init()) {
                     store.send(.presentJumpPageAlert)
                 }
             }

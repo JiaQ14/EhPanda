@@ -30,8 +30,13 @@ struct EhTagTranslationDatabaseResponse: Codable {
     let data: [Model]
 
     var tagTranslations: [String: TagTranslation] {
-        .init(uniqueKeysWithValues: data.flatMap(\.tagTranslations).map({
-            ($0.namespace.rawValue + $0.key, $0)
-        }))
+        // Custom files may split a namespace across sections. The last definition wins.
+        var translations = [String: TagTranslation]()
+        for section in data {
+            for entry in section.tagTranslations where !entry.key.isEmpty {
+                translations[entry.namespace.rawValue + entry.key] = entry
+            }
+        }
+        return translations
     }
 }

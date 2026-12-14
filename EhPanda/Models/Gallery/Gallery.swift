@@ -13,12 +13,6 @@ struct Gallery: Identifiable, Codable, Equatable, Hashable {
         hasher.combine(gid)
     }
 
-    static func mockGalleries(count: Int, randomID: Bool = true) -> [Gallery] {
-        guard randomID, count > 0 else {
-            return Array(repeating: .empty, count: count)
-        }
-        return (0...count).map { _ in .empty }
-    }
     static var empty: Gallery {
         .init(
             gid: UUID().uuidString,
@@ -100,10 +94,6 @@ extension Gallery: DateFormattable, CustomStringConvertible {
     var description: String {
         "Gallery(\(gid))"
     }
-
-    var filledCount: Int { Int(rating) }
-    var halfFilledCount: Int { Int(rating - 0.5) == filledCount ? 1 : 0 }
-    var notFilledCount: Int { 5 - filledCount - halfFilledCount }
 
     var color: Color {
         category.color

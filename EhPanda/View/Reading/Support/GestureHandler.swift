@@ -12,6 +12,14 @@ final class GestureHandler: ObservableObject {
     @Published private var baseScale: Double = 1
     @Published private var newOffset: CGSize = .zero
 
+    func reset() {
+        scaleAnchor = .center
+        offset = .zero
+        newOffset = .zero
+        scale = 1
+        baseScale = 1
+    }
+
     private func edgeWidth(x: Double) -> Double {
         let marginW = DeviceUtil.absWindowW * (scale - 1) / 2
         let leadingMargin = scaleAnchor.x / 0.5 * marginW

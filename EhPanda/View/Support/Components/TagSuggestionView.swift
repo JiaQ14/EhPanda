@@ -6,27 +6,82 @@
 import SwiftUI
 import Kingfisher
 
+struct QueryTag: Identifiable, Equatable {
+    let id: Int
+    let value: String
+    let source: String
+
+    static func parse(_ text: String) -> [Self] {
+        GalleryLocalSearchMatcher.tokens(in: text).enumerated().compactMap { index, token in
+            let parts = SearchTerm(token)
+            guard parts.isTag, !parts.text.isEmpty,
+                  token.filter({ $0 == "\"" }).count.isMultiple(of: 2) else { return nil }
+            return Self(id: index, value: token, source: text)
+        }
+    }
+
+    func formatted(_ translations: [String: TagTranslation]) -> String {
+        let term = SearchTerm(value)
+        let category = term.namespace?.value ?? L10n.Localizable.Books.tags
+        let key = (term.namespace?.rawValue ?? "") + term.text.lowercased()
+        let display = translations[key]?.displayValue
+        let name = display.map { $0 + " · " + term.text } ?? term.text
+        let sign = term.excluded ? L10n.Localizable.Beta.exclude + " · " : ""
+        return sign + category + ": " + name + (term.exact ? " =" : "")
+    }
+
+    func adjusted(excluded: Bool? = nil, exact: Bool? = nil) -> String {
+        let term = SearchTerm(value)
+        let quoted = term.text.contains(" ")
+        let body = term.text + ((exact ?? term.exact) ? "$" : "")
+        let prefix = term.prefix.isEmpty ? "" : term.prefix + ":"
+        return ((excluded ?? term.excluded) ? "-" : "") + prefix + (quoted ? "\"\(body)\"" : body)
+    }
+
+    func replacing(in current: String, with value: String) -> String {
+        guard current == source else { return current }
+        var words = GalleryLocalSearchMatcher.tokens(in: current)
+        guard words.indices.contains(id) else { return current }
+        words[id] = TagSuggestionEngine.submittedText(value)
+        let text = words.filter { !$0.isEmpty }.joined(separator: " ")
+        return text.isEmpty ? "" : text + " "
+    }
+}
+
 // MARK: TagSuggestionOverlay
 struct TagSuggestionOverlay: View {
     @Binding private var keyword: String
-    private let translations: [String: TagTranslation]
+    private let translator: TagTranslator
+
+    private struct SuggestionQuery: Equatable {
+        let text: String
+        let revision: TagTranslator.RenderRevision
+    }
+
+    private var query: SuggestionQuery? {
+        guard isEnabled, isPresented, !raw, !keyword.isEmpty else { return nil }
+        return .init(text: keyword, revision: translator.renderRevision)
+    }
     private let showsImages: Bool
     private let isEnabled: Bool
     private let isPresented: Bool
     private let maximumCount: Int?
 
     @State private var suggestions = [TagSuggestion]()
+    @State private var editing: QueryTag?
+    @AppStorage("search.rawSyntax") private var raw = false
+    @State private var draft = ""
 
     init(
         keyword: Binding<String>,
-        translations: [String: TagTranslation],
+        translator: TagTranslator,
         showsImages: Bool,
         isEnabled: Bool,
         isPresented: Bool,
         maximumCount: Int? = nil
     ) {
         _keyword = keyword
-        self.translations = translations
+        self.translator = translator
         self.showsImages = showsImages
         self.isEnabled = isEnabled
         self.isPresented = isPresented
@@ -34,11 +89,59 @@ struct TagSuggestionOverlay: View {
     }
 
     private var showsSuggestions: Bool {
-        isEnabled && isPresented && !suggestions.isEmpty
+        !raw && isEnabled && isPresented && !suggestions.isEmpty
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
+        let tokens = isPresented ? QueryTag.parse(keyword) : []
+        VStack(spacing: 0) {
+            if !tokens.isEmpty || (isPresented && !keyword.isEmpty && raw) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        Button { raw.toggle() } label: {
+                            Image(systemName: raw ? "tag" : "chevron.left.forwardslash.chevron.right")
+                                .frame(width: 40, height: 40)
+                        }.accessibilityLabel(raw ? L10n.Localizable.Books.tags : L10n.Localizable.Beta.syntax)
+                        ForEach(raw ? [] : tokens) { token in
+                            HStack(spacing: 8) {
+                                Button {
+                                    draft = token.value
+                                    editing = token
+                                } label: {
+                                    Text(verbatim: token.formatted(translator.translations)).lineLimit(1)
+                                }
+                                Button {
+                                    keyword = token.replacing(in: keyword, with: "")
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityLabel(L10n.Localizable.ConfirmationDialog.Button.delete)
+                                }
+                            }
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 12).frame(minHeight: 38)
+                            .background(.tint.opacity(0.1), in: Capsule())
+                            .contextMenu {
+                                Button(L10n.Localizable.Beta.include, systemImage: "plus") {
+                                    keyword = token.replacing(in: keyword, with: token.adjusted(excluded: false))
+                                }
+                                Button(L10n.Localizable.Beta.exclude, systemImage: "minus") {
+                                    keyword = token.replacing(in: keyword, with: token.adjusted(excluded: true))
+                                }
+                                Toggle(L10n.Localizable.Beta.exact, isOn: Binding(
+                                    get: { SearchTerm(token.value).exact },
+                                    set: { keyword = token.replacing(in: keyword, with: token.adjusted(exact: $0)) }
+                                ))
+                                Button(L10n.Localizable.Beta.syntax, systemImage: "chevron.left.forwardslash.chevron.right") {
+                                    raw = true
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal).padding(.vertical, 5)
+                }
+                .background(.regularMaterial)
+            }
             if showsSuggestions {
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -57,29 +160,27 @@ struct TagSuggestionOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .allowsHitTesting(showsSuggestions)
-        .onAppear(perform: analyze)
-        .onChange(of: keyword) {
-            analyze()
+        .allowsHitTesting(showsSuggestions || !tokens.isEmpty || (raw && isPresented && !keyword.isEmpty))
+        .alert(L10n.Localizable.Beta.editTag, isPresented: Binding(
+            get: { editing != nil }, set: { if !$0 { editing = nil } }
+        ), presenting: editing) { token in
+            TextField(L10n.Localizable.Books.tags, text: $draft)
+                .autocorrectionDisabled().textInputAutocapitalization(.never)
+            Button(L10n.Localizable.DownloadGroups.save) {
+                keyword = token.replacing(in: keyword, with: draft)
+            }
+            Button(role: .cancel) {}
         }
-        .onChange(of: translations.count) {
-            analyze()
-        }
-        .onChange(of: isEnabled) {
-            analyze()
-        }
-    }
-
-    private func analyze() {
-        guard isEnabled else {
+        .task(id: query) {
             suggestions = []
-            return
+            guard let query else { return }
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            let result = await TagSuggestionEngine.matches(
+                for: query.text, translations: translator.translations, maximumCount: maximumCount
+            )
+            guard !Task.isCancelled, query == self.query else { return }
+            suggestions = result
         }
-        suggestions = TagSuggestionEngine.suggestions(
-            for: keyword,
-            translations: translations,
-            maximumCount: maximumCount
-        )
     }
 }
 
@@ -99,12 +200,19 @@ extension View {
 }
 
 private struct GallerySearchModifier: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.windowSize) private var windowSize
+    @Environment(\.inSheet) private var inSheet
     @Binding var text: String
     @Binding var isPresented: Bool
     @FocusState private var isFocused: Bool
     let tagTranslator: TagTranslator
     let setting: Setting
     let prompt: Text?
+
+    private var usesToolbar: Bool {
+        DeviceUtil.isPad && !inSheet && sizeClass == .regular && windowSize.width >= 960
+    }
 
     func body(content: Content) -> some View {
         content.searchable(
@@ -113,11 +221,9 @@ private struct GallerySearchModifier: ViewModifier {
                 set: { text = TagSuggestionEngine.normalizedText($0) }
             ),
             isPresented: $isPresented,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: prompt
+            placement: usesToolbar ? .toolbar : .navigationBarDrawer(displayMode: .always),
+            prompt: prompt ?? Text(L10n.Localizable.Beta.online)
         )
-        // Floating iPad tabs must not inherit Home's large-title height during search.
-        .navigationBarTitleDisplayMode(DeviceUtil.isPad ? .inline : .automatic)
         .searchFocused($isFocused)
         .onChange(of: isFocused) { _, focused in
             if focused {
@@ -127,7 +233,7 @@ private struct GallerySearchModifier: ViewModifier {
         .overlay {
             TagSuggestionOverlay(
                 keyword: $text,
-                translations: tagTranslator.translations,
+                translator: tagTranslator,
                 showsImages: setting.showsImagesInTags,
                 isEnabled: setting.showsTagsSearchSuggestion,
                 isPresented: isFocused,
@@ -208,13 +314,17 @@ private struct PlainSuggestionCell: View {
 // MARK: TagSuggestionEngine
 enum TagSuggestionEngine {
     static func normalizedText(_ text: String) -> String {
-        let text = text.replacingOccurrences(of: "  +", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "：", with: ":")
         var result = ""
         var isQuoted = false
         var needsSeparator = false
-        for character in text {
-            if needsSeparator && !character.isWhitespace {
+        for input in text {
+            let character: Character = input == "：" ? ":" : input
+            if !isQuoted && character.isWhitespace {
+                if result.last != " " { result.append(" ") }
+                needsSeparator = false
+                continue
+            }
+            if needsSeparator && character != "$" {
                 result.append(" ")
             }
             needsSeparator = false
@@ -239,13 +349,14 @@ enum TagSuggestionEngine {
               text.filter({ $0 == "\"" }).count.isMultiple(of: 2),
               let token = GalleryLocalSearchMatcher.tokens(in: text).last
         else { return text }
-        let namespace = token.split(separator: ":", maxSplits: 1).first.map(String.init)
-        let hasNamespace = TagNamespace.abbreviations.contains {
-            $0.key.caseInsensitiveEqualsTo(namespace ?? "")
-                || $0.value.caseInsensitiveEqualsTo(namespace ?? "")
-        }
-        return last == "$" || last == "\"" || (last != ":" && token.contains(":") && hasNamespace)
-            ? text + " " : text
+        let term = SearchTerm(token)
+        return last == "$" || last == "\"" || (term.namespace != nil && !term.text.isEmpty) ? text + " " : text
+    }
+
+    @concurrent static func matches(
+        for text: String, translations: [String: TagTranslation], maximumCount: Int?
+    ) async -> [TagSuggestion] {
+        suggestions(for: text, translations: translations, maximumCount: maximumCount)
     }
 
     static func suggestions(
@@ -255,17 +366,8 @@ enum TagSuggestionEngine {
     ) -> [TagSuggestion] {
         let text = normalizedText(text)
         guard maximumCount.map({ $0 > 0 }) ?? true else { return [] }
-        guard let regex = Defaults.Regex.tagSuggestion else { return [] }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        let keywords: [String] = regex.matches(in: text, range: range)
-            .compactMap {
-                if let range = Range($0.range, in: text) {
-                    return .init(text[range])
-                } else {
-                    return nil
-                }
-            }
-        guard !keywords.isEmpty else { return [] }
+        let keywords = GalleryLocalSearchMatcher.tokens(in: text)
+        guard !keywords.isEmpty, !translations.isEmpty else { return [] }
 
         var result = [TagSuggestion]()
         var existingWords = Set<String>()
@@ -274,19 +376,11 @@ enum TagSuggestionEngine {
         guard startIndex < keywords.count else { return [] }
 
         for index in startIndex..<keywords.count {
-            let keywordList = keywords[index...]
-            if !keywordList.isEmpty {
-                let keyword = keywordList.joined(separator: " ")
-                rankedSuggestions(
-                    translations: translations,
-                    keyword: keyword,
-                    maximumCount: maximumCount
-                ).forEach {
-                    if !existingWords.contains($0.tag.searchKeyword) {
-                        existingWords.insert($0.tag.searchKeyword)
-                        result.append($0)
-                    }
-                }
+            guard !Task.isCancelled else { return [] }
+            let keyword = keywords[index...].joined(separator: " ")
+            let matches = rankedSuggestions(translations: translations, keyword: keyword, maximumCount: maximumCount)
+            for match in matches where existingWords.insert(match.tag.searchKeyword).inserted {
+                result.append(match)
             }
             if let maximumCount, result.count >= maximumCount {
                 return Array(result.prefix(maximumCount))
@@ -301,8 +395,11 @@ enum TagSuggestionEngine {
     ) -> String {
         let text = submittedText(keyword)
         guard text.hasSuffix(suggestion.originalKeyword) else { return keyword }
-        let prefix = submittedText(String(text.dropLast(suggestion.originalKeyword.count)))
-        return (prefix.isEmpty ? "" : prefix + " ") + suggestion.tag.searchKeyword + " "
+        let before = text.dropLast(suggestion.originalKeyword.count)
+        guard before.last?.isWhitespace != false else { return keyword }
+        let prefix = submittedText(String(before))
+        let sign = suggestion.originalKeyword.hasPrefix("-") ? "-" : ""
+        return (prefix.isEmpty ? "" : prefix + " ") + sign + suggestion.tag.searchKeyword + " "
     }
 
     private static func rankedSuggestions(
@@ -311,55 +408,38 @@ enum TagSuggestionEngine {
         maximumCount: Int?
     ) -> [TagSuggestion] {
         let originalKeyword = keyword
-        var keyword = keyword
-        var namespace: String?
-        let namespaceAbbreviations = TagNamespace.abbreviations
-
-        if let colon = keyword.firstIndex(of: ":") {
-            let key = String(keyword[keyword.startIndex..<colon])
-            if let index = namespaceAbbreviations.firstIndex(where: {
-                $0.caseInsensitiveEqualsTo(key) || $1.caseInsensitiveEqualsTo(key)
-            }) {
-                namespace = namespaceAbbreviations[index].key
-                keyword = .init(keyword[keyword.index(colon, offsetBy: 1)..<keyword.endIndex])
-            }
+        var keyword = keyword.hasPrefix("-") ? String(keyword.dropFirst()) : keyword
+        guard !keyword.isEmpty else { return [] }
+        var namespace: TagNamespace?
+        if let colon = keyword.firstIndex(of: ":"),
+           let kind = TagNamespace.resolve(String(keyword[..<colon])) {
+            namespace = kind
+            keyword = String(keyword[keyword.index(after: colon)...])
         }
-
+        if keyword.first == "\"" { keyword.removeFirst() }
         let candidates = translations.values.lazy.filter {
-            namespace == nil || $0.namespace.rawValue == namespace
+            namespace == nil || $0.namespace == namespace
         }
-        if namespace != nil && keyword.isEmpty {
-            let suggestions = candidates
-                .map {
-                    .init(
-                        tag: $0, weight: 0, keyRange: nil, valueRange: nil,
-                        originalKeyword: originalKeyword, matchesNamespace: true
-                    )
-                }
-                .sorted(by: areInIncreasingRank)
-            return maximumCount.map { Array(suggestions.prefix($0)) } ?? suggestions
-        } else {
-            var suggestions = [TagSuggestion]()
-            for translation in candidates {
-                let suggestion = translation.getSuggestion(
-                    keyword: keyword,
-                    originalKeyword: originalKeyword,
-                    matchesNamespace: namespace != nil
-                )
-                guard suggestion.weight > 0 else { continue }
+        guard namespace != nil || !keyword.isEmpty else { return [] }
+        var suggestions = [TagSuggestion]()
+        for translation in candidates {
+            if Task.isCancelled { return [] }
+            let suggestion = keyword.isEmpty
+                ? TagSuggestion(tag: translation, weight: 0, originalKeyword: originalKeyword)
+                : translation.getSuggestion(keyword: keyword, originalKeyword: originalKeyword)
+            guard keyword.isEmpty || suggestion.weight > 0 else { continue }
+            if let maximumCount {
+                if suggestions.count == maximumCount, let last = suggestions.last,
+                   !areInIncreasingRank(suggestion, last) { continue }
+                let index = suggestions.firstIndex { areInIncreasingRank(suggestion, $0) }
+                suggestions.insert(suggestion, at: index ?? suggestions.count)
+                if suggestions.count > maximumCount { suggestions.removeLast() }
+            } else {
                 suggestions.append(suggestion)
-                if let maximumCount {
-                    suggestions.sort(by: areInIncreasingRank)
-                    if suggestions.count > maximumCount {
-                        suggestions.removeLast()
-                    }
-                }
             }
-            if maximumCount == nil {
-                suggestions.sort(by: areInIncreasingRank)
-            }
-            return suggestions
         }
+        if maximumCount == nil { suggestions.sort(by: areInIncreasingRank) }
+        return suggestions
     }
 
     private static func areInIncreasingRank(
@@ -375,61 +455,69 @@ enum TagSuggestionEngine {
     }
 }
 
-enum GalleryLocalSearchMatcher {
-    static func matches(
-        gallery: Gallery,
-        query: String,
-        additionalText: [String] = []
-    ) -> Bool {
-        let normalizedQuery = TagSuggestionEngine.normalizedText(query)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedQuery.isEmpty else { return true }
+struct SearchTerm {
+    let excluded: Bool
+    let exact: Bool
+    let prefix: String
+    let namespace: TagNamespace?
+    let text: String
+    var isTag: Bool { namespace != nil || exact }
 
-        let textValues = additionalText
-            + [gallery.title, gallery.uploader].compactMap { $0 }
-        let tagKeywords = tagSearchKeywords(for: gallery)
-        return tokens(in: normalizedQuery).allSatisfy { token in
-            if isCompletedTag(token) {
-                return tagKeywords.contains(token.lowercased())
-            }
+    init(_ token: String) {
+        excluded = token.hasPrefix("-") && token.count > 1
+        let body = excluded ? String(token.dropFirst()) : token
+        let pair = body.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let key = pair.count == 2 ? pair[0].lowercased() : ""
+        let kind = TagNamespace.resolve(key)
+        namespace = kind
+        prefix = kind == nil ? "" : key
+        var name = (kind == nil ? body : String(pair[1])).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        exact = name.hasSuffix("$")
+        if exact {
+            name.removeLast()
+            if name.last == "\"" { name.removeLast() }
+        }
+        text = name
+    }
 
-            let text = token.trimmingCharacters(
-                in: CharacterSet(charactersIn: "\"")
-            )
-            return textValues.contains {
-                $0.localizedCaseInsensitiveContains(text)
+    func matches(_ gallery: Gallery, additional: [String]) -> Bool {
+        if isTag {
+            return gallery.tags.contains { tag in
+                guard namespace == nil || namespace == tag.namespace else { return false }
+                return tag.contents.contains { content in
+                    exact ? content.text.caseInsensitiveCompare(text) == .orderedSame :
+                        content.text.localizedCaseInsensitiveContains(text)
+                }
             }
         }
+        return gallery.title.localizedCaseInsensitiveContains(text) ||
+            gallery.uploader?.localizedCaseInsensitiveContains(text) == true ||
+            additional.contains { $0.localizedCaseInsensitiveContains(text) }
+    }
+}
+
+struct GalleryLocalSearchMatcher {
+    let terms: [SearchTerm]
+
+    init(_ query: String) {
+        terms = Self.tokens(in: TagSuggestionEngine.submittedText(query))
+            .map(SearchTerm.init).filter { !$0.text.isEmpty }
+    }
+
+    func matches(_ gallery: Gallery, additional: [String] = []) -> Bool {
+        terms.allSatisfy { $0.matches(gallery, additional: additional) != $0.excluded }
+    }
+
+    static func matches(gallery: Gallery, query: String, additionalText: [String] = []) -> Bool {
+        Self(query).matches(gallery, additional: additionalText)
     }
 
     static func tokens(in query: String) -> [String] {
-        guard let regex = Defaults.Regex.tagSuggestion else { return [] }
-        let range = NSRange(query.startIndex..<query.endIndex, in: query)
-        return regex.matches(in: query, range: range).compactMap {
-            Range($0.range, in: query).map { String(query[$0]) }
-        }
+        var quoted = false
+        return query.split { character in
+            if character == "\"" { quoted.toggle() }
+            return !quoted && character.isWhitespace
+        }.map(String.init)
     }
 
-    private static func isCompletedTag(_ token: String) -> Bool {
-        token.hasSuffix("$") || token.hasSuffix("$\"")
-    }
-
-    private static func tagSearchKeywords(for gallery: Gallery) -> Set<String> {
-        Set(gallery.tags.flatMap { tag in
-            tag.contents.flatMap { content -> [String] in
-                let value = content.text.contains(" ")
-                    ? "\"\(content.text)$\""
-                    : "\(content.text)$"
-                var namespaces = [tag.rawNamespace]
-                if let abbreviation = tag.namespace?.abbreviation {
-                    namespaces.append(abbreviation)
-                }
-                var keywords = namespaces.map { "\($0):\(value)" }
-                if tag.namespace == .temp {
-                    keywords.append(value)
-                }
-                return keywords.map { $0.lowercased() }
-            }
-        })
-    }
 }

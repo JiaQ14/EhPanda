@@ -19,6 +19,14 @@ struct SettingReducer {
         case reading
         case laboratory
         case about
+        case privacy
+        case system
+        case statistics
+    }
+
+    enum TagRequest: Equatable {
+        case download(UUID)
+        case file(UUID)
     }
 
     @ObservableState
@@ -32,6 +40,7 @@ struct SettingReducer {
 
         var route: Route?
         var tagTranslatorLoadingState: LoadingState = .idle
+        var tagRequest: TagRequest?
         var isRefreshingCacheLibrary = false
         var cacheLibraryRefreshFailed = false
 
@@ -89,7 +98,8 @@ struct SettingReducer {
         case fetchGreeting
         case fetchGreetingDone(Result<Greeting, AppError>)
         case fetchTagTranslator
-        case fetchTagTranslatorDone(Result<TagTranslator, AppError>)
+        case fetchTagTranslatorDone(TagRequest, Result<TagTranslator, AppError>)
+        case tagTranslatorChanged(TagTranslator)
         case fetchEhProfileIndex
         case fetchEhProfileIndexDone(Result<VerifyEhProfileResponse, AppError>)
         case fetchFavoriteCategories
@@ -123,8 +133,13 @@ struct SettingReducer {
                 }
             }
             .onChange(of: \.setting.enablesTagsExtension) { _, newValue in
-                Reduce { _, _ in
-                    newValue ? .send(.fetchTagTranslator) : .none
+                Reduce { state, _ in
+                    if newValue { return .send(.fetchTagTranslator) }
+                    if case .download = state.tagRequest {
+                        state.tagRequest = nil
+                        state.tagTranslatorLoadingState = .idle
+                    }
+                    return .none
                 }
             }
             .onChange(of: \.setting.preferredColorScheme) { _, _ in
@@ -195,9 +210,6 @@ struct SettingReducer {
             }
             .onChange(of: \.user) { _, _ in
                 Reduce { _, _ in .send(.syncUser) }
-            }
-            .onChange(of: \.tagTranslator) { _, _ in
-                Reduce { _, _ in .send(.syncTagTranslator) }
             }
 
         Reduce { state, action in
@@ -366,37 +378,41 @@ struct SettingReducer {
                 return .none
 
             case .fetchTagTranslator:
-                guard state.tagTranslatorLoadingState != .loading,
-                      !state.tagTranslator.hasCustomTranslations,
-                      let language = TranslatableLanguage.current
+                let translator = state.tagTranslator
+                guard state.setting.enablesTagsExtension, state.tagRequest == nil,
+                      !translator.hasCustomTranslations, let language = TranslatableLanguage.current
                 else { return .none }
+                let request = TagRequest.download(UUID())
+                state.tagRequest = request
                 state.tagTranslatorLoadingState = .loading
-
-                var databaseEffect: Effect<Action>?
-                if state.tagTranslator.language != language {
-                    state.tagTranslator = TagTranslator(language: language)
-                    databaseEffect = .send(.syncTagTranslator)
-                }
-                let updatedDate = state.tagTranslator.updatedDate
-                let requestEffect = Effect.run { send in
-                    let response = await TagTranslatorRequest(language: language, updatedDate: updatedDate).response()
-                    await send(Action.fetchTagTranslatorDone(response))
-                }
-                if let databaseEffect = databaseEffect {
-                    return .merge(databaseEffect, requestEffect)
-                } else {
-                    return requestEffect
+                let date = translator.language == language && !translator.translations.isEmpty
+                    ? translator.updatedDate : .distantPast
+                return .run { send in
+                    let result = await TagTranslatorRequest(language: language, updatedDate: date).response()
+                    await send(.fetchTagTranslatorDone(request, result))
                 }
 
-            case .fetchTagTranslatorDone(let result):
+            case .fetchTagTranslatorDone(let request, let result):
+                guard state.tagRequest == request else { return .none }
+                state.tagRequest = nil
                 state.tagTranslatorLoadingState = .idle
                 switch result {
-                case .success(let tagTranslator):
-                    state.tagTranslator = tagTranslator
+                case .success(let translator):
+                    state.tagTranslator = translator
                     return .send(.syncTagTranslator)
+                case .failure(.noUpdates):
+                    return .none
                 case .failure(let error):
                     state.tagTranslatorLoadingState = .failed(error)
+                    return .none
                 }
+
+            case .tagTranslatorChanged(let translator):
+                guard state.tagTranslator != translator else { return .none }
+                state.tagTranslator = translator
+                if case .file = state.tagRequest { return .none }
+                state.tagRequest = nil
+                state.tagTranslatorLoadingState = .idle
                 return .none
 
             case .fetchEhProfileIndex:
@@ -477,22 +493,26 @@ struct SettingReducer {
                     .send(.syncUser),
                     .run(operation: { _ in cookieClient.clearAll() }),
                     .run(operation: { _ in await databaseClient.removeImageURLs() }),
-                    .run(operation: { _ in libraryClient.clearWebImageDiskCache() })
+                    .run(operation: { _ in await libraryClient.clearWebImageDiskCache() })
                 )
 
             case .account:
                 return .none
 
             case .general(.onTranslationsFilePicked(let url)):
+                let request = TagRequest.file(UUID())
+                state.tagRequest = request
+                state.tagTranslatorLoadingState = .loading
                 return .run { send in
                     let result = await fileClient.importTagTranslator(url)
-                    await send(.fetchTagTranslatorDone(result))
+                    await send(.fetchTagTranslatorDone(request, result))
                 }
 
             case .general(.onRemoveCustomTranslations):
-                state.tagTranslator.hasCustomTranslations = false
-                state.tagTranslator.translations = .init()
-                return .send(.syncTagTranslator)
+                state.tagRequest = nil
+                state.tagTranslatorLoadingState = .idle
+                state.tagTranslator = .init()
+                return .concatenate(.send(.syncTagTranslator), .send(.fetchTagTranslator))
 
             case .general:
                 return .none

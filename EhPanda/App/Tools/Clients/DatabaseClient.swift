@@ -234,6 +234,38 @@ extension DatabaseClient {
         }
         return entity
     }
+    @MainActor func libraryTags(for ids: Set<String>) -> [String: [GalleryTag]] {
+        guard !ids.isEmpty else { return [:] }
+        let rows = batchFetch(
+            entityType: GalleryStateMO.self, predicate: NSPredicate(format: "gid IN %@", Array(ids)),
+            findBeforeFetch: false
+        )
+        var result = [String: [GalleryTag]]()
+        for row in rows {
+            if let tags: [GalleryTag] = row.tags?.toObject(), !tags.isEmpty { result[row.gid] = tags }
+        }
+        return result
+    }
+
+    @MainActor func galleries(withIDs ids: [String]) -> [Gallery] {
+        batchFetch(
+            entityType: GalleryMO.self, predicate: NSPredicate(format: "gid IN %@", ids),
+            findBeforeFetch: false
+        ).map { $0.toEntity() }.removeDuplicates(by: \.id)
+    }
+
+    @MainActor func prepareDownload(_ item: GalleryCacheItem) {
+        if let gallery = fetchGallery(gid: item.id) {
+            if gallery.pageCount != item.pageCount {
+                updateGallery(gid: item.id, key: "pageCount", value: Int64(item.pageCount))
+            }
+        } else {
+            var gallery = item.gallery
+            gallery.pageCount = item.pageCount
+            cacheGalleries([gallery])
+        }
+        if fetchGalleryDetail(gid: item.id) == nil { cacheGalleryDetail(item.detail) }
+    }
     func fetchGalleryDetail(gid: String) -> GalleryDetail? {
         guard gid.isValidGID else { return nil }
         var entity: GalleryDetail?
@@ -255,6 +287,17 @@ extension DatabaseClient {
         guard gid.isValidGID else { return nil }
         return fetchOrCreate(entityType: GalleryStateMO.self, gid: gid).toEntity()
     }
+    func historySnapshot() async -> [Gallery] {
+        let context = PersistenceController.shared.container.newBackgroundContext()
+        return await context.perform {
+            let request = NSFetchRequest<GalleryMO>(entityName: "GalleryMO")
+            request.predicate = NSPredicate(format: "lastOpenDate != nil")
+            request.sortDescriptors = [NSSortDescriptor(keyPath: \GalleryMO.lastOpenDate, ascending: false)]
+            request.fetchBatchSize = 250
+            return (try? context.fetch(request).map { $0.toEntity() }) ?? []
+        }
+    }
+
     @MainActor func fetchHistoryGalleries(fetchLimit: Int = 0) -> [Gallery] {
         let predicate = NSPredicate(format: "lastOpenDate != nil")
         let sortDescriptor = NSSortDescriptor(
@@ -318,17 +361,22 @@ extension DatabaseClient {
             commitChanges: { $0.setValue(value, forKeyPath: key) }
         )
     }
-    @MainActor func updateLastOpenDate(gid: String, date: Date = .now) {
-        guard gid.isValidGID else { return }
+    @MainActor func updateLastOpenDate(gid: String, date: Date = .now, session: Int? = BrowsingSession.recordingID) {
+        guard gid.isValidGID, BrowsingSession.canRecord(session) else { return }
         updateGallery(gid: gid, key: "lastOpenDate", value: date)
     }
-    @MainActor func clearHistoryGalleries() {
+    static let historyCleared = Notification.Name("EhPanda.historyCleared")
+
+    @MainActor func clearHistoryGalleries() async {
+        ReadingLibrary.shared.clearRecents()
         let predicate = NSPredicate(format: "lastOpenDate != nil")
         batchUpdate(entityType: GalleryMO.self, predicate: predicate) { galleryMOs in
             galleryMOs.forEach { galleryMO in
                 galleryMO.lastOpenDate = nil
             }
         }
+        NotificationCenter.default.post(name: Self.historyCleared, object: nil)
+        await SystemSearchIndexService.shared.synchronize(using: fetchSetting(), historyCleared: true)
     }
     @MainActor func cacheGalleries(_ galleries: [Gallery]) {
         for gallery in galleries.filter({ $0.id.isValidGID }) {
@@ -338,7 +386,6 @@ extension DatabaseClient {
                 managedObject?.category = gallery.category.rawValue
                 managedObject?.coverURL = gallery.coverURL
                 managedObject?.galleryURL = gallery.galleryURL
-                // managedObject?.lastOpenDate = gallery.lastOpenDate
                 managedObject?.pageCount = Int64(gallery.pageCount)
                 managedObject?.postedDate = gallery.postedDate
                 managedObject?.rating = gallery.rating
@@ -406,9 +453,12 @@ extension DatabaseClient {
             stateMO.setValue(value, forKeyPath: key)
         }
     }
+    static let galleryTagsChanged = Notification.Name("EhPanda.galleryTagsChanged")
+
     @MainActor func updateGalleryTags(gid: String, tags: [GalleryTag]) {
         guard gid.isValidGID else { return }
         updateGalleryState(gid: gid, key: "tags", value: tags.toData())
+        NotificationCenter.default.post(name: Self.galleryTagsChanged, object: gid)
     }
     @MainActor func updatePreviewConfig(gid: String, config: PreviewConfig) {
         guard gid.isValidGID else { return }
@@ -417,6 +467,25 @@ extension DatabaseClient {
     @MainActor func updateReadingProgress(gid: String, progress: Int) {
         guard gid.isValidGID else { return }
         updateGalleryState(gid: gid, key: "readingProgress", value: Int64(progress))
+    }
+    @MainActor func updateReadingPositions(_ positions: [String: Int]) {
+        guard !positions.isEmpty else { return }
+        let rows = batchFetch(
+            entityType: GalleryStateMO.self, predicate: NSPredicate(format: "gid IN %@", Array(positions.keys)),
+            findBeforeFetch: false
+        )
+        var missing = positions
+        for row in rows {
+            guard let page = positions[row.gid] else { continue }
+            row.readingProgress = Int64(page)
+            missing.removeValue(forKey: row.gid)
+        }
+        for (id, page) in missing where page > 0 {
+            let row = GalleryStateMO(context: PersistenceController.shared.container.viewContext)
+            row.gid = id
+            row.readingProgress = Int64(page)
+        }
+        saveContext()
     }
     @MainActor func updateComments(gid: String, comments: [GalleryComment]) {
         guard gid.isValidGID else { return }
@@ -442,10 +511,30 @@ extension DatabaseClient {
             }
         }
     }
-    @MainActor func removeExpiredImageURLs() {
-        fetchHistoryGalleries()
-            .filter { Date().timeIntervalSince($0.lastOpenDate ?? .distantPast) > .oneWeek }
-            .forEach { removeImageURLs(gid: $0.id) }
+    @MainActor func removeExpiredImageURLs() async {
+        let context = PersistenceController.shared.container.viewContext
+        let request = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
+        request.resultType = .dictionaryResultType
+        request.propertiesToFetch = ["gid"]
+        request.predicate = NSPredicate(format: "lastOpenDate < %@", Date.now.addingTimeInterval(-.oneWeek) as NSDate)
+        guard let rows = try? context.fetch(request) else { return }
+        let ids = rows.compactMap { $0["gid"] as? String }
+        for start in stride(from: 0, to: ids.count, by: 250) {
+            let batch = Array(ids[start...].prefix(250))
+            let predicate = NSPredicate(
+                format: "gid IN %@ AND (imageURLs != nil OR previewURLs != nil OR thumbnailURLs != nil OR originalImageURLs != nil)",
+                batch
+            )
+            batchUpdate(entityType: GalleryStateMO.self, predicate: predicate) { states in
+                for row in states {
+                    row.imageURLs = nil
+                    row.previewURLs = nil
+                    row.thumbnailURLs = nil
+                    row.originalImageURLs = nil
+                }
+            }
+            await Task.yield()
+        }
     }
     @MainActor func updateThumbnailURLs(gid: String, thumbnailURLs: [Int: URL]) {
         guard gid.isValidGID else { return }
@@ -527,13 +616,19 @@ extension DatabaseClient {
         updateAppEnv(key: key, value: filter.toData())
     }
     @MainActor func updateTagTranslator(_ tagTranslator: TagTranslator) {
-        updateAppEnv(key: "tagTranslator", value: tagTranslator.toData())
+        guard let data = tagTranslator.toData() else { return }
+        updateAppEnv(key: "tagTranslator", value: data)
+        NotificationCenter.default.post(name: TagTranslator.didChange, object: tagTranslator)
     }
     @MainActor func updateUser(_ user: User) {
         updateAppEnv(key: "user", value: user.toData())
     }
-    @MainActor func updateHistoryKeywords(_ keywords: [String]) {
-        updateAppEnv(key: "historyKeywords", value: keywords.toData())
+    @MainActor func changeSearchHistory(_ change: SearchHistoryChange) {
+        let current = fetchHistoryKeywords()
+        let updated = change.applying(to: current)
+        guard current != updated, let data = updated.toData() else { return }
+        updateAppEnv(key: "historyKeywords", value: data)
+        NotificationCenter.default.post(name: SearchHistoryChange.didChange, object: updated)
     }
     @MainActor func updateQuickSearchWords(_ words: [QuickSearchWord]) {
         updateAppEnv(key: "quickSearchWords", value: words.toData())

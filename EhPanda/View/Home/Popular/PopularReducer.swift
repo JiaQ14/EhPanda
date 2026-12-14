@@ -13,8 +13,18 @@ struct PopularReducer {
         case detail(String)
     }
 
-    private enum CancelID {
-        case fetchGalleries
+    private enum CancelID: Hashable {
+        case fetchGalleries(isHomeSection: Bool)
+    }
+
+    private let requestID: CancelID
+
+    init() {
+        self.init(isHomeSection: false)
+    }
+
+    init(isHomeSection: Bool) {
+        requestID = .fetchGalleries(isHomeSection: isHomeSection)
     }
 
     @ObservableState
@@ -24,12 +34,8 @@ struct PopularReducer {
 
         var filteredGalleries: [Gallery] {
             guard !keyword.isEmpty else { return galleries }
-            return galleries.filter {
-                GalleryLocalSearchMatcher.matches(
-                    gallery: $0,
-                    query: keyword
-                )
-            }
+            let matcher = GalleryLocalSearchMatcher(keyword)
+            return galleries.filter { matcher.matches($0) }
         }
         var galleries = [Gallery]()
         var loadingState: LoadingState = .idle
@@ -72,7 +78,7 @@ struct PopularReducer {
                 return .none
 
             case .teardown:
-                return .cancel(id: CancelID.fetchGalleries)
+                return .cancel(id: requestID)
 
             case .fetchGalleries:
                 guard state.loadingState != .loading else { return .none }
@@ -82,7 +88,7 @@ struct PopularReducer {
                     let response = await PopularGalleriesRequest(filter: filter).response()
                     await send(.fetchGalleriesDone(response))
                 }
-                .cancellable(id: CancelID.fetchGalleries)
+                .cancellable(id: requestID)
 
             case .fetchGalleriesDone(let result):
                 state.loadingState = .idle

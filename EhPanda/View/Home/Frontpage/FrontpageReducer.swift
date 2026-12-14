@@ -24,12 +24,8 @@ struct FrontpageReducer {
 
         var filteredGalleries: [Gallery] {
             guard !keyword.isEmpty else { return galleries }
-            return galleries.filter {
-                GalleryLocalSearchMatcher.matches(
-                    gallery: $0,
-                    query: keyword
-                )
-            }
+            let matcher = GalleryLocalSearchMatcher(keyword)
+            return galleries.filter { matcher.matches($0) }
         }
         var galleries = [Gallery]()
         var pagination = GalleryCursorPagination()

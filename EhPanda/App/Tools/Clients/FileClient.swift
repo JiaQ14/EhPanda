@@ -60,25 +60,14 @@ extension FileClient {
             }
         },
         importTagTranslator: { url in
-            await withCheckedContinuation { continuation in
-                guard let data = try? Data(contentsOf: url),
-                      let translations = try? JSONDecoder().decode(
-                        EhTagTranslationDatabaseResponse.self, from: data
-                      ).tagTranslations
-                else {
-                continuation.resume(returning: .failure(.parseFailed))
-                return
-            }
-                guard !translations.isEmpty else {
-                continuation.resume(returning: .failure(.parseFailed))
-                return
-            }
-                continuation.resume(returning: .success(.init(
-                    hasCustomTranslations: true,
-                    updatedDate: .now,
-                    translations: translations
-                )))
-            }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else { return .failure(.notFound) }
+            guard let database = try? JSONDecoder().decode(EhTagTranslationDatabaseResponse.self, from: data)
+            else { return .failure(.parseFailed) }
+            let translations = database.tagTranslations
+            guard !translations.isEmpty else { return .failure(.parseFailed) }
+            return .success(.init(hasCustomTranslations: true, updatedDate: .now, translations: translations))
         }
     )
 

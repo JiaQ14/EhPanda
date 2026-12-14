@@ -75,7 +75,19 @@ final class IntentGalleryService: @unchecked Sendable {
     }
 
     func readingProgress(gid: String) async -> Int? {
-        await databaseClient.fetchGalleryState(gid: gid)?.readingProgress
+        guard let gallery = databaseClient.fetchGallery(gid: gid) else { return nil }
+        let page = await databaseClient.fetchGalleryState(gid: gid)?.readingProgress ?? 0
+        return ReadingRecord(page: page).startPage(total: gallery.pageCount)
+    }
+
+    @MainActor func nextRead() async -> GalleryEntity? {
+        // A foreground shortcut can arrive before the persistent store opens.
+        for _ in 0..<100 {
+            if ReadingLibrary.shared.ready { break }
+            guard !Task.isCancelled else { return nil }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return ReadingLibrary.shared.continueReading(limit: 1).first.map(GalleryEntity.init)
     }
 
     func refreshCacheLibrary() async throws -> Int {

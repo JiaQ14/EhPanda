@@ -50,13 +50,8 @@ struct FiltersView: View {
             .navigationTitle(L10n.Localizable.FiltersView.Title.filters)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Label("Close", systemSymbol: .xmark)
-                            .labelStyle(.iconOnly)
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .close) { dismiss() }
                 }
             }
             .onAppear { store.send(.fetchFilters) }
@@ -66,6 +61,74 @@ struct FiltersView: View {
         .presentationContentInteraction(.scrolls)
         .presentationCornerRadius(32)
         .presentationBackground(.regularMaterial)
+    }
+}
+
+enum SearchEdit: Identifiable {
+    case pin(String, SavedGallerySearch)
+    case saved(SavedGallerySearch)
+
+    var id: UUID { value.id }
+    var value: SavedGallerySearch {
+        switch self {
+        case .pin(_, let preset), .saved(let preset): preset
+        }
+    }
+}
+
+struct SearchEditView: View {
+    let draft: SearchEdit
+    let save: (SearchEdit) -> Void
+    @State private var value: SavedGallerySearch
+    @FocusState private var bound: FiltersReducer.FocusedBound?
+    @Environment(\.dismiss) private var dismiss
+
+    init(draft: SearchEdit, save: @escaping (SearchEdit) -> Void) {
+        self.draft = draft
+        self.save = save
+        _value = State(initialValue: draft.value)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(L10n.Localizable.QuickSearchView.Title.name, text: $value.name)
+                    TextField(L10n.Localizable.SearchView.Title.search, text: $value.query, axis: .vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                if case .saved = draft {
+                    GallerySearchOrderPicker(selection: $value.sort)
+                    Section {
+                        CategoryView(bindings: [
+                            $value.filter.doujinshi, $value.filter.manga, $value.filter.artistCG, $value.filter.gameCG,
+                            $value.filter.western, $value.filter.nonH, $value.filter.imageSet, $value.filter.cosplay,
+                            $value.filter.asianPorn, $value.filter.misc
+                        ])
+                        Toggle(L10n.Localizable.FiltersView.Title.advancedSettings, isOn: $value.filter.advanced)
+                    }
+                    AdvancedSection(filter: $value.filter, focusedBound: $bound) {
+                        bound = bound == .lower ? .upper : nil
+                    }
+                }
+            }
+            .navigationTitle(L10n.Localizable.Beta.manage)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(role: .cancel) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(role: .confirm) {
+                        value.query = TagSuggestionEngine.submittedText(value.query)
+                        value.filter.fixInvalidData()
+                        switch draft {
+                        case .pin(let query, _): save(.pin(query, value))
+                        case .saved: save(.saved(value))
+                        }
+                        dismiss()
+                    }.disabled(TagSuggestionEngine.submittedText(value.query).isEmpty)
+                }
+            }
+        }
     }
 }
 
@@ -228,13 +291,6 @@ private struct PagesRangeSetter: View {
 }
 
 // MARK: Definition
-private struct TupleCategory: Identifiable {
-    var id: String { category.rawValue }
-
-    let isFiltered: Binding<Bool>
-    let category: Category
-}
-
 enum FilterRange: Int, CaseIterable, Identifiable {
     var id: Int { rawValue }
 

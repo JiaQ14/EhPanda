@@ -4,6 +4,116 @@
 //
 
 import ComposableArchitecture
+import Foundation
+
+enum GallerySearchOrder: String, Codable, CaseIterable {
+    case site, rating, pages, title
+
+    var label: String {
+        switch self {
+        case .site: L10n.Localizable.Beta.original
+        case .rating: L10n.Localizable.GalleryInfosView.Title.averageRating
+        case .pages: L10n.Localizable.GalleryInfosView.Title.pageCount
+        case .title: L10n.Localizable.Books.title
+        }
+    }
+
+    func apply(_ items: [Gallery]) -> [Gallery] {
+        switch self {
+        case .site: items
+        case .rating: items.sorted { $0.rating > $1.rating }
+        case .pages: items.sorted { $0.pageCount > $1.pageCount }
+        case .title: items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+    }
+}
+
+struct GallerySearchResults: Equatable {
+    var sort = GallerySearchOrder.site {
+        didSet {
+            guard oldValue != sort else { return }
+            sortedPages = sort == .site ? [] : sort.apply(galleries)
+        }
+    }
+    private(set) var galleries = [Gallery]()
+    private var sortedPages = [Gallery]()
+    var displayed: [Gallery] { sort == .site ? galleries : sortedPages }
+    private(set) var pageNumber = PageNumber()
+    private var cursors = GalleryCursorHistory()
+
+    mutating func resetPagination() {
+        pageNumber.resetPages()
+        cursors = .init()
+    }
+
+    mutating func replace(_ items: [Gallery], page: PageNumber = .init()) {
+        resetPagination()
+        pageNumber = page
+        galleries = items.removeDuplicates(by: \.id)
+        sortedPages = sort == .site ? [] : sort.apply(galleries)
+    }
+
+    enum PageResult { case added, skip, end, invalid }
+
+    mutating func append(_ items: [Gallery], page: PageNumber) -> PageResult {
+        let current = pageNumber.nextGalleryID ?? galleries.last?.id
+        let next = page.nextGalleryID ?? items.last?.id
+        let advanced = page.hasNextPage() && cursors.advance(from: current, to: next)
+        pageNumber = page
+        let start = galleries.count
+        galleries.appendUniqueGalleries(items)
+        guard galleries.count > start else {
+            if advanced { return .skip }
+            return page.hasNextPage() ? .invalid : .end
+        }
+        // Keep earlier pages in place when a later page finishes loading.
+        if sort != .site { sortedPages.append(contentsOf: sort.apply(Array(galleries.dropFirst(start)))) }
+        if page.hasNextPage(), !advanced { pageNumber.resetPages() }
+        return .added
+    }
+}
+
+struct SavedGallerySearch: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var query: String
+    var filter: Filter
+    var sort: GallerySearchOrder
+    var name = ""
+    var title: String { name.isEmpty ? query : name }
+}
+
+struct SearchFavorites: Codable, Equatable {
+    var pinned: [String] = []
+    var aliases: [String: String]?
+
+    mutating func updatePin(_ original: String, query: String, title: String) {
+        let value = TagSuggestionEngine.submittedText(query)
+        guard !value.isEmpty, let index = pinned.firstIndex(of: original) else { return }
+        pinned[index] = value
+        if original != value {
+            pinned = pinned.enumerated().compactMap { $0 == index || $1 != value ? $1 : nil }
+        }
+        var names = aliases ?? [:]
+        names[original] = nil
+        names[value] = title.isEmpty ? nil : title
+        aliases = names.isEmpty ? nil : names
+    }
+
+    var searches: [SavedGallerySearch] = []
+
+    mutating func togglePin(_ query: String) {
+        if pinned.contains(query) {
+            pinned.removeAll { $0 == query }
+            aliases?[query] = nil
+        }
+        else { pinned.insert(query, at: 0) }
+    }
+
+    mutating func save(_ saved: SavedGallerySearch) {
+        searches.removeAll { $0.query == saved.query && $0.filter == saved.filter && $0.sort == saved.sort }
+        searches.insert(saved, at: 0)
+    }
+}
 
 @Reducer
 struct SearchReducer {
@@ -23,19 +133,16 @@ struct SearchReducer {
         var route: Route?
         var keyword = ""
         var lastKeyword = ""
+        var results = GallerySearchResults()
+        var presetFilter: Filter?
+        var committedFilter = Filter()
         var requestRevision = 0
 
-        var galleries = [Gallery]()
-        var pageNumber = PageNumber()
         var loadingState: LoadingState = .idle
         var footerLoadingState: LoadingState = .idle
 
         var filtersState = FiltersReducer.State()
         var quickSearchState = QuickSearchReducer.State()
-
-        mutating func insertGalleries(_ galleries: [Gallery]) {
-            self.galleries.appendUniqueGalleries(galleries)
-        }
     }
 
     enum Action: BindableAction {
@@ -45,6 +152,7 @@ struct SearchReducer {
         case resetSubStates
 
         case teardown
+        case loadPreset(SavedGallerySearch)
         case fetchGalleries(String? = nil)
         case fetchGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int = 0)
         case fetchMoreGalleries
@@ -69,6 +177,7 @@ struct SearchReducer {
                 return .none
 
             case .setNavigation(let route):
+                if case .filters = route { state.filtersState.localSearch = state.presetFilter }
                 state.route = route
                 return route == nil ? .send(.clearSubStates) : .none
 
@@ -86,20 +195,31 @@ struct SearchReducer {
             case .teardown:
                 return .merge(CancelID.allCases.map(Effect.cancel(id:)))
 
+            case .loadPreset(let preset):
+                state.presetFilter = preset.filter
+                state.results.sort = preset.sort
+                state.route = nil
+                return .send(.fetchGalleries(preset.query))
+
             case .fetchGalleries(let keyword):
                 let submittedKeyword = TagSuggestionEngine.submittedText(keyword ?? state.lastKeyword)
                 guard !submittedKeyword.isEmpty else { return .none }
-                guard state.loadingState != .loading || submittedKeyword != state.lastKeyword else { return .none }
+                let filter = state.presetFilter ?? databaseClient.fetchFilterSynchronously(range: .search)
+                guard state.loadingState != .loading || submittedKeyword != state.lastKeyword
+                    || filter != state.committedFilter else { return .none }
                 if let keyword = keyword {
                     state.keyword = TagSuggestionEngine.normalizedText(keyword)
                 }
-                if submittedKeyword != state.lastKeyword { state.galleries = [] }
+                if submittedKeyword != state.lastKeyword || filter != state.committedFilter {
+                    state.results.replace([])
+                } else {
+                    state.results.resetPagination()
+                }
+                state.committedFilter = filter
                 state.lastKeyword = submittedKeyword
                 state.loadingState = .loading
                 state.footerLoadingState = .idle
                 state.requestRevision += 1
-                state.pageNumber.resetPages()
-                let filter = databaseClient.fetchFilterSynchronously(range: .search)
                 return .merge(
                     .cancel(id: CancelID.fetchMoreGalleries),
                     .run { [lastKeyword = state.lastKeyword, revision = state.requestRevision] send in
@@ -114,12 +234,13 @@ struct SearchReducer {
                 state.loadingState = .idle
                 switch result {
                 case .success(let (pageNumber, galleries)):
-                    state.pageNumber = pageNumber
-                    state.galleries = galleries
+                    state.results.replace(galleries, page: pageNumber)
                     guard !galleries.isEmpty else {
+                        if pageNumber.hasNextPage(), pageNumber.nextGalleryID != nil {
+                            return .send(.fetchMoreGalleries)
+                        }
                         state.loadingState = .failed(.notFound)
-                        guard pageNumber.hasNextPage() else { return .none }
-                        return .send(.fetchMoreGalleries)
+                        return .none
                     }
                     return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
                 case .failure(let error):
@@ -128,14 +249,14 @@ struct SearchReducer {
                 return .none
 
             case .fetchMoreGalleries:
-                let pageNumber = state.pageNumber
+                let pageNumber = state.results.pageNumber
                 guard pageNumber.hasNextPage(),
                       state.loadingState != .loading,
                       state.footerLoadingState != .loading,
-                      let lastID = pageNumber.nextGalleryID ?? state.galleries.last?.id
+                      let lastID = pageNumber.nextGalleryID ?? state.results.galleries.last?.id
                 else { return .none }
                 state.footerLoadingState = .loading
-                let filter = databaseClient.fetchFilterSynchronously(range: .search)
+                let filter = state.committedFilter
                 return .run { [lastKeyword = state.lastKeyword, revision = state.requestRevision] send in
                     let response = await MoreSearchGalleriesRequest(
                         keyword: lastKeyword, filter: filter, lastID: lastID
@@ -150,29 +271,27 @@ struct SearchReducer {
                 state.footerLoadingState = .idle
                 switch result {
                 case .success(let (pageNumber, galleries)):
-                    let previousCursor = state.pageNumber.nextGalleryID
-                    state.pageNumber = pageNumber
-                    state.insertGalleries(galleries)
-
-                    var effects: [Effect<Action>] = [
-                        .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
-                    ]
-                    if galleries.isEmpty, pageNumber.hasNextPage() {
-                        if pageNumber.nextGalleryID == previousCursor {
-                            state.footerLoadingState = .failed(.parseFailed)
-                        } else {
-                            effects.append(.send(.fetchMoreGalleries))
-                        }
-                    } else if !galleries.isEmpty {
+                    switch state.results.append(galleries, page: pageNumber) {
+                    case .added:
                         state.loadingState = .idle
+                        return .run { _ in await databaseClient.cacheGalleries(galleries) }
+                    case .skip:
+                        return .send(.fetchMoreGalleries)
+                    case .end:
+                        if state.results.galleries.isEmpty { state.loadingState = .failed(.notFound) }
+                    case .invalid:
+                        state.footerLoadingState = .failed(.parseFailed)
+                        if state.results.galleries.isEmpty { state.loadingState = .failed(.parseFailed) }
                     }
-                    return .merge(effects)
-
                 case .failure(let error):
+                    if state.results.galleries.isEmpty { state.loadingState = .failed(error) }
                     state.footerLoadingState = .failed(error)
                 }
                 return .none
 
+            case .filters(.syncFilter(.search)):
+                if state.presetFilter != nil { state.presetFilter = state.filtersState.searchFilter }
+                return .none
             case .filters:
                 return .none
 

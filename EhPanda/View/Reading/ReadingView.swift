@@ -5,13 +5,112 @@
 
 import SwiftUI
 import AppIntents
+import Kingfisher
 import ComposableArchitecture
 
+extension EnvironmentValues {
+    var returnToLibrary: (() -> Void)? {
+        get { self[LibraryReturnKey.self] }
+        set { self[LibraryReturnKey.self] = newValue }
+    }
+}
+
+private struct LibraryReturnKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
 struct ReadingView: View {
+    let store: StoreOf<ReadingReducer>
+    let gid: String
+    @Binding var setting: Setting
+    let blurRadius: Double
+    var initialPage: Int?
+    var close: (() -> Void)?
+    @State private var replacement: StoreOf<ReadingReducer>?
+    @State private var active: ReaderEntry?
+    @State private var neighbors = ReaderNeighbors()
+    @State private var snapshot: [ReaderEntry]?
+    @Environment(\.readerQueue) private var source
+    @Environment(\.returnToLibrary) private var returnToLibrary
+    @AppStorage("library.sort") private var sort = LibrarySort.added
+
+    var body: some View {
+        let current = active ?? ReaderEntry(id: gid, page: initialPage)
+        let session = replacement ?? store
+        ZStack {
+            ReadingBook(store: session, gid: current.id, setting: $setting, blurRadius: blurRadius,
+                        neighbors: neighbors, switchBook: { item in
+                if let local = item.local { DatabaseClient.live.prepareDownload(local) }
+                session.send(.stopLoading)
+                neighbors = .init()
+                var state = ReadingReducer.State()
+                state.requestedPage = item.entry.page
+                replacement = Store(initialState: state) { ReadingReducer() }
+                active = item.entry
+            }, close: { library in
+                store.send(.onPerformDismiss)
+                close?()
+                if library || active != nil { returnToLibrary?() }
+            })
+            .id(current)
+        }
+        .accentColor(setting.accentColor)
+        .task(id: current) {
+            var entry = current
+            let offered = source
+            let items = await CacheClient.live.items()
+            guard !Task.isCancelled else { return }
+            if snapshot == nil {
+                if offered.contains(where: { $0.id == gid }) {
+                    snapshot = offered
+                } else if items.contains(where: { $0.id == gid }),
+                          let groups = try? await DownloadGroupStore.shared.snapshot() {
+                    snapshot = ReaderNeighbors.groupQueue(
+                        gid, books: items, groups: groups, sort: sort,
+                        records: ReadingLibrary.shared.records, japanese: setting.displaysJapaneseTitle
+                    )
+                }
+            }
+            guard let snapshot, !Task.isCancelled else { return }
+            let ids = Set(snapshot.filter { $0.page != nil }.map(\.id))
+            let saved = ids.isEmpty ? [] : DatabaseClient.live.galleries(withIDs: Array(ids))
+            if ids.isEmpty { entry.page = nil }
+            neighbors = ReaderNeighbors.resolve(
+                entry, queue: snapshot, items: items,
+                bookmarks: Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            )
+        }
+        .onDisappear { replacement?.send(.stopLoading) }
+    }
+}
+
+private struct ReadingBook: View {
     @Bindable var store: StoreOf<ReadingReducer>
     private let gid: String
-    @Binding private var setting: Setting
+    @Binding private var global: Setting
+    @AppStorage private var overrides: Data?
+    @State private var editsBook: Bool
+    @StateObject private var preferenceCache = ReaderPreferenceCache()
+    private var setting: Setting {
+        preferenceCache.decode(overrides)?.applying(to: global) ?? global
+    }
+    private var bookBinding: Binding<Setting> {
+        Binding(get: { setting }, set: { overrides = ReaderOverrides($0, relativeTo: global).data })
+    }
+    private var controls: Binding<Setting> { editsBook || overrides != nil ? bookBinding : $global }
     private let blurRadius: Double
+    private let close: (Bool) -> Void
+    private let neighbors: ReaderNeighbors
+    private let switchBook: (ReaderDestination) -> Void
+    @Environment(\.returnToLibrary) private var returnToLibrary
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var owner = UUID()
+    @State private var recordingID = BrowsingSession.recordingID
+    @State private var wide = Set<Int>()
+    @State private var collapsed = false
+    @State private var showJump = false
+    @State private var jumpText = ""
+    @State private var completed = false
 
     @StateObject private var autoPlayHandler = AutoPlayHandler()
     @StateObject private var gestureHandler = GestureHandler()
@@ -21,23 +120,42 @@ struct ReadingView: View {
     private var isLandscape: Bool { windowSize.width > windowSize.height }
 
     // Keep the logical image, not its position in a particular single/dual-page layout.
-    private var pageIndex: Int {
-        pageHandler.mapToPager(index: currentPage, setting: setting, isLandscape: isLandscape)
+    private var spreads: ReaderSpreads {
+        let preferences = setting
+        return pageHandler.spreads(count: store.gallery.pageCount, setting: preferences,
+                                   landscape: isLandscape, wide: wide)
     }
-    @State private var enablesLiveText = false
+    private var pageIndex: Int { spreads.index(currentPage) }
+    private var textMode: ReaderTextMode { setting.readerMode }
+    private var targetLanguage: String { setting.readerTarget }
+    @StateObject private var translator = ReaderTranslator()
+    @State private var showOriginal = false
+    @Namespace private var imageCoordinates
+    private var enablesLiveText: Bool { textMode == .liveText }
 
     init(
         store: StoreOf<ReadingReducer>,
-        gid: String, setting: Binding<Setting>, blurRadius: Double
+        gid: String, setting: Binding<Setting>, blurRadius: Double,
+        neighbors: ReaderNeighbors, switchBook: @escaping (ReaderDestination) -> Void, close: @escaping (Bool) -> Void
     ) {
         self.store = store
         self.gid = gid
-        _setting = setting
+        _global = setting
+        let key = "reader.overrides." + gid
+        _overrides = AppStorage(key)
+        _editsBook = State(initialValue: UserDefaults.standard.data(forKey: key) != nil)
         self.blurRadius = blurRadius
+        self.close = close
+        self.neighbors = neighbors
+        self.switchBook = switchBook
     }
 
-    private let backgroundColor = Color.black
-    private let backgroundUIColor = UIColor.black
+    private func dismissReader() {
+        close(false)
+    }
+
+    private var backgroundUIColor: UIColor { setting.readerPaper.color }
+    private var backgroundColor: Color { Color(uiColor: backgroundUIColor) }
 
     var body: some View {
         changeTriggers(content: { content })
@@ -48,31 +166,6 @@ struct ReadingView: View {
                 activity.title = entity.title
                 activity.appEntityIdentifier = EntityIdentifier(for: entity)
                 activity.userInfo = ["gid": entity.id]
-            }
-            .sheet(isPresented: isReadingSettingPresented) {
-                NavigationStack {
-                    ReadingSettingView(
-                        readingDirection: $setting.readingDirection,
-                        prefetchLimit: $setting.prefetchLimit,
-                        enablesLandscape: $setting.enablesLandscape,
-                        avoidsStatusBarInVerticalMode: $setting.avoidsStatusBarInVerticalMode,
-                        contentDividerHeight: $setting.contentDividerHeight,
-                        maximumScaleFactor: $setting.maximumScaleFactor,
-                        doubleTapScaleFactor: $setting.doubleTapScaleFactor
-                    )
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(role: .cancel) {
-                                store.send(.setNavigation(nil))
-                            } label: {
-                                Image(systemSymbol: .xmark)
-                            }
-                        }
-                    }
-                }
-                .accentColor(setting.accentColor)
-                .tint(setting.accentColor)
-                .autoBlur(radius: blurRadius)
             }
             .sheet(item: $store.route.sending(\.setNavigation).share) { shareItemBox in
                 ActivityView(activityItems: [shareItemBox.wrappedValue.associatedValue])
@@ -85,51 +178,153 @@ struct ReadingView: View {
                 case: \.hud
             )
 
-            .animation(.default, value: enablesLiveText)
+            .background { ReaderTranslationHost(translator: translator) }
+            .onChange(of: textMode) { _, mode in
+                showOriginal = false
+                if mode != .translation { translator.stop() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                translator.purge()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ReaderTranslationCache.didClear).receive(on: RunLoop.main)) { _ in
+                translator.purge()
+            }
+            .task(id: nextTranslationPages) {
+                guard textMode == .translation, !Task.isCancelled else { return }
+                translator.prefetch(nextTranslationPages)
+            }
+            .animation(.default, value: textMode)
             .animation(.default, value: store.showsPanel)
             .statusBar(hidden: !store.showsPanel)
-            .onDisappear {
-                setAutoPlayPolocy(.off)
+            .task(id: statisticsSample) {
+                guard let sample = statisticsSample else { return }
+                let statistics = ReadingStatistics.shared
+                await statistics.load()
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                guard !Task.isCancelled, sample == statisticsSample,
+                      let token = statistics.begin(store.gallery, pages: sample.pages,
+                                                   language: store.galleryDetail?.language,
+                                                   session: recordingID, at: .now.addingTimeInterval(-0.75)) else { return }
+                defer { statistics.end(token) }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    statistics.tick(token)
+                    statistics.persist()
+                }
             }
-            .onAppear { store.send(.onAppear(gid, setting.enablesLandscape)) }
+            .task(id: completionPage) {
+                guard let page = completionPage else {
+                    if spreads.last(currentPage) != store.gallery.pageCount { completed = false }
+                    return
+                }
+                guard !completed else { return }
+                do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                guard completionPage == page, ReadingLibrary.shared.owns(gid, owner: owner) else { return }
+                if BrowsingSession.canRecord(recordingID) {
+                    ReadingLibrary.shared.visit(gid, page: page, total: page, owner: owner)
+                }
+                completed = true
+                collapsed = false
+                setAutoPlayPolocy(.off)
+                store.showsPanel = true
+            }
+            .onChange(of: setting.readerAwake && scenePhase == .active, initial: true) { _, active in
+                ReaderWake.set(owner, active: active)
+            }
+            .onAppear {
+                let requestedPage = store.requestedPage
+                store.send(.onAppear(gid, setting.enablesLandscape))
+                if store.gallery.id == gid {
+                    if BrowsingSession.canRecord(recordingID) {
+                        ReadingLibrary.shared.beginReading(store.gallery, requestedPage: requestedPage, owner: owner)
+                    } else {
+                        ReadingLibrary.shared.claim(gid, owner: owner)
+                    }
+                }
+                if !DeviceUtil.isPad && !setting.enablesLandscape {
+                    store.send(.setOrientationPortrait(true))
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { ReadingStatistics.shared.flush() }
+            }
+            .onDisappear {
+                ReadingStatistics.shared.flush()
+                ReaderWake.set(owner, active: false)
+                ReadingLibrary.shared.release(gid, owner: owner)
+                setAutoPlayPolocy(.off)
+                translator.stop()
+            }
             .onKeyPress(.leftArrow) {
+                guard !hasOpenPanel else { return .ignored }
                 updatePageIndex(
                     pageIndex + (setting.readingDirection == .rightToLeft ? 1 : -1)
                 )
                 return .handled
             }
             .onKeyPress(.rightArrow) {
+                guard !hasOpenPanel else { return .ignored }
                 updatePageIndex(
                     pageIndex + (setting.readingDirection == .rightToLeft ? -1 : 1)
                 )
                 return .handled
             }
             .onKeyPress(.space) {
+                guard !hasOpenPanel else { return .ignored }
                 updatePageIndex(pageIndex + 1)
                 return .handled
             }
             .onKeyPress(.escape) {
-                store.send(.onPerformDismiss)
+                if hasOpenPanel {
+                    store.send(.setNavigation(nil))
+                } else {
+                    dismissReader()
+                }
                 return .handled
             }
+            .modifier(ReaderPanelPresentation(
+                isPresented: panelBinding(.pages), blurRadius: blurRadius, maxWidth: 740
+            ) {
+                ReaderPages(store: store, current: currentPage, close: { closePanel(.pages) }) { page in
+                    gestureHandler.reset()
+                    setPageIndex(sliderValue: Float(page))
+                }
+                .tint(setting.accentColor)
+            })
+            .modifier(ReaderPanelPresentation(
+                isPresented: panelBinding(.readingSetting), blurRadius: blurRadius, maxWidth: 580
+            ) {
+                NavigationStack {
+                    ReadingSettingView(setting: editsBook ? bookBinding : $global, scope: $editsBook) {
+                        overrides = nil
+                        editsBook = false
+                    }
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(role: .close) { closePanel(.readingSetting) }
+                                .keyboardShortcut(.cancelAction)
+                        }
+                    }
+                }
+                .tint(setting.accentColor)
+            })
     }
 
     private var screenGalleryEntity: GalleryEntity? {
-        guard !store.gallery.id.isEmpty else { return nil }
+        guard !BrowsingSession.shared.isPrivate, BrowsingSession.canRecord(recordingID),
+              !store.gallery.id.isEmpty else { return nil }
         return GalleryEntity(gallery: store.gallery)
     }
 
-    private var isReadingSettingPresented: Binding<Bool> {
-        Binding(
-            get: {
-                guard case .readingSetting = store.route else { return false }
-                return true
-            },
-            set: { isPresented in
-                guard !isPresented, case .readingSetting = store.route else { return }
-                store.send(.setNavigation(nil))
-            }
-        )
+    private var hasOpenPanel: Bool { store.route == .pages || store.route == .readingSetting }
+
+    private func panelBinding(_ route: ReadingReducer.Route) -> Binding<Bool> {
+        Binding(get: { store.route == route }, set: { if !$0 { closePanel(route) } })
+    }
+
+    private func closePanel(_ route: ReadingReducer.Route) {
+        guard store.route == route else { return }
+        store.send(.setNavigation(nil))
     }
 
     var content: some View {
@@ -137,14 +332,15 @@ struct ReadingView: View {
             backgroundColor.ignoresSafeArea()
 
             GeometryReader { proxy in
-                let pages = store.state.containerDataSource(setting: setting, isLandscape: isLandscape)
+                let layout = spreads
+                let pages = layout.starts
                 let isVertical = setting.readingDirection == .vertical
                 let isDualPage =
                     setting.enablesDualPageMode
                     && !isVertical
                     && isLandscape
                 let cacheDirectoryIdentifier = store.cacheDirectoryIdentifier
-                let cachePageIdentifiers = store.cachePageIdentifiers
+                let sources = store.imageSources
 
                 ReadingCollectionView(
                     pageIndex: Binding(get: { pageIndex }, set: updatePageIndex),
@@ -159,8 +355,9 @@ struct ReadingView: View {
                     isScrollEnabled: gestureHandler.scale == 1,
                     reloadID: store.forceRefreshID,
                     backgroundColor: backgroundUIColor,
+                    translator: translator,
                     pageModel: {
-                        readingPageModel(index: $0)
+                        readingPageModel(index: $0, layout: layout, sources: sources)
                     },
                     fetchAction: { store.send(.fetchImageURLs($0)) },
                     refetchAction: { store.send(.refetchImageURLs($0)) },
@@ -168,8 +365,9 @@ struct ReadingView: View {
                         store.send(.prefetchImages($0, setting.prefetchLimit))
                     },
                     retryAction: { store.send(.retryImage($0)) },
-                    loadSucceededAction: {
-                        store.send(.onWebImageSucceeded($0))
+                    loadSucceededAction: { index in
+                        guard let url = sources.urls[index] else { return }
+                        store.send(.onWebImageSucceeded(index, url, sources.revision(index)))
                     },
                     loadFailedAction: {
                         store.send(
@@ -177,14 +375,18 @@ struct ReadingView: View {
                                 $0,
                                 $1,
                                 cacheDirectoryIdentifier,
-                                cachePageIdentifiers[$0]
+                                sources.revision($0)
                             )
                         )
                     },
                     copyImageAction: { store.send(.copyImage($0)) },
                     saveImageAction: { store.send(.saveImage($0)) },
-                    shareImageAction: { store.send(.shareImage($0)) }
+                    shareImageAction: { store.send(.shareImage($0)) },
+                    reportWide: { index in
+                        if !wide.contains(index) { wide.insert(index) }
+                    }
                 )
+                .coordinateSpace(name: imageCoordinates)
                 .scaleEffect(gestureHandler.scale, anchor: gestureHandler.scaleAnchor)
                 .offset(gestureHandler.offset)
                 .highPriorityGesture(
@@ -206,17 +408,162 @@ struct ReadingView: View {
             ControlPanel(
                 showsPanel: $store.showsPanel,
                 showsSliderPreview: $store.showsSliderPreview,
-                sliderValue: $pageHandler.sliderValue, setting: $setting,
-                enablesLiveText: $enablesLiveText,
+                sliderValue: $pageHandler.sliderValue, setting: controls,
+                textMode: controls.readerMode, targetLanguage: controls.readerTarget,
                 autoPlayPolicy: .init(get: { autoPlayHandler.policy }, set: { setAutoPlayPolocy($0) }),
                 range: 1...Float(max(store.gallery.pageCount, 1)),
-                previewURLs: store.previewURLs,
-                dismissAction: { store.send(.onPerformDismiss) },
-                navigateSettingAction: { store.send(.setNavigation(.readingSetting())) },
+                previewURLs: sliderPreviewURLs,
+                previewRevision: store.showsSliderPreview ? store.cachePageIdentifiers[sliderPage] : nil,
+                showPages: {
+                    guard store.databaseLoadingState == .idle, store.gallery.pageCount > 0 else { return }
+                    store.send(.setNavigation(.pages))
+                },
+                bookmarked: ReadingLibrary.shared.record(gid).metadata.bookmarks.contains(currentPage),
+                dismissAction: dismissReader,
+                navigateSettingAction: { store.send(.setNavigation(.readingSetting)) },
                 reloadAllImagesAction: { store.send(.reloadAllWebImages) },
                 retryAllFailedImagesAction: { store.send(.retryAllFailedWebImages) },
                 fetchPreviewURLsAction: { store.send(.fetchPreviewURLs($0)) }
             )
+            .environment(\.readerCommands, ReaderCommands(jump: {
+                setAutoPlayPolocy(.off)
+                jumpText = ""
+                showJump = true
+            }, bookmark: {
+                ReadingLibrary.shared.toggleBookmark(gid, page: currentPage, total: store.gallery.pageCount)
+            }, showOriginal: $showOriginal))
+            .alert(L10n.Localizable.Books.jump, isPresented: $showJump) {
+                TextField("1...\(store.gallery.pageCount)", text: $jumpText).keyboardType(.numberPad)
+                Button(role: .cancel) {}
+                Button(L10n.Localizable.Books.jump) {
+                    if let page = ReaderPages.destination(jumpText, total: store.gallery.pageCount) {
+                        gestureHandler.reset()
+                        setPageIndex(sliderValue: Float(page))
+                    }
+                }.disabled(ReaderPages.destination(jumpText, total: store.gallery.pageCount) == nil)
+            }
+            .overlay(alignment: .bottom) {
+                if store.showsPanel, !store.showsSliderPreview, !hasOpenPanel,
+                   store.databaseLoadingState == .idle {
+                    bookActions.padding(.bottom, 64)
+                }
+            }
+            .tint(.primary)
+        }
+    }
+
+    private var sliderPage: Int {
+        min(max(store.gallery.pageCount, 1), max(1, Int(pageHandler.sliderValue.rounded())))
+    }
+
+    private var sliderPreviewURLs: [Int: URL] {
+        guard store.showsSliderPreview else { return [:] }
+        let page = sliderPage
+        if let local = store.imageURLs[page], local.isFileURL { return [page: local] }
+        return store.previewURLs
+    }
+
+    private struct StatisticsSample: Equatable {
+        let pages: Set<Int>
+        let revision: Int
+    }
+
+    private var statisticsSample: StatisticsSample? {
+        let statistics = ReadingStatistics.shared
+        guard statistics.enabled, !BrowsingSession.shared.isPrivate, BrowsingSession.canRecord(recordingID),
+              scenePhase == .active, !store.showsSliderPreview, !showJump, store.route == nil,
+              store.gallery.id == gid, store.databaseLoadingState == .idle,
+              store.readingProgress > 0, store.gallery.pageCount > 0 else { return nil }
+        let layout = spreads
+        let first = layout.starts[layout.index(currentPage)]
+        let pages = Set((first...layout.last(first)).filter { store.webImageLoadSuccessIndices.contains($0) })
+        return pages.isEmpty ? nil : StatisticsSample(pages: pages, revision: statistics.revision)
+    }
+
+    private var completionPage: Int? {
+        guard scenePhase == .active, !store.showsSliderPreview, !showJump, store.route == nil,
+              store.gallery.id == gid, store.readingProgress > 0,
+              store.databaseLoadingState == .idle else { return nil }
+        return spreads.completionPage(at: currentPage, loaded: store.webImageLoadSuccessIndices)
+    }
+
+    private func bookButton(_ target: ReaderDestination, forward: Bool) -> some View {
+        let title = forward ? L10n.Localizable.Beta.next : L10n.Localizable.Beta.previous
+        return Button { switchBook(target) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: forward ? "forward.end.fill" : "backward.end.fill")
+                Text(target.gallery.title).lineLimit(1).frame(maxWidth: 160)
+            }
+        }
+        .accessibilityLabel(title + ": " + target.gallery.title)
+    }
+
+    private var finishPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(L10n.Localizable.Beta.end, systemImage: "checkmark.circle")
+                Spacer()
+                Button(L10n.Localizable.Books.collapse, systemImage: "chevron.down") { collapsed = true }
+                    .labelStyle(.iconOnly)
+            }
+            if let next = neighbors.next {
+                let count = next.local?.pageCount ?? next.gallery.pageCount
+                let status = ReadingLibrary.shared.record(next.id).status(total: count)
+                Button { switchBook(next) } label: {
+                    HStack {
+                        KFImage(next.local?.coverFileURL ?? next.gallery.coverURL)
+                            .resizable().scaledToFit().frame(width: 42, height: 58)
+                        VStack(alignment: .leading) {
+                            Text(next.gallery.title).lineLimit(2)
+                            HStack {
+                                Text(L10n.Localizable.Common.Value.pages(String(count)))
+                                Text(status == .unread ? L10n.Localizable.Books.unread :
+                                     status == .finished ? L10n.Localizable.Books.finished : L10n.Localizable.Books.reading)
+                            }.font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "forward.end.fill")
+                    }
+                }.buttonStyle(.plain).accessibilityHint(L10n.Localizable.Beta.next)
+            }
+            HStack {
+                Button(L10n.Localizable.Books.restart, systemImage: "gobackward") {
+                    gestureHandler.reset()
+                    setPageIndex(sliderValue: 1)
+                    collapsed = true
+                }
+                if returnToLibrary != nil {
+                    Button(L10n.Localizable.Beta.returnLibrary, systemImage: "books.vertical") { close(true) }
+                }
+            }.buttonStyle(.glass)
+        }
+        .padding().frame(maxWidth: 420)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .padding(.horizontal)
+    }
+
+    @ViewBuilder private var bookActions: some View {
+        if completed && !collapsed {
+            finishPanel.font(.subheadline.weight(.semibold))
+        } else if neighbors.previous != nil || neighbors.next != nil || completed {
+            HStack(spacing: 12) {
+                if let previous = neighbors.previous { bookButton(previous, forward: false) }
+                if completed {
+                    Button(L10n.Localizable.Beta.end, systemImage: "chevron.up") { collapsed = false }
+                        .labelStyle(.iconOnly)
+                }
+                if let next = neighbors.next { bookButton(next, forward: true) }
+            }
+            .padding(.horizontal)
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.glass)
+            .contentShape(.rect)
+            .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded { value in
+                let dx = value.translation.width
+                guard setting.readerSwipe, abs(dx) > 65, abs(dx) > abs(value.translation.height) else { return }
+                let forward = setting.readingDirection == .rightToLeft ? dx > 0 : dx < 0
+                if let item = forward ? neighbors.next : neighbors.previous { switchBook(item) }
+            })
         }
     }
 
@@ -228,12 +575,9 @@ struct ReadingView: View {
                 if !store.showsSliderPreview, Int(pageHandler.sliderValue) != page {
                     pageHandler.sliderValue = Float(page)
                 }
-                if store.databaseLoadingState == .idle {
-                    store.send(.syncReadingProgress(page))
-                }
+                if store.databaseLoadingState == .idle { recordVisit(page) }
             }
             .onChange(of: pageHandler.sliderValue) { _, newValue in
-                Logger.info("pageHandler.sliderValue changed", context: ["sliderValue": newValue])
                 if !store.showsSliderPreview {
                     setPageIndex(sliderValue: newValue)
                 }
@@ -265,38 +609,129 @@ struct ReadingView: View {
             }
     }
 
-    private func readingPageModel(index: Int) -> ReadingPageModel {
-        let imageStackConfig = store.state.imageContainerConfigs(
-            index: index, setting: setting, isLandscape: isLandscape
-        )
+    private func recordVisit(_ page: Int) {
+        guard BrowsingSession.canRecord(recordingID), store.gallery.id == gid,
+              !store.showsSliderPreview, scenePhase == .active,
+              page < store.gallery.pageCount,
+              !completed || spreads.last(page) != store.gallery.pageCount else { return }
+        ReadingLibrary.shared.visit(gid, page: page, total: store.gallery.pageCount, owner: owner)
+    }
+
+    private func readingPageModel(index: Int, layout: ReaderSpreads, sources: ReaderImageSources) -> ReadingPageModel {
+        func image(_ index: Int) -> ReadingImageModel {
+            ReadingImageModel(
+                index: index, imageURL: sources.urls[index], originalImageURL: sources.originals[index],
+                loadingState: sources.states[index] ?? .idle, enablesLiveText: enablesLiveText,
+                translation: translationPage(index, sources: sources), crop: setting.readerCrop,
+                revision: sources.revision(index)
+            )
+        }
+        let last = layout.last(index)
+        let reversed = setting.readingDirection == .rightToLeft
         return ReadingPageModel(
-            first: imageStackConfig.isFirstAvailable
-                ? readingImageModel(index: imageStackConfig.firstIndex)
-                : nil,
-            second: imageStackConfig.isSecondAvailable
-                ? readingImageModel(index: imageStackConfig.secondIndex)
-                : nil
+            first: image(reversed ? last : index),
+            second: last == index ? nil : image(reversed ? index : last)
         )
     }
 
-    private func readingImageModel(index: Int) -> ReadingImageModel {
-        .init(
-            index: index,
-            imageURL: store.imageURLs[index],
-            originalImageURL: store.originalImageURLs[index],
-            loadingState: store.imageURLLoadingStates[index] ?? .idle,
-            enablesLiveText: enablesLiveText
+    private func translationPage(_ index: Int, sources: ReaderImageSources) -> ReaderTranslationPage? {
+        guard textMode == .translation, !showOriginal, let url = sources.urls[index] else { return nil }
+        return ReaderTranslationPage(
+            url: url, revision: sources.revision(index),
+            sourceHint: ReaderTranslationPage.sourceHint(for: store.gallery.language),
+            target: targetLanguage.isEmpty ? ReaderTranslationPage.appLanguage : targetLanguage, crop: setting.readerCrop,
+            gid: gid, index: index, session: recordingID
         )
+    }
+
+    private var nextTranslationPages: [ReaderTranslationPage] {
+        guard textMode == .translation, setting.readerCrop == .off else { return [] }
+        let last = spreads.last(currentPage)
+        let sources = store.imageSources
+        return [last + 1, last + 2].compactMap { translationPage($0, sources: sources) }
+    }
+}
+
+// MARK: Reader panels
+private struct ReaderPanelPresentation<Panel: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    let blurRadius: Double
+    let maxWidth: CGFloat
+    @ViewBuilder let panel: () -> Panel
+
+    @GestureState private var dragOffset: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if DeviceUtil.isPad {
+            // The reader already covers a gallery sheet. Keep panels in its
+            // view hierarchy instead of presenting a third modal controller.
+            content
+                .allowsHitTesting(!isPresented)
+                .accessibilityHidden(isPresented)
+                .overlay {
+                    if isPresented {
+                        Color.black.opacity(0.32)
+                            .ignoresSafeArea()
+                            .onTapGesture { isPresented = false }
+                            .accessibilityHidden(true)
+                        panel()
+                            .environment(\.inSheet, true)
+                            .frame(maxWidth: maxWidth, maxHeight: 640)
+                            .overlay(alignment: .top) { dragHandle }
+                            .clipShape(.rect(cornerRadius: 32, style: .continuous))
+                            .shadow(color: .black.opacity(0.2), radius: 24, y: 8)
+                            .padding(12)
+                            .offset(y: dragOffset)
+                            .accessibilityAddTraits(.isModal)
+                            .accessibilityAction(.escape) { isPresented = false }
+                            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .animation(.snappy, value: isPresented)
+        } else {
+            content.sheet(isPresented: $isPresented) {
+                panel().environment(\.inSheet, true).autoBlur(radius: blurRadius)
+            }
+        }
+    }
+
+    private var dragHandle: some View {
+        Capsule()
+            .fill(.tertiary)
+            .frame(width: 36, height: 5)
+            .padding(.top, 6)
+            .padding(.bottom, 33)
+            .padding(.horizontal, 44)
+            .contentShape(.rect)
+            .gesture(
+                DragGesture()
+                    .updating($dragOffset) { value, offset, _ in
+                        offset = max(0, value.translation.height)
+                    }
+                    .onEnded { value in
+                        if value.translation.height > 80 || value.predictedEndTranslation.height > 180 {
+                            isPresented = false
+                        }
+                    }
+            )
+            .accessibilityHidden(true)
     }
 }
 
 // MARK: Handler methods
-extension ReadingView {
+extension ReadingBook {
     func setPageIndex(sliderValue: Float) {
+        guard !store.showsSliderPreview else { return }
+        if Int(sliderValue) != currentPage, scenePhase == .active { ReadingLibrary.shared.claim(gid, owner: owner) }
         currentPage = min(max(Int(sliderValue), 1), max(store.gallery.pageCount, 1))
     }
     func setAutoPlayPolocy(_ policy: AutoPlayPolicy) {
         autoPlayHandler.setPolicy(policy, updatePageAction: {
+            guard scenePhase == .active, ReadingLibrary.shared.owns(gid, owner: owner) else {
+                autoPlayHandler.setPolicy(.off, updatePageAction: {})
+                return
+            }
             updatePageIndex(pageIndex + 1)
             Logger.info("Reader.update", context: ["update": "next"])
         })
@@ -304,20 +739,20 @@ extension ReadingView {
     func updatePageIndex(_ newValue: Int) {
         let count = store.gallery.pageCount
         guard count > 0 else { return }
-        let last = pageHandler.mapToPager(index: count, setting: setting, isLandscape: isLandscape)
-        let index = min(max(newValue, 0), last)
-        guard index != pageIndex else { return }
-        currentPage = pageHandler.mapFromPager(
-            index: index, pageCount: count, setting: setting, isLandscape: isLandscape
-        )
+        let layout = spreads
+        let index = min(max(newValue, 0), layout.starts.count - 1)
+        guard index != pageIndex, layout.starts.indices.contains(index) else { return }
+        if scenePhase == .active { ReadingLibrary.shared.claim(gid, owner: owner) }
+        currentPage = index == layout.starts.count - 1 ? count : layout.starts[index]
     }
 }
 
 // MARK: Gesture
-extension ReadingView {
+extension ReadingBook {
     var tapGesture: some Gesture {
-        let singleTap = TapGesture(count: 1)
-            .onEnded {
+        let singleTap = SpatialTapGesture(count: 1, coordinateSpace: .named(imageCoordinates))
+            .onEnded { tap in
+                if textMode == .translation, !showOriginal, translator.handleTap?(tap.location) == true { return }
                 gestureHandler.onSingleTapGestureEnded(
                     readingDirection: setting.readingDirection,
                     setPageIndexOffsetAction: {
@@ -362,13 +797,6 @@ extension ReadingView {
 }
 
 // MARK: Definition
-struct ImageStackConfig {
-    let firstIndex: Int
-    let secondIndex: Int
-    let isFirstAvailable: Bool
-    let isSecondAvailable: Bool
-}
-
 struct ReadingPageModel: Equatable {
     let first: ReadingImageModel?
     let second: ReadingImageModel?
@@ -384,14 +812,9 @@ struct ReadingImageModel: Equatable {
     let originalImageURL: URL?
     let loadingState: LoadingState
     let enablesLiveText: Bool
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.index == rhs.index
-            && lhs.imageURL == rhs.imageURL
-            && lhs.originalImageURL == rhs.originalImageURL
-            && lhs.loadingState == rhs.loadingState
-            && lhs.enablesLiveText == rhs.enablesLiveText
-    }
+    var translation: ReaderTranslationPage?
+    var crop: ReaderCrop = .off
+    var revision: UUID?
 }
 
 enum AutoPlayPolicy: Int, CaseIterable, Identifiable {

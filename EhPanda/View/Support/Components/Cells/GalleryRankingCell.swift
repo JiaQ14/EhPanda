@@ -35,6 +35,7 @@ struct GalleryRankingCell: View, Equatable {
             && lhs.gallery.title == rhs.gallery.title
             && lhs.gallery.uploader == rhs.gallery.uploader
             && lhs.gallery.coverURL == rhs.gallery.coverURL
+            && lhs.gallery.pageCount == rhs.gallery.pageCount
     }
 
     var body: some View {
@@ -50,7 +51,8 @@ struct GalleryRankingCell: View, Equatable {
                 .resizable()
                 .scaledToFill()
                 .frame(width: Self.coverSize.width, height: Self.coverSize.height)
-                .clipShape(.rect(cornerRadius: 4))
+                .overlay(alignment: .bottomLeading) { GalleryProgressOverlay(gallery: gallery) }
+                .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
 
             Text(String(ranking))
                 .font(.title2.weight(.medium))

@@ -14,7 +14,7 @@ import ComposableArchitecture
 struct LibraryClient {
     let initializeLogger: () -> Void
     let initializeWebImage: () -> Void
-    let clearWebImageDiskCache: () -> Void
+    let clearWebImageDiskCache: () async -> Void
     let analyzeImageColors: (UIImage) async -> UIImageColors?
     let calculateWebImageDiskCacheSize: () async -> UInt?
 }
@@ -45,6 +45,9 @@ extension LibraryClient {
             console.levelColor.debug = "🐛"
             console.levelColor.info = "📖"
 
+            let allowed = Filters.Path.custom(required: true) { _ in BrowsingSession.recordingID != nil }
+            file.addFilter(allowed)
+            console.addFilter(allowed)
             SwiftyBeaver.addDestination(file)
             #if DEBUG
             SwiftyBeaver.addDestination(console)
@@ -56,7 +59,9 @@ extension LibraryClient {
             KingfisherManager.shared.downloader.sessionConfiguration = config
         },
         clearWebImageDiskCache: {
-            KingfisherManager.shared.cache.clearDiskCache()
+            await withCheckedContinuation { continuation in
+                KingfisherManager.shared.cache.clearDiskCache { continuation.resume() }
+            }
         },
         analyzeImageColors: { image in
             await withCheckedContinuation { continuation in
@@ -66,11 +71,7 @@ extension LibraryClient {
             }
         },
         calculateWebImageDiskCacheSize: {
-            await withCheckedContinuation { continuation in
-                KingfisherManager.shared.cache.calculateDiskStorageSize {
-                    continuation.resume(returning: try? $0.get())
-                }
-            }
+            try? await KingfisherManager.shared.cache.diskStorageSize
         }
     )
 }

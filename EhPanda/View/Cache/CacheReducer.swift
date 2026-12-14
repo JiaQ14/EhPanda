@@ -4,6 +4,140 @@
 //
 
 import ComposableArchitecture
+import Foundation
+
+extension GalleryCacheItem {
+    // CacheClient normalizes page keys when loading the index. UI projections
+    // don't need to revalidate every page on each progress notification.
+    var isLibraryBook: Bool {
+        status == .completed && Self.isValidPageCount(pageCount) && pageFiles.count == pageCount
+    }
+}
+
+enum LibrarySort: String, CaseIterable {
+    case added, lastRead, title, size, pages
+
+    var symbol: String {
+        switch self {
+        case .added: "calendar.badge.plus"
+        case .lastRead: "clock"
+        case .title: "textformat"
+        case .size: "internaldrive"
+        case .pages: "doc.on.doc"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .added: L10n.Localizable.Books.added
+        case .lastRead: L10n.Localizable.Books.lastRead
+        case .title: L10n.Localizable.Books.title
+        case .size: L10n.Localizable.GalleryInfosView.Title.fileSize
+        case .pages: L10n.Localizable.GalleryInfosView.Title.pageCount
+        }
+    }
+}
+
+enum LibraryGrouping: String, CaseIterable {
+    case groups, artist, language, tag
+
+    var symbol: String {
+        switch self {
+        case .groups: "folder"
+        case .artist: "person"
+        case .language: "globe"
+        case .tag: "tag"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .groups: L10n.Localizable.Books.groups
+        case .artist: L10n.Localizable.Enum.TagNamespace.Value.artist
+        case .language: L10n.Localizable.GalleryInfosView.Title.language
+        case .tag: L10n.Localizable.Books.tags
+        }
+    }
+
+    func values(of item: GalleryCacheItem, tags: [GalleryTag]? = nil) -> Set<String> {
+        switch self {
+        case .groups: return []
+        case .language: return [item.detail.language.value]
+        case .artist, .tag:
+            var values = Set<String>()
+            for tag in tags ?? item.gallery.tags where self == .tag || tag.namespace == .artist {
+                for content in tag.contents where !content.text.isEmpty {
+                    values.insert(self == .artist ? content.text : tag.rawNamespace + ":" + content.text)
+                }
+            }
+            return values.isEmpty ? [L10n.Localizable.Beta.unknown] : values
+        }
+    }
+
+    func buckets(_ items: [GalleryCacheItem], tags: [String: [GalleryTag]] = [:]) -> [String: [GalleryCacheItem]] {
+        var result = [String: [GalleryCacheItem]]()
+        for item in items where item.isLibraryBook {
+            for name in values(of: item, tags: tags[item.id]) { result[name, default: []].append(item) }
+        }
+        return result
+    }
+}
+
+struct LibraryFilter: Hashable {
+    struct Facet: Hashable {
+        let kind: LibraryGrouping
+        let value: String
+    }
+
+    var facet: Facet?
+    var smart: SmartGroup?
+    var addedSince: Date?
+    var status: ReadingStatus?
+    var language: Language?
+    var category: Category?
+
+    func select(
+        _ items: [GalleryCacheItem], sortedBy sort: LibrarySort,
+        records: [String: ReadingRecord], displaysJapaneseTitle: Bool, tags: [String: [GalleryTag]] = [:],
+        assignments: [String: UUID] = [:], searchText: String = ""
+    ) -> [GalleryCacheItem] {
+        let matcher = GalleryLocalSearchMatcher(searchText)
+        return items.filter { item in
+            guard item.isLibraryBook, language == nil || language == item.detail.language,
+                  category == nil || category == item.gallery.category else { return false }
+            if !matcher.terms.isEmpty {
+                var gallery = item.gallery
+                if let detailTags = tags[item.id] { gallery.tags = detailTags }
+                let metadata = [item.detail.title, item.detail.jpnTitle, item.id].compactMap { $0 }
+                guard matcher.matches(gallery, additional: metadata) else { return false }
+            }
+            if let addedSince, item.createdDate < addedSince { return false }
+            if let facet, !facet.kind.values(of: item, tags: tags[item.id]).contains(facet.value) { return false }
+            let reading = records[item.id] ?? .init()
+            if let smart, !smart.matches(item, record: reading, tags: tags[item.id], group: assignments[item.id]) {
+                return false
+            }
+            return status == nil || status == reading.status(total: item.pageCount)
+        }.sorted { lhs, rhs in
+            switch sort {
+            case .lastRead:
+                let left = records[lhs.id]?.metadata.lastRead ?? .distantPast
+                let right = records[rhs.id]?.metadata.lastRead ?? .distantPast
+                if left != right { return left > right }
+            case .title:
+                let left = displaysJapaneseTitle ? lhs.displayTitle : lhs.detail.title
+                let right = displaysJapaneseTitle ? rhs.displayTitle : rhs.detail.title
+                let result = left.localizedStandardCompare(right)
+                if result != .orderedSame { return result == .orderedAscending }
+            case .size where lhs.byteCount != rhs.byteCount: return lhs.byteCount > rhs.byteCount
+            case .pages where lhs.pageCount != rhs.pageCount: return lhs.pageCount > rhs.pageCount
+            default: break
+            }
+            if lhs.createdDate != rhs.createdDate { return lhs.createdDate > rhs.createdDate }
+            return lhs.id < rhs.id
+        }
+    }
+}
 
 @Reducer
 struct CacheReducer {
@@ -20,7 +154,13 @@ struct CacheReducer {
     @ObservableState
     struct State: Equatable {
         var route: Route?
-        var items = [GalleryCacheItem]()
+        var items = [GalleryCacheItem]() {
+            didSet {
+                let ids = Set(items.lazy.filter(\.isLibraryBook).map(\.id))
+                if ids != completedIDs { completedIDs = ids }
+            }
+        }
+        private(set) var completedIDs = Set<String>()
         var searchText = ""
         var hasStartedObservation = false
         var hasRefreshedLibrary = false
@@ -31,15 +171,8 @@ struct CacheReducer {
         var isSavingGroups = false
         var groupError: DownloadGroupError?
 
-        var filteredItems: [GalleryCacheItem] {
-            items.filter {
-                groupFilter.includes($0.id, in: groups)
-                    && GalleryLocalSearchMatcher.matches(
-                        gallery: $0.gallery,
-                        query: searchText,
-                        additionalText: [$0.detail.title, $0.detail.jpnTitle, $0.id].compactMap { $0 }
-                    )
-            }
+        var groupItems: [GalleryCacheItem] {
+            items.filter { groupFilter.includes($0.id, in: groups) }
         }
     }
 
@@ -55,21 +188,19 @@ struct CacheReducer {
         case groupMutationFinished(DownloadGroupError?)
 
         case setNavigation(Route?)
-        case openDetail(String)
-        case openDetailPrepared(String)
-        case clearSubStates
 
         case pause(String)
         case pauseAll
         case resume(String, CacheDownloadOptions)
+        case retryPage(String, Int, CacheDownloadOptions)
         case resumeAll(CacheDownloadOptions)
         case delete(String)
+        case deleteSelection(Set<String>)
         case deleteAll
 
     }
 
     @Dependency(\.cacheClient) private var cacheClient
-    @Dependency(\.databaseClient) private var databaseClient
     @Dependency(\.downloadGroupsClient) private var downloadGroupsClient
 
     var body: some Reducer<State, Action> {
@@ -164,33 +295,8 @@ struct CacheReducer {
                 return .run { _ in _ = await cacheClient.refresh() }
 
             case .setNavigation(let route):
+                if case .detail(let gid) = route, !state.items.contains(where: { $0.id == gid }) { return .none }
                 state.route = route
-                return route == nil ? .send(.clearSubStates) : .none
-
-            case .openDetail(let gid):
-                guard let item = state.items.first(where: { $0.id == gid }) else { return .none }
-                let hasGallery = databaseClient.fetchGallery(gid: gid) != nil
-                let hasDetail = databaseClient.fetchGalleryDetail(gid: gid) != nil
-                return .run { send in
-                    if !hasGallery {
-                        await databaseClient.cacheGalleries([item.gallery])
-                    } else {
-                        await databaseClient.updateGallery(
-                            gid: gid,
-                            key: "pageCount",
-                            value: Int64(item.pageCount)
-                        )
-                    }
-                    if !hasDetail {
-                        await databaseClient.cacheGalleryDetail(item.detail)
-                    }
-                    await send(.openDetailPrepared(gid))
-                }
-
-            case .openDetailPrepared(let gid):
-                return .send(.setNavigation(.detail(gid)))
-
-            case .clearSubStates:
                 return .none
 
             case .pause(let gid):
@@ -198,6 +304,9 @@ struct CacheReducer {
 
             case .pauseAll:
                 return .run { _ in await cacheClient.pauseAll() }
+
+            case .retryPage(let gid, let page, let options):
+                return .run { _ in await cacheClient.retryPage(gid, page, options) }
 
             case .resume(let gid, let options):
                 return .run { _ in await cacheClient.resume(gid, options) }
@@ -210,6 +319,13 @@ struct CacheReducer {
                     state.route = nil
                 }
                 return .run { _ in await cacheClient.delete(gid) }
+
+            case .deleteSelection(let ids):
+                if case .detail(let gid) = state.route, ids.contains(gid) { state.route = nil }
+                let selected = state.items.map(\.id).filter { ids.contains($0) }
+                return .run { _ in
+                    for id in selected { await cacheClient.delete(id) }
+                }
 
             case .deleteAll:
                 state.route = nil

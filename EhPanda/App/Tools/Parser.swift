@@ -101,7 +101,7 @@ struct Parser {
             var tags = [GalleryTag]()
             for tagLink in node.xpath("//div")
             where ["gt", "gtl"].contains(tagLink.className) && tagLink["title"]?.isEmpty == false {
-                guard let titleComponents = tagLink["title"]?.split(separator: ":"),
+                guard let titleComponents = tagLink["title"]?.split(separator: ":", maxSplits: 1),
                       titleComponents.count == 2
                 else { continue }
                 var contentTextColor: Color?
@@ -109,7 +109,8 @@ struct Parser {
                 let namespace = String(titleComponents[0])
                 let contentText = String(titleComponents[1])
                 if let style = tagLink["style"], let rangeB = style.range(of: ",#"),
-                   let rangeA = style.range(of: "background:radial-gradient(#")
+                   let rangeA = style.range(of: "background:radial-gradient(#"),
+                   rangeA.upperBound <= rangeB.lowerBound
                 {
                     let hex = String(style[rangeA.upperBound..<rangeB.lowerBound])
                     if hex.count == 6, let red = Int(hex.prefix(2), radix: 16),
@@ -132,6 +133,7 @@ struct Parser {
                         textColor: contentTextColor,
                         backgroundColor: contentBackgroundColor
                     )
+                    guard !contents.contains(where: { $0.text == contentText }) else { continue }
                     let newContents = contents + [galleryTagContent]
                     tags[index] = .init(rawNamespace: namespace, contents: newContents)
                 } else {
@@ -342,13 +344,17 @@ struct Parser {
             var tags = [GalleryTag]()
             for link in node.xpath("//tr") {
                 guard let tcText = link.at_xpath("//td [@class='tc']")?.text else { continue }
-                let namespace = String(tcText.dropLast())
+                let namespace = tcText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: ":")).lowercased()
+                guard !namespace.isEmpty else { continue }
                 var contents = [GalleryTag.Content]()
                 for divLink in link.xpath("//div") {
                     guard var text = divLink.text, let aClass = divLink.at_xpath("//a")?.className else { continue }
                     if let range = text.range(of: " | ") {
                         text = .init(text[..<range.lowerBound])
                     }
+                    text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty, !contents.contains(where: { $0.text == text }) else { continue }
                     contents.append(
                         .init(
                             rawNamespace: namespace, text: text,

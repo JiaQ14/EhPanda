@@ -7,31 +7,18 @@ import SwiftUI
 
 // MARK: CategoryLabel
 struct CategoryLabel: View {
-    private let text: String
-    private let color: Color
-    private let font: Font
-    private let insets: EdgeInsets
-    private let cornerRadius: CGFloat
-    private let corners: UIRectCorner
-
-    init(
-        text: String, color: Color, font: Font = .footnote,
-        insets: EdgeInsets = .init(top: 1, leading: 3, bottom: 1, trailing: 3),
-        cornerRadius: CGFloat = 2, corners: UIRectCorner = .allCorners
-    ) {
-        self.text = text
-        self.color = color
-        self.font = font
-        self.insets = insets
-        self.cornerRadius = cornerRadius
-        self.corners = corners
-    }
+    let gallery: Gallery
 
     var body: some View {
-        Text(text).font(font.bold()).lineLimit(1).foregroundStyle(.white)
-            .padding(insets).background(
-                Rectangle().foregroundStyle(color).cornerRadius(cornerRadius, corners: corners)
-            )
+        HStack(spacing: 5) {
+            Circle()
+                .fill(gallery.color.opacity(0.8))
+                .frame(width: 7, height: 7)
+            Text(gallery.category.value)
+                .fontWeight(.medium)
+                .lineLimit(1)
+        }
+        .foregroundStyle(.secondary)
     }
 }
 

@@ -6,33 +6,27 @@
 import SwiftUI
 
 final class PageHandler: ObservableObject {
-    @Published var sliderValue: Float = 1 {
-        didSet {
-            Logger.info("sliderValue.didSet", context: ["sliderValue": sliderValue])
-        }
+    @Published var sliderValue: Float = 1
+
+    private struct LayoutKey: Equatable {
+        let count: Int
+        let dual: Bool
+        let cover: Bool
+        let back: Bool
+        let shift: Bool
+        let wide: Set<Int>
     }
+    private var cached: (LayoutKey, ReaderSpreads)?
 
-    func mapFromPager(index: Int, pageCount: Int, setting: Setting, isLandscape: Bool) -> Int {
-        guard isLandscape && setting.enablesDualPageMode
-                && setting.readingDirection != .vertical
-        else { return index + 1 }
-        guard index > 0 else { return 1 }
-
-        let result = setting.exceptCover ? index * 2 : index * 2 + 1
-
-        if result + 1 == pageCount {
-            return pageCount
-        } else {
-            return result
-        }
-    }
-
-    func mapToPager(index: Int, setting: Setting, isLandscape: Bool) -> Int {
-        guard isLandscape && setting.enablesDualPageMode
-                && setting.readingDirection != .vertical
-        else { return index - 1 }
-        guard index > 1 else { return 0 }
-
-        return setting.exceptCover ? index / 2 : (index - 1) / 2
+    func spreads(count: Int, setting: Setting, landscape: Bool, wide: Set<Int>) -> ReaderSpreads {
+        let dual = landscape && setting.enablesDualPageMode && setting.readingDirection != .vertical
+        let key = LayoutKey(count: count, dual: dual, cover: setting.exceptCover,
+                            back: setting.readerSingleBack, shift: setting.readerShift,
+                            wide: dual && setting.readerSmart ? wide : [])
+        if let cached, cached.0 == key { return cached.1 }
+        let layout = ReaderSpreads(count: count, dual: dual, cover: key.cover, back: key.back,
+                                   shift: key.shift, wide: key.wide)
+        cached = (key, layout)
+        return layout
     }
 }

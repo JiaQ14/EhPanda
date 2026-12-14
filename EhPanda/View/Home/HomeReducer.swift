@@ -16,6 +16,7 @@ struct HomeReducer {
     @ObservableState
     struct State: Equatable {
         var route: Route?
+        var visibleSections = HomeSectionType.allCases
 
         var popularGalleries = [Gallery]()
         var popularLoadingState: LoadingState = .idle
@@ -26,6 +27,7 @@ struct HomeReducer {
 
         var frontpageState = FrontpageReducer.State()
         var toplistsState = ToplistsReducer.State()
+        var popularSectionState = PopularReducer.State()
         var popularState = PopularReducer.State()
         var watchedState = WatchedReducer.State()
         var historyState = HistoryReducer.State()
@@ -54,6 +56,7 @@ struct HomeReducer {
         case setNavigation(Route?)
         case clearSubStates
 
+        case loadModules([HomeSectionType])
         case fetchAllGalleries
         case fetchAllToplistsGalleries
         case fetchPopularGalleries
@@ -65,6 +68,7 @@ struct HomeReducer {
 
         case frontpage(FrontpageReducer.Action)
         case toplists(ToplistsReducer.Action)
+        case popularSection(PopularReducer.Action)
         case popular(PopularReducer.Action)
         case watched(WatchedReducer.Action)
         case history(HistoryReducer.Action)
@@ -90,22 +94,19 @@ struct HomeReducer {
             case .clearSubStates:
                 state.frontpageState = .init()
                 state.toplistsState = .init()
-                state.popularState = .init()
-                state.watchedState = .init()
-                state.historyState = .init()
+                state.popularSectionState = .init()
                 return .merge(
                     .send(.frontpage(.teardown)),
                     .send(.toplists(.teardown)),
-                    .send(.popular(.teardown)),
-                    .send(.watched(.teardown))
+                    .send(.popularSection(.teardown))
                 )
 
+            case .loadModules(let sections):
+                state.visibleSections = sections
+                return fetchModules(state, refresh: false)
+
             case .fetchAllGalleries:
-                return .merge(
-                    .send(.fetchPopularGalleries),
-                    .send(.fetchFrontpageGalleries),
-                    .send(.fetchAllToplistsGalleries)
-                )
+                return fetchModules(state, refresh: true)
 
             case .fetchAllToplistsGalleries:
                 return .merge(
@@ -191,7 +192,7 @@ struct HomeReducer {
             case .toplists:
                 return .none
 
-            case .popular:
+            case .popular, .popularSection:
                 return .none
 
             case .watched:
@@ -205,8 +206,20 @@ struct HomeReducer {
 
         Scope(state: \.frontpageState, action: \.frontpage, child: FrontpageReducer.init)
         Scope(state: \.toplistsState, action: \.toplists, child: ToplistsReducer.init)
+        Scope(state: \.popularSectionState, action: \.popularSection) { PopularReducer(isHomeSection: true) }
         Scope(state: \.popularState, action: \.popular, child: PopularReducer.init)
         Scope(state: \.watchedState, action: \.watched, child: WatchedReducer.init)
         Scope(state: \.historyState, action: \.history, child: HistoryReducer.init)
+    }
+
+    private func fetchModules(_ state: State, refresh: Bool) -> Effect<Action> {
+        .merge(state.visibleSections.compactMap { section in
+            switch section {
+            case .popular where refresh || state.popularGalleries.isEmpty: .send(.fetchPopularGalleries)
+            case .frontpage where refresh || state.frontpageGalleries.isEmpty: .send(.fetchFrontpageGalleries)
+            case .toplists where refresh || state.toplistsGalleries.isEmpty: .send(.fetchAllToplistsGalleries)
+            default: nil
+            }
+        })
     }
 }

@@ -174,6 +174,11 @@ extension View {
 
 private struct GalleryContextMenuModifier: ViewModifier {
     @Environment(\.galleryContextMenuConfiguration) private var configuration
+    private struct PreviewID: Hashable {
+        let gid: String
+        let revision: Int
+    }
+
     @State private var presentationRevision = 0
     @State private var shareURL: URL?
 
@@ -198,6 +203,8 @@ private struct GalleryContextMenuModifier: ViewModifier {
                     case .downloadsOnly:
                         GalleryDownloadContextMenu(actions: actions)
                     }
+                    Divider()
+                    GalleryReadingActions(gallery: gallery)
                 } preview: {
                     GalleryDetailContextPreview(
                         gallery: gallery,
@@ -207,16 +214,14 @@ private struct GalleryContextMenuModifier: ViewModifier {
                         presentationRevision &+= 1
                     }
                 }
-                .id(presentationRevision)
+                .id(PreviewID(gid: gallery.id, revision: presentationRevision))
                 .modifier(
                     GalleryDraggableModifier(
-                        gid: gallery.id,
-                        url: gallery.galleryURL
+                        gid: gallery.id, url: gallery.galleryURL,
+                        libraryBook: configuration.mode == .downloadsOnly
                     )
                 )
-                .sheet(item: $shareURL, id: \.absoluteString) { url in
-                    ActivityView(activityItems: [url])
-                }
+                .modifier(GallerySharePresentation(url: $shareURL))
         } else {
             content.modifier(
                 GalleryDraggableModifier(
@@ -228,16 +233,31 @@ private struct GalleryContextMenuModifier: ViewModifier {
     }
 }
 
+struct GallerySharePresentation: ViewModifier {
+    @Binding var url: URL?
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $url, id: \.absoluteString) { url in
+            ActivityView(activityItems: [url])
+        }
+    }
+}
+
 private struct GalleryDraggableModifier: ViewModifier {
     let gid: String
     let url: URL?
+    var libraryBook = false
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if DeviceUtil.isPad {
             content.onDrag {
-                GallerySceneActivity.itemProvider(gid: gid, url: url)
+                let provider = GallerySceneActivity.itemProvider(gid: gid, url: url)
+                if libraryBook { provider.register(BookDrag(id: gid)) }
+                return provider
             }
+        } else if libraryBook {
+            content.draggable(BookDrag(id: gid))
         } else {
             content
         }
@@ -421,7 +441,11 @@ private struct GalleryStandardContextMenu: View {
             }
 
             if let detail {
-                await cacheClient.enqueue(gallery, detail, .init(setting: setting))
+                var book = gallery
+                if let tags = await databaseClient.fetchGalleryState(gid: gallery.id)?.tags, !tags.isEmpty {
+                    book.tags = tags
+                }
+                await cacheClient.enqueue(book, detail, .init(setting: setting))
                 hapticsClient.generateNotificationFeedback(.success)
             } else {
                 hapticsClient.generateNotificationFeedback(.error)
@@ -579,9 +603,7 @@ struct GalleryDetailCell: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: GalleryStyle.spacing) {
             KFImage(coverURL)
                 .placeholder { Placeholder(style: .activity(ratio: Defaults.ImageSize.rowAspect)) }
                 .downsampling(size: coverPixelSize)
@@ -596,9 +618,8 @@ struct GalleryDetailCell: View {
                     width: Defaults.ImageSize.rowW,
                     height: Defaults.ImageSize.rowH
                 )
-                .clipShape(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
+                .overlay(alignment: .bottomLeading) { GalleryProgressOverlay(gallery: gallery) }
+                .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
 
             VStack(alignment: .leading, spacing: 7) {
                 Text(gallery.title)
@@ -631,30 +652,9 @@ struct GalleryDetailCell: View {
 
                 Spacer(minLength: 0)
 
-                HStack(spacing: 10) {
-                    RatingView(rating: gallery.rating)
-                        .font(.caption)
-                        .foregroundStyle(.yellow)
-
-                    Spacer(minLength: 4)
-
-                    HStack(spacing: 10) {
-                        if let language = gallery.language {
-                            Text(language.value)
-                        }
-                        HStack(spacing: 2) {
-                            Image(systemSymbol: .photoOnRectangleAngled)
-                            Text(String(gallery.pageCount))
-                        }
-                    }
-                    .lineLimit(1)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .minimumScaleFactor(0.75)
-                }
-
+                GalleryMetadata(gallery: gallery)
                 HStack(alignment: .center) {
-                    CategoryLabel(text: gallery.category.value, color: gallery.color)
+                    CategoryLabel(gallery: gallery).font(.footnote)
                     Spacer(minLength: 4)
                     Text(gallery.formattedDateString)
                         .lineLimit(1)
@@ -674,15 +674,7 @@ struct GalleryDetailCell: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
-        .contentShape(shape)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-        .overlay {
-            shape.stroke(
-                .primary.opacity(colorScheme == .light ? 0.06 : 0.12),
-                lineWidth: 0.5
-            )
-        }
+        .contentShape(.rect)
         .hoverEffect(.highlight)
     }
 }

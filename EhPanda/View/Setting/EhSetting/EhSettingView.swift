@@ -55,7 +55,7 @@ struct EhSettingView: View {
                 .autoBlur(radius: blurRadius)
         }
         .toolbar(content: toolbar)
-        .navigationTitle(L10n.Localizable.EhSettingView.Title.hostSettings(galleryHost.rawValue))
+        .appNavigationTitle(L10n.Localizable.EhSettingView.Title.hostSettings(galleryHost.rawValue))
     }
     // MARK: Form
     private func form(ehSetting: Binding<EhSetting>, ehProfile: Binding<EhProfile>) -> some View {
@@ -112,7 +112,7 @@ struct EhSettingView: View {
                 Button {
                     store.send(.setNavigation(.webView(Defaults.URL.uConfig)))
                 } label: {
-                    Image(systemSymbol: .globe)
+                    Label(L10n.Localizable.ToolbarItem.Button.websiteSettings, systemSymbol: .globe)
                 }
                 .disabled(bypassesSNIFiltering)
             }
@@ -121,7 +121,7 @@ struct EhSettingView: View {
                 Button {
                     store.send(.submitChanges)
                 } label: {
-                    Image(systemSymbol: .icloudAndArrowUp)
+                    Label(L10n.Localizable.ToolbarItem.Button.saveChanges, systemSymbol: .icloudAndArrowUp)
                 }
                 .disabled(store.ehSetting == nil)
             }

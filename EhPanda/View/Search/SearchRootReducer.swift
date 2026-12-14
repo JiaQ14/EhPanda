@@ -4,6 +4,24 @@
 //
 
 import ComposableArchitecture
+import Foundation
+
+enum SearchHistoryChange {
+    case insert(String, session: Int? = BrowsingSession.recordingID), remove(String), clear
+    static let didChange = Notification.Name("search.history.changed")
+
+    func applying(to source: [String]) -> [String] {
+        switch self {
+        case .clear: return []
+        case .remove(let query): return source.filter { !$0.caseInsensitiveEqualsTo(query) }
+        case .insert(let text, let session):
+            guard BrowsingSession.canRecord(session) else { return source }
+            let query = TagSuggestionEngine.submittedText(text)
+            guard !query.isEmpty else { return source }
+            return Array(source.filter { !$0.caseInsensitiveEqualsTo(query) }.suffix(19)) + [query]
+        }
+    }
+}
 
 @Reducer
 struct SearchRootReducer {
@@ -30,35 +48,6 @@ struct SearchRootReducer {
         var filtersState = FiltersReducer.State()
         var quickSearchState = QuickSearchReducer.State()
 
-        mutating func appendHistoryKeywords(_ keywords: [String]) {
-            guard !keywords.isEmpty else { return }
-            var historyKeywords = historyKeywords
-
-            keywords.forEach { keyword in
-                guard !keyword.isEmpty else { return }
-                if let index = historyKeywords.firstIndex(where: {
-                    $0.caseInsensitiveEqualsTo(keyword)
-                }) {
-                    if historyKeywords.last != keyword {
-                        historyKeywords.remove(at: index)
-                        historyKeywords.append(keyword)
-                    }
-                } else {
-                    historyKeywords.append(keyword)
-                    let overflow = historyKeywords.count - 20
-                    if overflow > 0 {
-                        historyKeywords = Array(
-                            historyKeywords.dropFirst(overflow)
-                        )
-                    }
-                }
-            }
-            self.historyKeywords = historyKeywords
-        }
-
-        mutating func removeHistoryKeyword(_ keyword: String) {
-            historyKeywords = historyKeywords.filter { $0 != keyword }
-        }
     }
 
     enum Action: BindableAction {
@@ -68,10 +57,10 @@ struct SearchRootReducer {
         case clearSubStates
         case resetSubStates
 
-        case syncHistoryKeywords
+        case restore(SavedGallerySearch)
+        case historyChanged([String])
         case fetchDatabaseInfos
         case fetchDatabaseInfosDone(AppEnv)
-        case appendHistoryKeyword(String)
         case removeHistoryKeyword(String)
         case fetchHistoryGalleries
         case fetchHistoryGalleriesDone([Gallery])
@@ -114,6 +103,13 @@ struct SearchRootReducer {
                 )
                 : .none
 
+            case .restore(let saved):
+                state.searchState.presetFilter = saved.filter
+                state.searchState.results.sort = saved.sort
+                state.keyword = saved.query
+                state.route = .search
+                return .send(.search(.fetchGalleries(saved.query)))
+
             case .submitSearch(let keyword):
                 let query = TagSuggestionEngine.submittedText(keyword)
                 guard !query.isEmpty else { return .none }
@@ -137,15 +133,13 @@ struct SearchRootReducer {
                 state.quickSearchState = .init()
                 return .none
 
-            case .syncHistoryKeywords:
-                return .run { [state] _ in
-                    await databaseClient.updateHistoryKeywords(state.historyKeywords)
-                }
+            case .historyChanged(let keywords):
+                state.historyKeywords = keywords
+                return .none
 
             case .fetchDatabaseInfos:
-                return .run { send in
-                    let appEnv = await databaseClient.fetchAppEnv()
-                    await send(.fetchDatabaseInfosDone(appEnv))
+                return .run { @MainActor send in
+                    send(.fetchDatabaseInfosDone(databaseClient.fetchAppEnv()))
                 }
 
             case .fetchDatabaseInfosDone(let appEnv):
@@ -153,29 +147,25 @@ struct SearchRootReducer {
                 state.quickSearchWords = appEnv.quickSearchWords
                 return .none
 
-            case .appendHistoryKeyword(let keyword):
-                state.appendHistoryKeywords([keyword])
-                return .send(.syncHistoryKeywords)
-
             case .removeHistoryKeyword(let keyword):
-                state.removeHistoryKeyword(keyword)
-                return .send(.syncHistoryKeywords)
+                let change = SearchHistoryChange.remove(keyword)
+                state.historyKeywords = change.applying(to: state.historyKeywords)
+                return .run { _ in await databaseClient.changeSearchHistory(change) }
 
             case .fetchHistoryGalleries:
-                return .run { send in
-                    let historyGalleries = await databaseClient.fetchHistoryGalleries(fetchLimit: 10)
-                    await send(.fetchHistoryGalleriesDone(historyGalleries))
+                return .run { @MainActor send in
+                    send(.fetchHistoryGalleriesDone(databaseClient.fetchHistoryGalleries(fetchLimit: 10)))
                 }
 
             case .fetchHistoryGalleriesDone(let galleries):
-                state.historyGalleries = Array(galleries.prefix(min(galleries.count, 10)))
+                state.historyGalleries = galleries
                 return .none
 
             case .search(.fetchGalleries(let keyword)):
-                let query = TagSuggestionEngine.submittedText(keyword ?? state.searchState.lastKeyword)
-                guard !query.isEmpty else { return .none }
-                state.appendHistoryKeywords([query])
-                return .send(.syncHistoryKeywords)
+                guard let keyword, !TagSuggestionEngine.submittedText(keyword).isEmpty else { return .none }
+                let change = SearchHistoryChange.insert(keyword)
+                state.historyKeywords = change.applying(to: state.historyKeywords)
+                return .run { _ in await databaseClient.changeSearchHistory(change) }
 
             case .search:
                 return .none

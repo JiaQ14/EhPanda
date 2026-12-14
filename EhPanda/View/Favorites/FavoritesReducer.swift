@@ -7,6 +7,13 @@ import SwiftUI
 import IdentifiedCollections
 import ComposableArchitecture
 
+private extension PageNumber {
+    func favoritesCursor(fallbackID: String?) -> String? {
+        guard let id = nextGalleryID ?? fallbackID, let timestamp = lastItemTimestamp else { return nil }
+        return id + "-" + timestamp
+    }
+}
+
 @Reducer
 struct FavoritesReducer {
     private enum CancelID: Hashable {
@@ -32,6 +39,7 @@ struct FavoritesReducer {
 
         var rawGalleries = [Int: [Gallery]]()
         var rawPageNumber = [Int: PageNumber]()
+        private var cursors = [Int: GalleryCursorHistory]()
         var rawLoadingState = [Int: LoadingState]()
         var rawFooterLoadingState = [Int: LoadingState]()
 
@@ -60,6 +68,7 @@ struct FavoritesReducer {
             if query != submittedKeyword || order != self.sortOrder {
                 rawGalleries.removeAll()
                 rawPageNumber.removeAll()
+                cursors.removeAll()
                 rawLoadingState.removeAll()
                 rawFooterLoadingState.removeAll()
                 activeRequests.removeAll()
@@ -70,6 +79,7 @@ struct FavoritesReducer {
             rawLoadingState[index] = .loading
             rawFooterLoadingState[index] = .idle
             rawPageNumber[index] = PageNumber()
+            cursors[index] = nil
             return beginRequest(index: index)
         }
 
@@ -77,6 +87,13 @@ struct FavoritesReducer {
             requestRevision += 1
             activeRequests[index] = requestRevision
             return requestRevision
+        }
+
+        mutating func advance(index: Int, page: PageNumber, galleries: [Gallery]) -> Bool {
+            let current = rawPageNumber[index]?.favoritesCursor(fallbackID: rawGalleries[index]?.last?.id)
+            let next = page.favoritesCursor(fallbackID: galleries.last?.id)
+            rawPageNumber[index] = page
+            return page.hasNextPage() && cursors[index, default: .init()].advance(from: current, to: next)
         }
 
         func paginationRequest(index: Int) -> MoreFavoritesGalleriesRequest? {
@@ -96,7 +113,6 @@ struct FavoritesReducer {
         case binding(BindingAction<State>)
         case setNavigation(Route?)
         case setFavoritesIndex(Int)
-        case clearSubStates
         case onNotLoginViewButtonTapped
 
         case fetchGalleries(String? = nil, FavoritesSortOrder? = nil)
@@ -112,9 +128,6 @@ struct FavoritesReducer {
 
     var body: some Reducer<State, Action> {
         BindingReducer()
-            .onChange(of: \.route) { _, newValue in
-                Reduce({ _, _ in newValue == nil ? .send(.clearSubStates) : .none })
-            }
             .onChange(of: \.keyword) { oldValue, newValue in
                 Reduce { _, _ in
                     guard !oldValue.isEmpty, newValue.isEmpty else { return .none }
@@ -129,15 +142,12 @@ struct FavoritesReducer {
 
             case .setNavigation(let route):
                 state.route = route
-                return route == nil ? .send(.clearSubStates) : .none
+                return .none
 
             case .setFavoritesIndex(let index):
                 state.index = index
                 guard state.galleries == nil, state.loadingState != .loading else { return .none }
                 return .send(.fetchGalleries(state.submittedKeyword))
-
-            case .clearSubStates:
-                return .none
 
             case .onNotLoginViewButtonTapped:
                 return .none
@@ -165,7 +175,7 @@ struct FavoritesReducer {
                 case .success(let (pageNumber, sortOrder, galleries)):
                     // An empty response must replace the previous query's visible results too.
                     state.rawPageNumber[targetFavIndex] = pageNumber
-                    state.rawGalleries[targetFavIndex] = galleries
+                    state.rawGalleries[targetFavIndex] = galleries.removeDuplicates(by: \.id)
                     state.sortOrder = sortOrder ?? state.sortOrder
                     guard !galleries.isEmpty else {
                         state.rawLoadingState[targetFavIndex] = .failed(.notFound)
@@ -195,24 +205,29 @@ struct FavoritesReducer {
                 state.rawFooterLoadingState[targetFavIndex] = .idle
                 switch result {
                 case .success(let (pageNumber, sortOrder, galleries)):
-                    let previousPage = state.rawPageNumber[targetFavIndex]
-                    state.rawPageNumber[targetFavIndex] = pageNumber
+                    let previousCount = state.rawGalleries[targetFavIndex]?.count ?? 0
+                    let advanced = state.advance(index: targetFavIndex, page: pageNumber, galleries: galleries)
                     state.insertGalleries(index: targetFavIndex, galleries: galleries)
                     state.sortOrder = sortOrder ?? state.sortOrder
-
-                    var effects: [Effect<Action>] = [
-                        .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
-                    ]
-                    if galleries.isEmpty, pageNumber.hasNextPage(), pageNumber != previousPage {
-                        effects.append(.send(.fetchMoreGalleries(targetFavIndex)))
-                    } else if galleries.isEmpty, pageNumber.hasNextPage() {
+                    if pageNumber.hasNextPage(), !advanced {
                         state.rawFooterLoadingState[targetFavIndex] = .failed(.parseFailed)
-                    } else if !galleries.isEmpty {
-                        state.rawLoadingState[targetFavIndex] = .idle
                     }
-                    return .merge(effects)
+                    if state.rawGalleries[targetFavIndex]?.count == previousCount {
+                        if advanced { return .send(.fetchMoreGalleries(targetFavIndex)) }
+                        if previousCount == 0 {
+                            state.rawLoadingState[targetFavIndex] = .failed(
+                                pageNumber.hasNextPage() ? .parseFailed : .notFound
+                            )
+                        }
+                        return .none
+                    }
+                    state.rawLoadingState[targetFavIndex] = .idle
+                    return .run { _ in await databaseClient.cacheGalleries(galleries) }
 
                 case .failure(let error):
+                    if state.rawGalleries[targetFavIndex]?.isEmpty != false {
+                        state.rawLoadingState[targetFavIndex] = .failed(error)
+                    }
                     state.rawFooterLoadingState[targetFavIndex] = .failed(error)
                 }
                 return .none

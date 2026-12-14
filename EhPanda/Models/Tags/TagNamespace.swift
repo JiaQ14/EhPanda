@@ -17,16 +17,10 @@ enum TagNamespace: String, Codable, CaseIterable {
     case other
     case temp
 
-    static let abbreviations: [String: String] = {
-        let tuples: [(String, String)] = allCases.compactMap {
-            if let abbreviation = $0.abbreviation {
-                return ($0.rawValue, abbreviation)
-            } else {
-                return nil
-            }
-        }
-        return [String: String](uniqueKeysWithValues: tuples)
-    }()
+    static func resolve(_ name: String) -> Self? {
+        let name = name.lowercased()
+        return Self(rawValue: name) ?? allCases.first { $0.abbreviation == name }
+    }
 }
 
 extension TagNamespace {

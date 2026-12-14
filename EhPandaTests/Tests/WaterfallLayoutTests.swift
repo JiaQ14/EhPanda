@@ -14,6 +14,83 @@ private let waterfallTestWidth: CGFloat = 390
 
 final class WaterfallLayoutTests: XCTestCase {
     @MainActor
+    private func activeWindow() async throws -> UIWindow {
+        func current() -> UIWindow? {
+            UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
+        }
+        // When the suite runs alone, XCTest may start before the scene becomes active.
+        for _ in 0..<60 {
+            if let window = current() { return window }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return try XCTUnwrap(current(), "No active test window")
+    }
+
+    @MainActor
+    func testFavoritesToolbarProvidesTitlesForOverflow() async throws {
+        let window = try await activeWindow()
+        let previous = window.rootViewController
+        defer { window.rootViewController = previous }
+        let store = Store(initialState: FavoritesReducer.State()) {
+            Reduce<FavoritesReducer.State, FavoritesReducer.Action> { _, _ in .none }
+        }
+        let host = UIHostingController(rootView: TabView(selection: .constant(2)) {
+            Tab("Home", systemImage: "house", value: 0) { Color.clear }
+            Tab("Search", systemImage: "magnifyingglass", value: 1) { Color.clear }
+            Tab("Favorites", systemImage: "heart", value: 2) {
+                FavoritesView(store: store, user: .init(), setting: .constant(.init()),
+                              blurRadius: 0, tagTranslator: .init())
+            }
+            Tab("Library", systemImage: "books.vertical", value: 3) { Color.clear }
+            Tab("Settings", systemImage: "gear", value: 4) { Color.clear }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .defaultAdaptableTabBarPlacement(.tabBar))
+        let root = UIViewController()
+        window.rootViewController = root
+        window.makeKeyAndVisible()
+        root.addChild(host)
+        host.view.frame = root.view.bounds
+        root.view.addSubview(host.view)
+        host.didMove(toParent: root)
+        try await Task.sleep(for: .milliseconds(700))
+        let bar = try XCTUnwrap(findSubview(UINavigationBar.self, in: host.view))
+        let item = try XCTUnwrap(bar.topItem)
+        let buttons = item.trailingItemGroups.flatMap(\.barButtonItems)
+        // Ask UIKit to resolve the same deferred menu elements used in the compact toolbar.
+        let overflow = UIButton(type: .system)
+        overflow.frame = CGRect(x: window.bounds.width - 64, y: 100, width: 44, height: 44)
+        overflow.menu = UIMenu(children: buttons.compactMap(\.menuRepresentation))
+        overflow.showsMenuAsPrimaryAction = true
+        root.view.addSubview(overflow)
+        defer {
+            overflow.contextMenuInteraction?.dismissMenu()
+            overflow.removeFromSuperview()
+        }
+        root.view.layoutIfNeeded()
+        overflow.performPrimaryAction()
+        try await Task.sleep(for: .milliseconds(1200))
+        var titles = [String]()
+        overflow.contextMenuInteraction?.updateVisibleMenu { menu in
+            titles = menu.children.map(\.title)
+            return menu
+        }
+        let windows = try XCTUnwrap(window.windowScene).windows.filter { !$0.isHidden }
+        let attachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            for layer in windows { layer.drawHierarchy(in: layer.bounds, afterScreenUpdates: true) }
+        })
+        attachment.name = "3.0 FavoritesToolbar"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        for title in [L10n.Localizable.ToolbarItem.Button.favoriteCategory,
+                      L10n.Localizable.Books.sort, L10n.Localizable.ToolbarItem.Button.more] {
+            XCTAssertTrue(titles.contains(title), "Missing \(title) in \(titles)")
+        }
+    }
+
+    @MainActor
     func testSearchRootSubmitsCompletedTag() async throws {
         try await checkSearchSubmission(tags: ["中文"], expected: "Title l:chinese$")
     }
@@ -34,9 +111,7 @@ final class WaterfallLayoutTests: XCTestCase {
     private func checkSearchSubmission(
         tags: [String], expected: String, history: [String] = [], clearFirst: Bool = false
     ) async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
-            .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)
-        let window = try XCTUnwrap(scene.keyWindow)
+        let window = try await activeWindow()
         let previous = window.rootViewController
         var setting = Setting()
         setting.showsTagsSearchSuggestion = true
@@ -161,9 +236,7 @@ final class WaterfallLayoutTests: XCTestCase {
         startingAtTop: Bool, displayMode: ListDisplayMode = .waterfall,
         route: SearchTestRoute = .toplists
     ) async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes
-            .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene)
-        let window = try XCTUnwrap(scene.keyWindow)
+        let window = try await activeWindow()
         let previousController = window.rootViewController
         var setting = Setting()
         setting.listDisplayMode = displayMode
@@ -325,6 +398,13 @@ final class WaterfallLayoutTests: XCTestCase {
             XCTAssertFalse(lostVisibleGallery, "Visible gallery disappeared during \(name)")
         }
         for cycle in 0..<3 {
+            // On a wide iPad the toolbar may show only a magnifier until search is presented.
+            if DeviceUtil.isPad && search.searchBar.searchTextField.window == nil {
+                search.isActive = true
+                for _ in 0..<30 where search.searchBar.searchTextField.window == nil {
+                    try await Task.sleep(for: .milliseconds(16))
+                }
+            }
             XCTAssertTrue(search.searchBar.searchTextField.becomeFirstResponder())
             XCTAssertTrue(search.searchBar.searchTextField.isFirstResponder)
             try await recordTransition("activate-\(cycle)")
@@ -400,6 +480,48 @@ final class WaterfallLayoutTests: XCTestCase {
             if let match = findSubview(type, in: child) { return match }
         }
         return nil
+    }
+
+    func testPinchDensityUsesViewportWidthAndClampsToReadableColumns() {
+        let phone = WaterfallDensity(width: 390)
+        XCTAssertEqual(phone.count(offset: 0), 2)
+        XCTAssertEqual(phone.count(offset: 100), 3)
+        XCTAssertEqual(phone.count(offset: -100), 1)
+        XCTAssertEqual(phone.adjustedOffset(from: 0, scale: 0.95), 0)
+        XCTAssertEqual(phone.adjustedOffset(from: 0, scale: 1.25), -1)
+        XCTAssertEqual(phone.adjustedOffset(from: 0, scale: 0.8), 1)
+        XCTAssertEqual(phone.adjustedOffset(from: 1, scale: 0.6), 1)
+        XCTAssertEqual(WaterfallDensity(width: 600).count(offset: 0), 3)
+        XCTAssertEqual(WaterfallDensity(width: 744).count(offset: 0), 4)
+        XCTAssertEqual(WaterfallDensity(width: 1133).count(offset: 1), 6)
+        XCTAssertEqual(WaterfallDensity(width: 320).count(offset: 1), 2)
+    }
+
+    @MainActor
+    func testPinchReflowKeepsAnchorAndClampsToContent() throws {
+        let ids = (0..<120).map { WaterfallItemID.gallery(String($0)) }
+        let harness = WaterfallLayoutHarness(identifiers: ids + [.footer], measuredHeights: [:])
+        let collection = harness.collectionView
+        let layout = harness.layout
+        collection.contentInset = .init(top: 100, left: 0, bottom: 60, right: 0)
+        collection.contentOffset.y = 4200
+        collection.layoutIfNeeded()
+        let point = CGPoint(x: collection.bounds.midX, y: collection.bounds.midY)
+        let anchor = try XCTUnwrap(layout.pinchAnchor(at: point))
+        let path = try XCTUnwrap(layout.indexPath(for: anchor.item))
+        let initialWidth = layout.currentItemWidth
+        for offset in [1, 0, -1] {
+            layout.reflow(columnOffset: offset, anchor: anchor)
+            let frame = try XCTUnwrap(layout.layoutAttributesForItem(at: path)?.frame)
+            XCTAssertEqual(frame.minY + frame.height * anchor.fraction - collection.contentOffset.y,
+                           anchor.viewportY, accuracy: 1)
+            XCTAssertTrue(collection.indexPathsForVisibleItems.contains(path))
+            XCTAssertEqual(frame.width == initialWidth, offset == 0)
+        }
+        layout.reflow(columnOffset: 1, anchor: .init(item: ids[119], fraction: 1, viewportY: 10))
+        XCTAssertEqual(collection.bounds.maxY, collection.contentSize.height + 60, accuracy: 1)
+        layout.reflow(columnOffset: 0, anchor: .init(item: ids[0], fraction: 0, viewportY: 400))
+        XCTAssertEqual(collection.contentOffset.y, -100, accuracy: 1)
     }
 
     func testThumbnailInformationHeightIsStableAndContentDependent() {
@@ -1446,6 +1568,72 @@ final class WebLoginCompletionPolicyTests: XCTestCase {
 }
 
 final class TagSuggestionEngineTests: XCTestCase {
+    func testNamespaceAndQuotedCompletionsKeepBoundaries() throws {
+        let artist = TagTranslation(namespace: .artist, key: "first last", value: "Artist")
+        let text = #"title -a:"first la"#
+        let suggestion = try XCTUnwrap(TagSuggestionEngine.suggestions(
+            for: text, translations: ["artistfirst last": artist]
+        ).first)
+        XCTAssertEqual(TagSuggestionEngine.completing(text, with: suggestion), #"title -a:"first last$" "#)
+        XCTAssertEqual(TagSuggestionEngine.textForContinuedEditing("-l:japanese"), "-l:japanese ")
+        XCTAssertEqual(TagSuggestionEngine.completing("extrafirst la", with: suggestion), "extrafirst la")
+        let short = try XCTUnwrap(TagSuggestionEngine.suggestions(
+            for: "first", translations: ["artistfirst last": artist]
+        ).first)
+        XCTAssertEqual(TagSuggestionEngine.completing("myfirst", with: short), "myfirst")
+        let alternate = #"a:"first last"$l:chinese$"#
+        let normalized = TagSuggestionEngine.normalizedText(alternate)
+        XCTAssertEqual(normalized, #"a:"first last"$ l:chinese$"#)
+        let term = try XCTUnwrap(GalleryLocalSearchMatcher(normalized).terms.first)
+        XCTAssertEqual(term.text, "first last")
+        XCTAssertTrue(term.exact)
+        XCTAssertEqual(GalleryLocalSearchMatcher.tokens(in: #"-"first last$""#), [#"-"first last$""#])
+    }
+
+    func testDuplicateTranslationSectionsAreMerged() throws {
+        let data = Data(#"""
+        {"data":[
+            {"namespace":"artist","data":{"one":{"name":"Old"}}},
+            {"namespace":"artist","data":{"one":{"name":"New"},"two":{"name":"Two"}}},
+            {"namespace":"other","data":{"one":{"name":"Other"}}}
+        ]}
+        """#.utf8)
+        let translations = try JSONDecoder().decode(EhTagTranslationDatabaseResponse.self, from: data).tagTranslations
+        XCTAssertEqual(translations.count, 3)
+        XCTAssertEqual(translations["artistone"]?.value, "New")
+        XCTAssertEqual(translations["otherone"]?.value, "Other")
+    }
+
+    @MainActor func testLateTagDownloadCannotOverwriteCustomImportInAnotherWindow() async {
+        var state = SettingReducer.State()
+        let old = SettingReducer.TagRequest.download(UUID())
+        state.tagRequest = old
+        state.tagTranslatorLoadingState = .loading
+        let custom = TagTranslator(hasCustomTranslations: true, translations: [
+            "languagechinese": translation(key: "chinese", value: "Custom")
+        ])
+        let store = TestStore(initialState: state) { SettingReducer() }
+        await store.send(.tagTranslatorChanged(custom)) {
+            $0.tagTranslator = custom
+            $0.tagRequest = nil
+            $0.tagTranslatorLoadingState = .idle
+        }
+        await store.send(.fetchTagTranslatorDone(old, .success(.init(language: .english))))
+        await store.send(.fetchTagTranslatorDone(old, .failure(.networkingFailed)))
+    }
+
+    @MainActor func testUpToDateTagDictionaryIsNotAnError() async {
+        var state = SettingReducer.State()
+        let request = SettingReducer.TagRequest.download(UUID())
+        state.tagRequest = request
+        state.tagTranslatorLoadingState = .loading
+        let store = TestStore(initialState: state) { SettingReducer() }
+        await store.send(.fetchTagTranslatorDone(request, .failure(.noUpdates))) {
+            $0.tagRequest = nil
+            $0.tagTranslatorLoadingState = .idle
+        }
+    }
+
     func testSuggestionAcceptsTrailingWhitespaceButNotStaleText() throws {
         let suggestion = try XCTUnwrap(TagSuggestionEngine.suggestions(
             for: "title 中文  ",
@@ -1596,13 +1784,13 @@ final class SearchQueryEditingTests: XCTestCase {
 
     func testEmptySearchClearsPreviousResultsAndOldResponsesAreIgnored() async {
         var initial = SearchReducer.State()
-        initial.galleries = [gallery]
+        initial.results.replace([gallery])
         initial.loadingState = .loading
         initial.requestRevision = 2
         let store = TestStore(initialState: initial) { SearchReducer() }
         await store.send(.fetchMoreGalleriesDone(.success((.init(), [gallery])), revision: 1))
         await store.send(.fetchGalleriesDone(.success((.init(), [])), revision: 2)) {
-            $0.galleries = []
+            $0.results.replace([])
             $0.loadingState = .failed(.notFound)
         }
     }
@@ -1677,7 +1865,7 @@ final class SearchQueryEditingTests: XCTestCase {
         var initial = DetailSearchReducer.State()
         initial.keyword = "l:chinese$"
         initial.lastKeyword = initial.keyword
-        initial.galleries = [gallery]
+        initial.results.replace([gallery])
         initial.requestRevision = 2
         let store = TestStore(initialState: initial) { DetailSearchReducer() }
         await store.send(.binding(.set(\.keyword, "l:chinese$ a:example$"))) {
@@ -1685,7 +1873,7 @@ final class SearchQueryEditingTests: XCTestCase {
         }
         await store.send(.fetchMoreGalleriesDone(.success((.init(), [gallery])), revision: 1))
         await store.send(.fetchGalleriesDone(.success((.init(), [])), revision: 2)) {
-            $0.galleries = []
+            $0.results.replace([])
             $0.loadingState = .failed(.notFound)
         }
         XCTAssertEqual(store.state.lastKeyword, "l:chinese$")
@@ -1693,21 +1881,22 @@ final class SearchQueryEditingTests: XCTestCase {
 
     func testEmptyPaginationStopsWhenServerCursorDoesNotAdvance() async {
         var initial = SearchReducer.State()
-        initial.pageNumber = .init(nextGalleryID: "10", isNextButtonEnabled: true)
+        let page = PageNumber(nextGalleryID: "10", isNextButtonEnabled: true)
+        initial.results.replace([gallery], page: page)
         initial.footerLoadingState = .loading
         let store = TestStore(initialState: initial) { SearchReducer() } withDependencies: {
             $0.databaseClient = .noop
         }
-        await store.send(.fetchMoreGalleriesDone(.success((initial.pageNumber, [])))) {
+        await store.send(.fetchMoreGalleriesDone(.success((page, [])))) {
             $0.footerLoadingState = .failed(.parseFailed)
         }
         var detailInitial = DetailSearchReducer.State()
-        detailInitial.pageNumber = initial.pageNumber
+        detailInitial.results = initial.results
         detailInitial.footerLoadingState = .loading
         let detailStore = TestStore(initialState: detailInitial) { DetailSearchReducer() } withDependencies: {
             $0.databaseClient = .noop
         }
-        await detailStore.send(.fetchMoreGalleriesDone(.success((initial.pageNumber, [])))) {
+        await detailStore.send(.fetchMoreGalleriesDone(.success((page, [])))) {
             $0.footerLoadingState = .failed(.parseFailed)
         }
     }
@@ -1933,6 +2122,181 @@ final class DownloadGroupPresentationTests: XCTestCase {
 }
 
 final class ReaderToolbarTests: XCTestCase {
+    @Observable
+    final class ReaderFixture {
+        var galleryID: String?
+        var setting = Setting()
+    }
+
+    @MainActor
+    func testReaderChromeIgnoresShelfTint() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        var initial = ReadingReducer.State()
+        initial.gallery.pageCount = 59
+        initial.showsPanel = true
+        initial.readingProgress = 42
+        let store = Store(initialState: initial) {
+            Reduce<ReadingReducer.State, ReadingReducer.Action> { _, _ in .none }
+        }
+        let host = UIHostingController(rootView: GeometryReader { proxy in
+            ReadingView(store: store, gid: "reader-tint", setting: .constant(.init()), blurRadius: 0)
+                .environment(\.windowSize, proxy.size)
+                .tint(.blue)
+        })
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+
+        func controls(_ view: UIView) -> [UIControl] {
+            [view as? UIControl].compactMap { $0 } + view.subviews.flatMap { controls($0) }
+        }
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            window.overrideUserInterfaceStyle = style
+            try await Task.sleep(for: .milliseconds(600))
+            let buttons = controls(host.view)
+            let slider = try XCTUnwrap(buttons.compactMap { $0 as? UISlider }.first)
+            let menu = try XCTUnwrap(buttons.filter(\.showsMenuAsPrimaryAction).max {
+                $0.convert($0.bounds, to: window).midX < $1.convert($1.bounds, to: window).midX
+            })
+            // Glass can adapt to the page behind it, but must not inherit the shelf's blue.
+            for tint in [menu.tintColor, slider.minimumTrackTintColor ?? slider.tintColor] {
+                let color = CIColor(color: try XCTUnwrap(tint).resolvedColor(with: window.traitCollection))
+                XCTAssertEqual(color.red, color.green, accuracy: 0.01)
+                XCTAssertEqual(color.red, color.blue, accuracy: 0.01)
+            }
+            menu.performPrimaryAction()
+            try await Task.sleep(for: .milliseconds(600))
+            let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                for layer in scene.windows where !layer.isHidden {
+                    layer.drawHierarchy(in: layer.bounds, afterScreenUpdates: true)
+                }
+            }
+            let attachment = XCTAttachment(image: image)
+            attachment.name = style == .dark ? "3.0 ReaderDark" : "3.0 ReaderLight"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            menu.contextMenuInteraction?.dismissMenu()
+        }
+    }
+
+    @MainActor
+    func testReaderPanelsStayOpenOverFullScreenReader() async throws {
+        @Bindable var fixture = ReaderFixture()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+
+        var initial = DetailReducer.State()
+        initial.readingState.showsPanel = true
+        initial.readingState.gallery.pageCount = 8
+        for page in 1...8 {
+            initial.readingState.imageURLs[page] = URL(string: "https://gallery.invalid/image/\(page)")
+        }
+        let reducer = DetailReducer()
+        let store = Store(initialState: initial) {
+            Reduce<DetailReducer.State, DetailReducer.Action> { state, action in
+                // Keep the real routes and page updates without starting network or database work.
+                switch action {
+                case .setNavigation, .reading(.setNavigation), .reading(.onWebImageSucceeded):
+                    _ = reducer._reduce(into: &state, action: action)
+                default:
+                    break
+                }
+                return .none
+            }
+        }
+        let host = UIHostingController(rootView: GeometryReader { proxy in
+            NavigationStack {
+                Color.clear.adaptiveGalleryDetail(selection: $fixture.galleryID, blurRadius: 0) { gid in
+                    DetailView(
+                        store: store, gid: gid, user: .init(), setting: $fixture.setting,
+                        blurRadius: 0, tagTranslator: .init()
+                    )
+                }
+            }
+            .environment(\.windowSize, proxy.size)
+        })
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        fixture.galleryID = "1"
+        try await Task.sleep(for: .milliseconds(800))
+        let detail = DeviceUtil.isPad ? try XCTUnwrap(host.presentedViewController) : host
+        store.send(.setNavigation(.reading()))
+        try await Task.sleep(for: .milliseconds(800))
+        let reader = try XCTUnwrap(detail.presentedViewController)
+        let center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+        let cases: [(ReadingReducer.Route, ReadingDirection)] = [
+            (.readingSetting, .rightToLeft), (.pages, .vertical), (.pages, .rightToLeft), (.readingSetting, .vertical)
+        ]
+        for (route, direction) in cases {
+            let originalHit = try XCTUnwrap(window.hitTest(center, with: nil))
+            store.send(.reading(.setNavigation(route)))
+            try await Task.sleep(for: .seconds(1))
+            let container = DeviceUtil.isPad ? reader : try XCTUnwrap(reader.presentedViewController)
+            let panel = try XCTUnwrap(settingsBar(in: container.view))
+            if route == .pages {
+                XCTAssertEqual(panel.topItem?.title, L10n.Localizable.Books.overview)
+                let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "3.0 ReaderPages-\(direction)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            fixture.setting.readingDirection = direction
+            store.send(.reading(.setNavigation(.hud)))
+            for page in 1...8 {
+                let url = try XCTUnwrap(store.readingState.imageURLs[page])
+                store.send(.reading(.onWebImageSucceeded(page, url, store.readingState.forceRefreshID)))
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertEqual(store.readingState.route, route)
+                XCTAssertTrue(detail.presentedViewController === reader)
+                if DeviceUtil.isPad {
+                    XCTAssertNil(reader.presentedViewController, "Panels must not start another presentation")
+                } else {
+                    XCTAssertTrue(reader.presentedViewController === container)
+                }
+                XCTAssertTrue(settingsBar(in: container.view) === panel)
+                XCTAssertNotNil(panel.window)
+                XCTAssertFalse(window.hitTest(center, with: nil) === originalHit)
+            }
+            store.send(.reading(.setNavigation(nil)))
+            for _ in 0..<25 {
+                if panel.window == nil && reader.presentedViewController == nil { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertNil(panel.window)
+            XCTAssertNil(reader.presentedViewController)
+            XCTAssertTrue(detail.presentedViewController === reader)
+            XCTAssertNotNil(window.hitTest(center, with: nil))
+        }
+        store.send(.setNavigation(nil))
+        try await Task.sleep(for: .milliseconds(650))
+        fixture.galleryID = nil
+        try await Task.sleep(for: .milliseconds(650))
+    }
+
+    @MainActor
+    private func settingsBar(in view: UIView) -> UINavigationBar? {
+        if let nav = view as? UINavigationBar { return nav }
+        for child in view.subviews {
+            if let nav = settingsBar(in: child) { return nav }
+        }
+        return nil
+    }
+
     private struct MeasureButton: ButtonStyle {
         let record: (CGRect) -> Void
 
@@ -1972,8 +2336,9 @@ final class ReaderToolbarTests: XCTestCase {
                 ControlPanel(
                     showsPanel: .constant(true), showsSliderPreview: .constant(false),
                     sliderValue: .constant(1), setting: .constant(Setting()),
-                    enablesLiveText: .constant(false), autoPlayPolicy: .constant(.off),
-                    range: 1...61, previewURLs: [:], dismissAction: {}, navigateSettingAction: {},
+                    textMode: .constant(.off), targetLanguage: .constant(""), autoPlayPolicy: .constant(.off),
+                    range: 1...61, previewURLs: [:], showPages: {}, bookmarked: false,
+                    dismissAction: {}, navigateSettingAction: {},
                     reloadAllImagesAction: {}, retryAllFailedImagesAction: {}, fetchPreviewURLsAction: { _ in }
                 )
                 .environment(\.windowSize, proxy.size)
@@ -2037,11 +2402,11 @@ final class ReadingPageIndexMapperTests: XCTestCase {
                 setting.exceptCover = exceptCover
                 for page in 1...state.gallery.pageCount {
                     for landscape in [false, true, false] {
-                        let data = state.containerDataSource(setting: setting, isLandscape: landscape)
-                        let index = handler.mapToPager(index: page, setting: setting, isLandscape: landscape)
-                        let config = state.imageContainerConfigs(index: data[index], setting: setting, isLandscape: landscape)
-                        XCTAssertTrue((config.isFirstAvailable && config.firstIndex == page)
-                            || (config.isSecondAvailable && config.secondIndex == page))
+                        let layout = handler.spreads(count: state.gallery.pageCount, setting: setting,
+                                                     landscape: landscape, wide: [7, 22])
+                        let index = layout.index(page)
+                        let first = layout.starts[index]
+                        XCTAssertTrue((first...layout.last(first)).contains(page))
                         if !landscape { XCTAssertEqual(index, page - 1) }
                     }
                 }
@@ -2118,6 +2483,56 @@ final class ReadingImageLoadRequestGateTests: XCTestCase {
 }
 
 final class ReadingReloadStateTests: XCTestCase {
+    @MainActor
+    func testPageCanRenderBeforeBatchFinishesAndIgnoresOldRequests() async {
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 2
+        state.imageURLLoadingStates = [1: .loading, 2: .loading]
+        let url = URL(string: "https://gallery.invalid/image/1")!
+        let revision = state.forceRefreshID
+        let store = TestStore(initialState: state) { ReadingReducer() }
+        let page = GalleryPageDownloader.ResolvedPage(index: 1, image: url, original: nil)
+        await store.send(.resolvedPage(page, revision: UUID()))
+        await store.send(.resolvedPage(page, revision: revision)) {
+            $0.imageURLs[1] = url
+            $0.networkImageURLs[1] = url
+            $0.imageURLLoadingStates[1] = .idle
+        }
+        await store.send(.onWebImageSucceeded(1, url, UUID()))
+        await store.send(.onWebImageSucceeded(1, url.appendingPathComponent("old"), revision))
+        await store.send(.onWebImageSucceeded(1, url, revision)) {
+            $0.webImageLoadSuccessIndices = [1]
+        }
+        await store.send(.onWebImageFailed(1, url, nil, UUID()))
+        await store.send(.fetchNormalImageURLsDone(1, pages: [:], error: .networkingFailed, revision: UUID()))
+        await store.send(.fetchNormalImageURLsDone(1, pages: [:], error: .networkingFailed, revision: revision)) {
+            $0.imageURLLoadingStates[2] = .failed(.networkingFailed)
+        }
+    }
+
+    @MainActor
+    func testImageRevisionTracksFileReplacementsAndRemoteFallback() {
+        var state = ReadingReducer.State()
+        let local = URL(fileURLWithPath: "/tmp/replaced.jpg")
+        state.imageURLs[1] = local
+        state.cachePageIdentifiers[1] = UUID()
+        let before = state.imageSources
+        state.cachePageIdentifiers[1] = UUID()
+        XCTAssertNotEqual(before.revision(1), state.imageSources.revision(1))
+        func cell(_ sources: ReaderImageSources) -> PreviewGridCell {
+            PreviewGridCell(index: 1, originalURL: local, revision: sources.revision(1), selectAction: {}, loadAction: {})
+        }
+        XCTAssertNotEqual(cell(before), cell(state.imageSources))
+        state.imageURLs[1] = URL(string: "https://gallery.invalid/image/1")
+        XCTAssertEqual(state.imageSources.revision(1), state.forceRefreshID)
+    }
+
+    func testWebPHeaderAtNonzeroDataOffset() {
+        let data = Data("prefixRIFF0000WEBP".utf8).dropFirst(6)
+        XCTAssertEqual(ReaderAnimatedImageFormat(data: data), .webP)
+        XCTAssertNil(ReaderAnimatedImageFormat(data: data.dropLast()))
+    }
+
     func testOnlyMissingPagesAreMarkedWhenResolvingTheLastBatch() {
         var state = ReadingReducer.State()
         state.gallery.pageCount = 44
@@ -2152,6 +2567,30 @@ final class ReadingReloadStateTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedOrReplacedLastPageCannotCompleteFromAnOldLoad() async {
+        let remote = URL(string: "https://gallery.invalid/1")!
+        let local = URL(fileURLWithPath: "/tmp/2.jpg")
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 2
+        state.networkImageURLs = [1: remote]
+        state.imageURLs = [1: remote, 2: local]
+        state.imageURLLoadingStates = [1: .idle, 2: .idle]
+        state.cachePageIdentifiers = [2: UUID()]
+        state.webImageLoadSuccessIndices = [1, 2]
+        let store = TestStore(initialState: state) { ReadingReducer() }
+        let newID = UUID()
+        let snapshot = GalleryCacheImageSnapshot(directoryIdentifier: nil, pageIdentifiers: [2: newID], urls: [2: local])
+        await store.send(.cachedImageURLsUpdated(snapshot)) {
+            $0.cachePageIdentifiers = [2: newID]
+            $0.webImageLoadSuccessIndices = [1]
+        }
+        await store.send(.onWebImageFailed(1, remote, nil, state.forceRefreshID)) {
+            $0.imageURLLoadingStates[1] = .failed(.webImageFailed)
+            $0.webImageLoadSuccessIndices = []
+        }
+    }
+
+    @MainActor
     func testMPVResumesAtRequestedPagesInsteadOfRestartingAtCover() async {
         var state = ReadingReducer.State()
         state.gallery.pageCount = 100
@@ -2177,7 +2616,8 @@ final class ReadingReloadStateTests: XCTestCase {
     func testMissingGalleryMetadataDoesNotCrashTheReader() {
         var state = ReadingReducer.State()
         state.gallery.pageCount = 0
-        XCTAssertEqual(state.containerDataSource(setting: Setting(), isLandscape: false), [])
+        XCTAssertEqual(PageHandler().spreads(count: state.gallery.pageCount, setting: Setting(),
+                                             landscape: false, wide: []).starts, [])
         XCTAssertEqual(PreviewConfig.normal(rows: 0).pageNumber(index: 11), 1)
         XCTAssertFalse(URLClient.live.checkIfMPVURL(URL(string: "https://gallery.invalid/")))
     }
@@ -2932,6 +3372,7 @@ private final class GalleryDownloadProtocol: URLProtocol {
     }
 
     static var requests: [String] { lock.withLock { paths } }
+    static var hasSlowPage: Bool { lock.withLock { slowPage != nil } }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -3281,6 +3722,27 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
         return GalleryPageDownloader(session: URLSession(configuration: config), concurrency: concurrency)
     }
 
+    func testTargetedRetryOnlyRequestsOneMissingPage() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 300)
+        item.remoteImageURLs = [:]
+        XCTAssertEqual(item.missingPages(only: 1), [])
+        XCTAssertEqual(item.missingPages(only: 301), [])
+        item.retryPage = 253
+        let restored = try JSONDecoder().decode(GalleryCacheItem.self, from: JSONEncoder().encode(item))
+        var written = [Int]()
+        try await worker.downloadMissingPages(of: restored) { written.append($0.index) }
+        XCTAssertEqual(written, [253])
+        let images = GalleryDownloadProtocol.requests.filter { $0.hasPrefix("/image/") }
+        XCTAssertEqual(images, ["/image/253"])
+        XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/gallery" }.count, 2)
+        item.pageFiles[253] = "253.jpg"
+        XCTAssertEqual(item.missingPages(only: 253), [])
+        XCTAssertEqual(item.missingPages().count, 298)
+        XCTAssertFalse(item.hasAllPages)
+    }
+
     func testLargeGalleryPassesStalledPageAndRetriesOnlyExpiredImage() async throws {
         let worker = downloader()
         defer { worker.session.invalidateAndCancel() }
@@ -3324,20 +3786,77 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
         XCTAssertEqual(paths.filter { $0 == "/gallery" }.count, 1)
     }
 
+    func testReaderPublishesReadyLinkWhileNeighborIsStillWaiting() async throws {
+        let worker = downloader(concurrency: 2)
+        defer { worker.session.invalidateAndCancel() }
+        var received = [Int]()
+        try await worker.resolveReaderPages([
+            1: URL(string: "https://gallery.invalid/image/200")!,
+            2: URL(string: "https://gallery.invalid/view/2")!
+        ], startingAt: 1) { page in
+            received.append(page.index)
+            for _ in 0..<100 where !GalleryDownloadProtocol.hasSlowPage {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(GalleryDownloadProtocol.hasSlowPage)
+            GalleryDownloadProtocol.releaseSlowPage()
+        }
+        XCTAssertEqual(received, [2])
+        XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/image/200" }.count, 1)
+    }
+
+    func testReaderCancellationStopsOutstandingPageRequests() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        let task = Task {
+            try await worker.resolveReaderPages(
+                [1: URL(string: "https://gallery.invalid/image/200")!], startingAt: 1
+            ) { _ in XCTFail("Cancelled page should not be delivered") }
+        }
+        for _ in 0..<100 where !GalleryDownloadProtocol.hasSlowPage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(GalleryDownloadProtocol.hasSlowPage)
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+    }
+
+    func testReaderRetryUsesFreshLinkWithoutRequiringAlternateServer() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        let base = URL(string: "https://gallery.invalid/")!
+        func retry(_ page: Int, _ previous: String) async throws -> URL? {
+            let request = GalleryNormalImageURLRefetchRequest(
+                index: page, pageNum: 0, galleryURL: base.appendingPathComponent("gallery"),
+                thumbnailURL: base.appendingPathComponent("view/\(page)"),
+                storedImageURL: base.appendingPathComponent(previous), session: worker.session
+            )
+            let result = await request.response()
+            return try result.get().0[page]
+        }
+        let renewed = try await retry(1, "expired")
+        XCTAssertEqual(renewed?.path, "/image/1")
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/view/1"])
+        let alternate = try await retry(202, "unavailable")
+        XCTAssertEqual(alternate?.path, "/image/202")
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/view/1", "/view/202", "/view/202"])
+    }
+
     func testReaderKeepsResolvedLinksWhenOneNeighborCannotBeParsed() async throws {
         let worker = downloader()
         defer { worker.session.invalidateAndCancel() }
-        let request = GalleryNormalImageURLsRequest(
-            thumbnailURLs: [
-                1: URL(string: "https://gallery.invalid/view/1")!,
-                2: URL(string: "https://gallery.invalid/broken")!
-            ],
-            index: 1,
-            session: worker.session
-        )
-        let result = try await request.response().get()
-        XCTAssertEqual(result.0, [1: URL(string: "https://gallery.invalid/image/1")!])
-        XCTAssertTrue(result.1.isEmpty)
+        var pages = [GalleryPageDownloader.ResolvedPage]()
+        try await worker.resolveReaderPages([
+            1: URL(string: "https://gallery.invalid/view/1")!,
+            2: URL(string: "https://gallery.invalid/broken")!
+        ], startingAt: 1) { pages.append($0) }
+        XCTAssertEqual(pages.count, 1)
+        XCTAssertEqual(pages.first?.index, 1)
+        XCTAssertEqual(pages.first?.image, URL(string: "https://gallery.invalid/image/1"))
+        XCTAssertNil(pages.first?.original)
     }
 
     func testPauseWhileWaitingAndResumeSkipsFinishedPages() async throws {
@@ -3395,6 +3914,22 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
             XCTFail("Expected HTTP error")
         } catch {
             XCTAssertEqual(GalleryDownloadProtocol.requests, ["/blocked"])
+        }
+    }
+
+    func testRetriesRetainEveryFailedPage() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 3, path: "invalid")
+        item.remoteImageURLs[2] = URL(string: "https://gallery.invalid/broken")
+        do {
+            try await worker.downloadMissingPages(of: item) { _ in XCTFail("Invalid page stored") }
+            XCTFail("Expected image errors")
+        } catch let failures as GalleryPageFailures {
+            XCTAssertEqual(Set(failures.reasons.keys), [2, 3])
+            item.pageFailures = failures.reasons.mapValues { $0.localizedDescription }
+            let restored = try JSONDecoder().decode(GalleryCacheItem.self, from: JSONEncoder().encode(item))
+            XCTAssertEqual(restored.pageFailures, item.pageFailures)
         }
     }
 

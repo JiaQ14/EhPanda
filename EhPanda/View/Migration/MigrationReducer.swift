@@ -50,6 +50,11 @@ struct MigrationReducer {
             case .prepareDatabase:
                 return .run { send in
                     let result = await databaseClient.prepareDatabase()
+                    if case .success = result {
+                        await ReadingLibrary.shared.prepare(
+                            context: PersistenceController.shared.container.newBackgroundContext()
+                        )
+                    }
                     await send(.prepareDatabaseDone(result.error))
                 }
 
@@ -67,6 +72,13 @@ struct MigrationReducer {
                 return .run { send in
                     try await Task.sleep(for: .milliseconds(500))
                     let result = await databaseClient.dropDatabase()
+                    if case .success = result {
+                        await ReadingLibrary.shared.prepare(
+                            context: PersistenceController.shared.container.newBackgroundContext(), reset: true
+                        )
+                        await ReadingStatistics.shared.clear()
+                        try? await ReaderTranslationCache.shared.clear()
+                    }
                     await send(.dropDatabaseDone(result.error))
                 }
 

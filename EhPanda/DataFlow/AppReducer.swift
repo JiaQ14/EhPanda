@@ -65,6 +65,7 @@ struct AppReducer {
 
     enum Action: BindableAction {
         case binding(BindingAction<State>)
+        case returnToLibrary
         case onDatabaseReady(String?)
         case onScenePhaseChange(ScenePhase)
         case navigateToSection(AppNavigationItem)
@@ -72,6 +73,7 @@ struct AppReducer {
         case handleIntentRoute(AppIntentRoute)
         case syncSystemSearchIndex
         case settingChanged(SettingChange)
+        case historyCleared
 
         case appRoute(AppRouteReducer.Action)
         case appLock(AppLockReducer.Action)
@@ -117,6 +119,11 @@ struct AppReducer {
                         effects.append(.send(.appRoute(.openGallery(initialGalleryID, nil))))
                     }
                     return .merge(effects)
+
+                case .returnToLibrary:
+                    state.navigateToSection(.cache, usesNativeTabs: deviceClient.isPad())
+                    if case .detail = state.appRouteState.route { return .send(.appRoute(.setNavigation(nil))) }
+                    return .none
 
                 case .navigateToSection(let item):
                     state.navigateToSection(
@@ -175,6 +182,12 @@ struct AppReducer {
                     case .gallery(let gid, let readingProgress):
                         return .send(.appRoute(.openGallery(gid, readingProgress)))
                     }
+
+                case .historyCleared:
+                    state.homeState.historyState.clearResults()
+                    state.searchRootState.historyState.clearResults()
+                    state.searchRootState.historyGalleries.removeAll()
+                    return .none
 
                 case .settingChanged(let change):
                     guard state.settingState.hasLoadedInitialSetting else { return .none }

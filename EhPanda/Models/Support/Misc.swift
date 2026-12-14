@@ -45,28 +45,38 @@ struct PageNumber: Equatable {
     }
 }
 
+struct GalleryCursorHistory: Equatable {
+    private var visited = Set<String>()
+
+    // Record only successful requests. A failed page must remain retryable.
+    mutating func advance(from current: String?, to next: String?) -> Bool {
+        guard let next, !next.isEmpty, next != current, !visited.contains(next) else { return false }
+        if let current { visited.insert(current) }
+        return true
+    }
+}
+
 struct GalleryCursorPagination: Equatable {
     private(set) var revision = 0
     private(set) var page = PageNumber()
     private(set) var filter = Filter()
     private(set) var keyword = ""
     private(set) var nextID: String?
-    private var visited = Set<String>()
+    private var cursors = GalleryCursorHistory()
 
     mutating func reset(filter: Filter, keyword: String = "") {
         revision &+= 1
         self.filter = filter
         self.keyword = keyword
-        visited.removeAll()
+        cursors = .init()
         page.resetPages()
         nextID = nil
     }
 
     mutating func advance(to response: PageNumber, fallbackID: String?) {
-        if let nextID { visited.insert(nextID) }
         page = response
-        guard response.hasNextPage(), let id = response.nextGalleryID ?? fallbackID,
-              !id.isEmpty, !visited.contains(id) else {
+        let id = response.nextGalleryID ?? fallbackID
+        guard response.hasNextPage(), cursors.advance(from: nextID, to: id) else {
             nextID = nil
             page.isNextButtonEnabled = false
             page.maximum = page.current

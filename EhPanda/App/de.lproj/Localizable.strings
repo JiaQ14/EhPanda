@@ -52,6 +52,12 @@
 "toolbar_item.button.filters" = "Filters";
 "toolbar_item.button.jump_page" = "Jump page";
 "toolbar_item.button.quick_search" = "Quick search";
+"toolbar_item.button.more" = "Weitere Aktionen";
+"toolbar_item.button.favorite_category" = "Favoritenkategorie";
+"toolbar_item.button.time_range" = "Zeitraum";
+"toolbar_item.button.open_in_files" = "In „Dateien“ öffnen";
+"toolbar_item.button.website_settings" = "Website-Einstellungen";
+"toolbar_item.button.save_changes" = "Änderungen sichern";
 
 // MARK: JumpPage
 "jump_page_view.title.jump_page" = "Jump page";
@@ -213,7 +219,7 @@
 "appearance_setting_view.title.appearance" = "Oberfläche";
 "appearance_setting_view.title.theme" = "Theme";
 "appearance_setting_view.title.tint_color" = "Farbe";
-"appearance_setting_view.title.display_mode" = "Display mode";
+"appearance_setting_view.title.display_mode" = "Darstellung";
 "appearance_setting_view.title.shows_tags_in_list" = "Tags als Liste anzeigen";
 "appearance_setting_view.title.maximum_number_of_tags" = "Maximale Anzahl an Tags";
 "appearance_setting_view.title.displays_japanese_title" = "Displays Japanese title";
@@ -260,13 +266,12 @@
 
 // MARK: AboutView
 "about_view.title.ehPanda" = "EhPanda";
-"about_view.button.website" = "Website";
-"about_view.button.altStore_source" = "AltStore Quelle";
+"about_view.title.legacy_credits" = "Danksagungen (Legacy)";
 "about_view.title.version" = "Version";
-"about_view.section.title.special_thanks" = "Special thanks";
-"about_view.section.title.code_level_contributors" = "Code-level contributors";
-"about_view.section.title.translation_contributors" = "Translation contributors";
-"about_view.section.title.acknowledgements" = "OK";
+"about_view.section.title.special_thanks" = "Besonderer Dank";
+"about_view.section.title.code_level_contributors" = "Codebeiträge";
+"about_view.section.title.translation_contributors" = "Übersetzungen";
+"about_view.section.title.acknowledgements" = "Bibliotheken und Werkzeuge";
 
 // MARK: DetailView
 "detail_view.button.read" = "Lesen";
@@ -350,6 +355,17 @@
 "previews_view.title.previews" = "Vorschau";
 
 // MARK: ReadingView
+"reading_view.text_mode.mode" = "Textmodus";
+"reading_view.text_mode.off" = "Aus";
+"reading_view.text_mode.live_text" = "Livetext";
+"reading_view.text_mode.translate" = "Live-Übersetzung";
+"reading_view.text_mode.target" = "Übersetzen in";
+"reading_view.text_mode.app_language" = "App-Sprache";
+"reading_view.text_mode.no_text" = "Kein Text erkannt";
+"reading_view.text_mode.same_language" = "Bereits in der Zielsprache";
+"reading_view.text_mode.unsupported" = "Sprachpaar nicht unterstützt";
+"reading_view.text_mode.failed" = "Übersetzung fehlgeschlagen. Zum Wiederholen tippen.";
+"reading_view.text_mode.busy" = "Übersetzen…";
 "reading_view.context_menu.button.reload" = "Reload";
 "reading_view.context_menu.button.copy" = "Copy";
 "reading_view.context_menu.button.save" = "Save";
@@ -914,7 +930,42 @@
 "enum.browsing_country.name.zimbabwe" = "Zimbabwe";
 
 // Cache
-"tab_item.title.cache" = "Downloads";
+"tab_item.title.cache" = "Bibliothek";
+
+"books.resume" = "Weiterlesen";
+"books.start" = "Lesen";
+"books.restart" = "Erneut lesen";
+"books.at_page" = "Weiter · S. %d";
+"books.unread" = "Ungelesen";
+"books.reading" = "In Arbeit";
+"books.finished" = "Gelesen";
+"books.mark_read" = "Als gelesen markieren";
+"books.mark_unread" = "Als ungelesen markieren";
+"books.hide" = "Aus „Weiterlesen“ entfernen";
+"books.recent" = "Zuletzt geladen";
+"books.edit_home" = "Startseite anpassen";
+"books.covers" = "Nur Cover";
+"books.all" = "Alle";
+"books.overview" = "Seitenübersicht";
+"books.bookmarks" = "Lesezeichen";
+"books.add_bookmark" = "Lesezeichen setzen";
+"books.remove_bookmark" = "Lesezeichen entfernen";
+"books.jump" = "Gehe zu Seite";
+"books.tasks" = "Downloadaufträge";
+"books.sort" = "Sortieren nach";
+"books.added" = "Zuletzt hinzugefügt";
+"books.last_read" = "Zuletzt gelesen";
+"books.title" = "Titel";
+"books.groups" = "Meine Gruppen";
+"books.direct" = "Downloads direkt lesen";
+"books.collapse" = "Weniger";
+"books.tags" = "Tags";
+"books.empty" = "Keine passenden Werke";
+"books.save_error" = "Verlauf oder Lesezeichen konnten nicht gespeichert werden.";
+"books.delete_selection" = "Ausgewählte Downloads löschen?";
+"books.cover" = "Als Gruppencover festlegen";
+"books.automatic" = "Automatisch";
+
 "enum.setting_state_route.value.cache" = "Downloads";
 
 "cache_setting_view.title.cache" = "Downloads";
@@ -931,7 +982,7 @@
 "cache_setting_view.value.standard" = "Standard";
 "cache_setting_view.value.original" = "Original";
 
-"cache_view.title.cache" = "Downloads";
+"cache_view.title.cache" = "Bibliothek";
 "cache_view.empty.title.cache" = "Keine Downloads";
 "cache_view.empty.description.cache" = "Galerien können über das Menü auf ihrer Detailseite heruntergeladen werden.";
 "cache_view.search.prompt.cache" = "Downloads durchsuchen";
@@ -996,7 +1047,7 @@
 "Popular" = "Beliebt";
 "History" = "Verlauf";
 "Favorites" = "Favoriten";
-"Cache" = "Downloads";
+"Cache" = "Bibliothek";
 "Search" = "Suchen";
 "Settings" = "Einstellungen";
 "Open Section" = "Bereich öffnen";
@@ -1013,8 +1064,111 @@
 "Synchronize the EhPanda cache library with files on disk." = "EhPanda-Downloads mit Dateien auf dem Gerät synchronisieren.";
 "The cache library now contains %lld galleries." = "Die Download-Liste enthält jetzt %lld Galerien.";
 "Search Galleries from Image" = "Galerien anhand eines Bildes suchen";
-"Open Cache" = "Downloads öffnen";
+"Open Cache" = "Bibliothek öffnen";
 "Refresh Cache" = "Downloads aktualisieren";
 "Navigate" = "Navigation";
 "Refresh" = "Aktualisieren";
 "Open in New Window" = "In neuem Fenster öffnen";
+"beta.online" = "Online suchen";
+"beta.local" = "Lokal filtern";
+"beta.pin" = "Anheften";
+"beta.unpin" = "Lösen";
+"beta.saved" = "Gespeicherte Suchen";
+"beta.save" = "Suche speichern";
+"beta.edit_tag" = "Tag bearbeiten";
+"beta.loaded_sort" = "Geladene Ergebnisse sortieren";
+"beta.original" = "Website-Reihenfolge";
+"beta.previous" = "Vorheriges Buch";
+"beta.next" = "Nächstes Buch";
+"beta.return_library" = "Zur Bibliothek";
+"beta.browse" = "Browsen und Suchen";
+"beta.downloads" = "Bibliothek und Downloads";
+"beta.privacy" = "Datenschutz und Sicherheit";
+"beta.system" = "Systemintegration";
+"beta.advanced" = "Erweitert";
+"beta.clear_search" = "Suchverlauf löschen";
+"beta.smart" = "Intelligente Gruppen";
+"beta.group_by" = "Gruppieren nach";
+"beta.recent" = "Letzte 7 Tage";
+"beta.failed_pages" = "Fehlgeschlagene Seiten";
+"beta.retry_page" = "Seite erneut versuchen";
+"beta.unknown" = "Unbekannt";
+"beta.add_smart" = "Neue intelligente Gruppe";
+"beta.edit_smart" = "Intelligente Gruppe bearbeiten";
+"beta.show_books" = "Bücher anzeigen";
+"beta.gestures" = "Gesten";
+"beta.swipe_book" = "Buch durch Wischen wechseln";
+"beta.clear_browsing" = "Verlauf löschen";
+"beta.end" = "Buchende";
+"beta.library_error" = "Buch öffnen, um Seitenlinks zu aktualisieren.";
+"beta.global" = "Global";
+"beta.book" = "Dieses Buch";
+"beta.follow" = "Globale Einstellungen übernehmen";
+"beta.crop" = "Weiße Ränder entfernen";
+"beta.light" = "Leicht";
+"beta.standard" = "Standard";
+"beta.awake" = "Bildschirm aktiv halten";
+"beta.paper" = "Hintergrund";
+"beta.spread" = "Breite Seiten einzeln";
+"beta.back" = "Rückseite einzeln";
+"beta.shift" = "Seitenpaare versetzen";
+"beta.comics" = "Bücher";
+"beta.groups" = "Gruppen";
+"beta.match_all" = "Alle";
+"beta.match_any" = "Mindestens eine";
+"beta.condition" = "Bedingung hinzufügen";
+"beta.contains" = "Enthält";
+"beta.icon" = "Symbol";
+"beta.tint" = "Farbe";
+"beta.state" = "Lesestatus";
+"beta.since" = "Seit";
+"beta.before" = "Vor";
+"beta.has" = "Mit Lesezeichen";
+"beta.matches" = "%d Treffer";
+"beta.waiting" = "Warten auf Netzwerk";
+"beta.manual" = "Manuell pausiert";
+"beta.interrupted" = "Unterbrochen";
+"beta.remaining" = "%d Seiten übrig";
+"beta.priority" = "Nach vorne";
+"beta.wifi" = "Nur WLAN";
+"beta.check" = "Bibliothek prüfen";
+"beta.quick" = "Schnellprüfung";
+"beta.full" = "Vollständige Prüfung";
+"beta.missing" = "Fehlende Seiten";
+"beta.damaged" = "Defekte Bilder";
+"beta.unknown_folder" = "Unbekannte Ordner";
+"beta.duplicates" = "Doppelte Bücher";
+"beta.repair" = "Fehlende Seiten laden";
+"beta.repair_note" = "Downloads mit gültigen Links fortsetzen? Dateien bleiben erhalten.";
+"beta.include" = "Einschließen";
+"beta.exclude" = "Ausschließen";
+"beta.exact" = "Exakte Übereinstimmung";
+"beta.syntax" = "Suchsyntax";
+"beta.favorites" = "Favoriten online durchsuchen";
+"beta.watched" = "Abos online durchsuchen";
+"beta.library" = "Lokale Bibliothek durchsuchen";
+"beta.manage" = "Suchen verwalten";
+"beta.pinned" = "Angeheftete Suchen";
+"beta.batch" = "Pro geladener Seite sortieren";
+
+"session.private_mode" = "Privates Surfen";
+"session.notice" = "Gilt in allen Fenstern bis zum Beenden. Verlauf, Fortschritt, Statistik und neue Übersetzungen werden nicht gespeichert. Lesezeichen, Downloads, Favoriten und Bildcache bleiben erhalten. Websites sehen Zugriffe weiterhin.";
+"session.copy_translation" = "Übersetzung kopieren";
+"session.show_original" = "Originalseite anzeigen";
+"session.clear_translations" = "Texterkennungs- und Übersetzungscache leeren";
+"session.statistics" = "Lesestatistik";
+"session.track" = "Leseaktivität erfassen";
+"session.track_notice" = "Nur auf diesem Gerät ab Aktivierung, ohne privates Surfen. Jede Seite zählt einmal pro Tag.";
+"session.day" = "Tag";
+"session.week" = "Woche";
+"session.month" = "Monat";
+"session.earlier" = "Voriger Zeitraum";
+"session.later" = "Nächster Zeitraum";
+"session.duration" = "Lesezeit";
+"session.pages" = "Gelesene Seiten";
+"session.streak" = "Längste Serie (Tage)";
+"session.clear_stats" = "Lesestatistik löschen";
+"session.pinned_groups" = "Angeheftete Gruppen";
+"session.select" = "Auswählen";
+"session.artist_library" = "Vom selben Künstler in der Bibliothek";
+"session.no_groups" = "Keine angehefteten Gruppen";
