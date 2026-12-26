@@ -297,28 +297,29 @@ extension DatabaseClient {
         guard gid.isValidGID else { return nil }
         return fetchOrCreate(entityType: GalleryStateMO.self, gid: gid).toEntity()
     }
-    func historySnapshot() async -> [Gallery] {
+    func historySnapshot(preloadTags: Bool) async -> [Gallery] {
         let context = PersistenceController.shared.container.newBackgroundContext()
         return await context.perform {
-            let request = NSFetchRequest<GalleryMO>(entityName: "GalleryMO")
-            request.predicate = NSPredicate(format: "lastOpenDate != nil")
-            request.sortDescriptors = [NSSortDescriptor(keyPath: \GalleryMO.lastOpenDate, ascending: false)]
-            request.fetchBatchSize = 250
-            return (try? context.fetch(request).map { $0.toEntity() }) ?? []
+            (try? Self.history(in: context, limit: nil, preloadTags: preloadTags)) ?? []
         }
     }
 
     @MainActor func fetchHistoryGalleries(fetchLimit: Int = 0) -> [Gallery] {
-        let predicate = NSPredicate(format: "lastOpenDate != nil")
-        let sortDescriptor = NSSortDescriptor(
-            keyPath: \GalleryMO.lastOpenDate, ascending: false
-        )
-        let galleries = batchFetch(
-            entityType: GalleryMO.self, fetchLimit: fetchLimit, predicate: predicate,
-            findBeforeFetch: false, sortDescriptors: [sortDescriptor]
-        )
-        .map { $0.toEntity() }
-        return galleries
+        let context = PersistenceController.shared.container.viewContext
+        return (try? Self.history(in: context, limit: fetchLimit, preloadTags: false)) ?? []
+    }
+
+    // Run on the owning context's queue. A nil limit is a background history
+    // snapshot; zero keeps the unbounded view-context request used by intents.
+    static func history(
+        in context: NSManagedObjectContext, limit: Int?, preloadTags: Bool
+    ) throws -> [Gallery] {
+        let request = GalleryMO.fetchRequest()
+        request.predicate = NSPredicate(format: "lastOpenDate != nil")
+        request.sortDescriptors = [NSSortDescriptor(keyPath: \GalleryMO.lastOpenDate, ascending: false)]
+        request.returnsObjectsAsFaults = false
+        if let limit { request.fetchLimit = limit } else { request.fetchBatchSize = 250 }
+        return try context.fetch(request).map { $0.toEntity(deferringTags: !preloadTags) }
     }
 }
 // MARK: FetchAccessor

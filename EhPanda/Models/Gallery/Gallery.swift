@@ -9,7 +9,7 @@ import os
 // Library queries often need only the cover, title and page count. Keep the
 // database bytes until the first tag consumer, without retaining a managed object.
 @propertyWrapper
-struct GalleryTags: Codable {
+struct GalleryTags: Codable, Equatable {
     private enum Storage {
         case encoded(Data)
         case decoded([GalleryTag])
@@ -27,6 +27,21 @@ struct GalleryTags: Codable {
 
     init(databaseData: Data) {
         source = .pending(OSAllocatedUnfairLock(initialState: .encoded(databaseData)))
+    }
+
+    var isDatabaseSnapshot: Bool {
+        if case .pending = source { return true }
+        return false
+    }
+
+    // Diffing a grid must not decode every offscreen gallery. Inspect snapshots
+    // one at a time: the two values can share the same non-recursive lock.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        if case .pending(let left) = lhs.source, case .pending(let right) = rhs.source,
+           case .encoded(let first) = left.withLock({ $0 }),
+           case .encoded(let second) = right.withLock({ $0 }),
+           first == second { return true }
+        return lhs.wrappedValue == rhs.wrappedValue
     }
 
     var wrappedValue: [GalleryTag] {
@@ -133,6 +148,7 @@ struct Gallery: Identifiable, Codable, Equatable, Hashable {
     var title: String
     var rating: Float
     @GalleryTags var tags: [GalleryTag]
+    var tagSnapshot: GalleryTags { _tags }
     let category: Category
     var uploader: String?
     var pageCount: Int

@@ -544,14 +544,26 @@ struct SearchTerm {
 
 struct GalleryLocalSearchMatcher {
     let terms: [SearchTerm]
+    private let deferredTagOrder: [SearchTerm]?
 
     init(_ query: String) {
         terms = Self.tokens(in: TagSuggestionEngine.submittedText(query))
             .map(SearchTerm.init).filter { !$0.text.isEmpty }
+        // Terms are a conjunction. Reject by title/uploader before decoding
+        // any database tag bytes, while preserving the public token order.
+        if terms.count > 1, let lastText = terms.lastIndex(where: { !$0.isTag }),
+           terms[..<lastText].contains(where: \.isTag) {
+            deferredTagOrder = terms.filter { !$0.isTag } + terms.filter(\.isTag)
+        } else {
+            deferredTagOrder = nil
+        }
     }
 
     func matches(_ gallery: Gallery, additional: [String] = []) -> Bool {
-        terms.allSatisfy { $0.matches(gallery, additional: additional) != $0.excluded }
+        if let deferredTagOrder, gallery.tagSnapshot.isDatabaseSnapshot {
+            return deferredTagOrder.allSatisfy { $0.matches(gallery, additional: additional) != $0.excluded }
+        }
+        return terms.allSatisfy { $0.matches(gallery, additional: additional) != $0.excluded }
     }
 
     static func matches(gallery: Gallery, query: String, additionalText: [String] = []) -> Bool {

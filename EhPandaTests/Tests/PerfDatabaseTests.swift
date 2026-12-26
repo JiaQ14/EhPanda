@@ -1,5 +1,7 @@
 import CoreData
 import CoreFoundation
+import ComposableArchitecture
+import SwiftUI
 import XCTest
 @testable import EhPanda
 
@@ -36,6 +38,111 @@ final class PerfDatabaseTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testSnapshotDiffAndDeferredSearch() throws {
+        var settings = Setting()
+        for mode in ListDisplayMode.allCases {
+            settings.listDisplayMode = mode
+            settings.showsTagsInList = false
+            XCTAssertFalse(settings.preloadsHistoryTags)
+            settings.showsTagsInList = true
+            XCTAssertEqual(settings.preloadsHistoryTags, mode == .waterfall)
+        }
+        let original = gallery("20", pages: 10, uploader: "River")
+        let tag = GalleryTag(rawNamespace: "artist", contents: [
+            .init(rawNamespace: "artist", text: "blue lake", isVotedUp: false, isVotedDown: false,
+                  textColor: nil, backgroundColor: nil)
+        ])
+        let bytes = try JSONEncoder().encode([tag])
+        var first = original
+        first.loadTagsOnDemand(from: bytes)
+        var second = original
+        second.loadTagsOnDemand(from: bytes)
+        XCTAssertTrue(first.tagSnapshot.isDatabaseSnapshot)
+        XCTAssertEqual(first.tagSnapshot, first.tagSnapshot)
+        XCTAssertEqual(first.tagSnapshot, second.tagSnapshot)
+        second.loadTagsOnDemand(from: Data(" \n".utf8) + bytes)
+        XCTAssertEqual(first.tagSnapshot, second.tagSnapshot)
+        second.loadTagsOnDemand(from: try JSONEncoder().encode(original.tags))
+        XCTAssertNotEqual(first.tagSnapshot, second.tagSnapshot)
+        XCTAssertEqual(original.tagSnapshot, second.tagSnapshot)
+        second.tags = [tag]
+        XCTAssertFalse(second.tagSnapshot.isDatabaseSnapshot)
+        XCTAssertEqual(first.tagSnapshot, second.tagSnapshot)
+        for token in ["artist:\"blue lake$\"", "-artist:blue", "l:english$", "-l:english$"] {
+            for text in ["River", "Volume", "Additional", "-Additional", "absent"] {
+                for query in ["\(token) \(text)", "\(text) \(token)", "\(token) \(text) -artist:red"] {
+                    let matcher = GalleryLocalSearchMatcher(query)
+                    var deferred = original
+                    deferred.loadTagsOnDemand(from: bytes)
+                    XCTAssertEqual(matcher.matches(deferred, additional: ["Additional"]),
+                                   matcher.matches(second, additional: ["Additional"]), query)
+                }
+            }
+        }
+    }
+
+    @MainActor func testOldHistoryFilterCannotReplaceRefreshedData() async {
+        let previous = gallery("100", pages: 12)
+        let fresh = gallery("101", pages: 13)
+        var state = HistoryReducer.State()
+        state.keyword = "Volume"
+        state.galleries = [previous]
+        let scope = state.scope
+        let store = Store(initialState: state) { HistoryReducer() }
+        await store.send(.fetchGalleriesDone([fresh], scope: scope)).finish()
+        XCTAssertNotEqual(store.withState { $0.scope }, scope)
+        XCTAssertEqual(store.matched?.map(\.id), [fresh.id])
+        await store.send(.filtered("Volume", [previous], scope: scope)).finish()
+        await store.send(.fetchGalleriesDone([previous], scope: scope)).finish()
+        XCTAssertEqual(store.filteredGalleries.map(\.id), [fresh.id])
+        XCTAssertEqual(store.galleries.map(\.id), [fresh.id])
+    }
+
+    @MainActor func testHistoryGridReconfiguresSameIDWithNewLanguage() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func collection(_ view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView, list.bounds.height > 180 { return list }
+            return view.subviews.lazy.compactMap { collection($0) }.first
+        }
+        func root(_ language: String, mode: ListDisplayMode) throws -> GenericList {
+            var settings = Setting()
+            settings.listDisplayMode = mode
+            settings.showsTagsInList = true
+            let tag = GalleryTag(rawNamespace: "language", contents: [
+                .init(rawNamespace: "language", text: language, isVotedUp: false, isVotedDown: false,
+                      textColor: nil, backgroundColor: nil)
+            ])
+            var book = Gallery(gid: "101", token: "", title: "Grid", rating: 4, tags: [], category: .manga,
+                               pageCount: 10, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+            book.loadTagsOnDemand(from: try JSONEncoder().encode([tag]))
+            return GenericList(galleries: [book], setting: settings, pageNumber: nil,
+                               loadingState: .idle, footerLoadingState: .idle)
+        }
+        let host = UIHostingController(rootView: try root("english", mode: .covers))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        for (mode, expected) in [(ListDisplayMode.covers, Language.english), (.covers, .chinese),
+                                 (.waterfall, .chinese), (.waterfall, .japanese)] {
+            host.rootView = try root(expected.rawValue.lowercased(), mode: mode)
+            let start = CACurrentMediaTime()
+            var label: String?
+            repeat {
+                try await Task.sleep(for: .milliseconds(20))
+                window.layoutIfNeeded()
+                label = collection(host.view)?.visibleCells.first?.accessibilityValue
+            } while label?.contains(expected.value) != true && CACurrentMediaTime() - start < 3
+            XCTAssertTrue(label?.contains(expected.value) == true, "\(mode): \(label ?? "missing")")
+        }
+    }
+
     @MainActor func testPendingChangesAndInputOrderSurviveSave() async throws {
         try withDatabase { context, entity in
             func insert(_ id: String) -> GalleryMO {
@@ -150,6 +257,212 @@ final class PerfDatabaseTests: XCTestCase {
         }
     }
     #endif
+
+    private static func history(
+        _ context: NSManagedObjectContext, limit: Int? = nil, preloadTags: Bool = false
+    ) throws -> [Gallery] {
+        #if PERF_BASELINE
+        // Both 181 entry points use fixed containers. Mirror their fetch on this fixture.
+        let request = GalleryMO.fetchRequest()
+        request.predicate = NSPredicate(format: "lastOpenDate != nil")
+        request.sortDescriptors = [NSSortDescriptor(keyPath: \GalleryMO.lastOpenDate, ascending: false)]
+        if let limit { request.fetchLimit = limit } else { request.fetchBatchSize = 250 }
+        return try context.fetch(request).map { $0.toEntity() }
+        #else
+        return try DatabaseClient.history(in: context, limit: limit, preloadTags: preloadTags)
+        #endif
+    }
+
+    @MainActor func testHistoryPendingChangesDuplicatesAndClear() throws {
+        try withDatabase { context, entity in
+            func insert(_ id: String, _ time: Double?) -> GalleryMO {
+                let row = GalleryMO(entity: entity, insertInto: context)
+                row.gid = id
+                row.title = "Title \(time ?? -1)"
+                row.lastOpenDate = time.map(Date.init(timeIntervalSinceReferenceDate:))
+                return row
+            }
+            let changed = insert("1", 1)
+            let removed = insert("2", 20)
+            _ = insert("3", 10)
+            _ = insert("3", 11)
+            _ = insert("4", nil)
+            try context.save()
+            changed.lastOpenDate = Date(timeIntervalSinceReferenceDate: 15)
+            context.delete(removed)
+            let row = insert("5", 25)
+            let tag = GalleryTag(rawNamespace: "language", contents: [
+                .init(rawNamespace: "language", text: "chinese", isVotedUp: false, isVotedDown: false,
+                      textColor: nil, backgroundColor: nil)
+            ])
+            row.tags = try JSONEncoder().encode([tag])
+            XCTAssertEqual(try Self.history(context, limit: 2).map(\.gid), ["5", "1"])
+            try context.save()
+            context.reset()
+            let recent = try Self.history(context, limit: 0)
+            let full = try Self.history(context)
+            let eager = try Self.history(context, preloadTags: true)
+            for value in [full, recent, eager] {
+                XCTAssertEqual(value.map(\.gid), ["5", "1", "3", "3"])
+                XCTAssertEqual(value.compactMap { $0.lastOpenDate?.timeIntervalSinceReferenceDate }, [25, 15, 11, 10])
+            }
+            for book in try context.fetch(GalleryMO.fetchRequest()) {
+                book.lastOpenDate = nil
+                book.tags = nil
+            }
+            try context.save()
+            context.reset()
+            XCTAssertTrue(try Self.history(context).isEmpty)
+            XCTAssertTrue(try Self.history(context, limit: 10).isEmpty)
+            XCTAssertEqual(full.first?.tags, [tag])
+            XCTAssertEqual(recent.first?.tags, [tag])
+            XCTAssertEqual(eager.first?.tags, [tag])
+            XCTAssertTrue(GalleryLocalSearchMatcher("l:chinese$ Title").matches(try XCTUnwrap(full.first)))
+            XCTAssertFalse(GalleryLocalSearchMatcher("-l:chinese$ Title").matches(try XCTUnwrap(full.first)))
+        }
+    }
+
+    private static func populateHistory(_ context: NSManagedObjectContext, count: Int) throws {
+        for index in 0..<count {
+            let row = NSEntityDescription.insertNewObject(forEntityName: "GalleryMO", into: context)
+            row.setValue(String(6_000_000 + index), forKey: "gid")
+            row.setValue("History \(index) \(index.isMultiple(of: 16) ? "Jade" : "Amber")", forKey: "title")
+            row.setValue("Publisher \(index % 17)", forKey: "uploader")
+            row.setValue(40, forKey: "pageCount")
+            row.setValue(Date(timeIntervalSinceReferenceDate: Double(index)), forKey: "lastOpenDate")
+            let contents = (0..<12).map { offset in
+                GalleryTag.Content(rawNamespace: "artist", text: "author\(index % 8)-\(offset)", isVotedUp: false,
+                                   isVotedDown: false, textColor: nil, backgroundColor: nil)
+            }
+            let tag = GalleryTag(rawNamespace: "artist", contents: contents)
+            row.setValue(try JSONEncoder().encode([tag]), forKey: "tags")
+        }
+        try context.save()
+        context.reset()
+    }
+
+    @MainActor func testHistoryBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let size = 4096
+        try withDatabase { context, _ in
+            try Self.populateHistory(context, count: size)
+            let all = (0..<size).reversed().map { String(6_000_000 + $0) }
+            let filtered = all.filter { (Int($0) ?? 1).isMultiple(of: 16) }
+            for (name, limit) in [("recent", 10), ("spotlight", 100), ("all", nil),
+                                  ("preloaded", nil), ("tagFirst", nil)] {
+                var samples = [[Double]](repeating: [], count: 3)
+                let expected = Array(all.prefix(limit ?? size))
+                let words = GalleryLocalSearchMatcher(name == "tagFirst" ? "artist:author0-1$ Jade" : "Jade")
+                let checksum = expected.enumerated().reduce(0) { $0 + ($1.offset + 1) * (Int($1.element) ?? 0) }
+                for pass in 0...5 {
+                    try autoreleasepool {
+                        context.reset()
+                        let start = CACurrentMediaTime()
+                        let books = try Self.history(context, limit: limit, preloadTags: name == "preloaded")
+                        let loaded = CACurrentMediaTime()
+                        let matches = books.filter { words.matches($0) }.map(\.id)
+                        let searched = CACurrentMediaTime()
+                        let tags = books.map(\.tags)
+                        let decoded = CACurrentMediaTime()
+                        if pass > 0 {
+                            samples[0].append((loaded - start) * 1000)
+                            samples[1].append((searched - start) * 1000)
+                            samples[2].append((decoded - start) * 1000)
+                        }
+                        XCTAssertEqual(books.map(\.id), expected)
+                        XCTAssertEqual(matches, filtered.filter { (Int($0) ?? 0) >= 6_000_000 + size - expected.count })
+                        XCTAssertTrue(tags.enumerated().allSatisfy { i, tag in
+                            tag.first?.contents.last?.text == "author\((size - i - 1) % 8)-11"
+                        })
+                    }
+                }
+                let stages = limit == nil ? ["load", "search", "allTags"] : ["load"]
+                for (i, stage) in stages.enumerated() {
+                    print("EH_PERF History \(name) \(stage) n=\(expected.count) median_ms=\(samples[i].sorted()[2])"
+                          + " samples_ms=\(samples[i]) checksum=\(checksum)")
+                }
+            }
+        }
+    }
+
+    @MainActor func testHistoryMountBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let model = try NSManagedObjectModel.managedObjectModel(forResource: CoreDataMigrationVersion.current().rawValue)
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        let store = try coordinator.addPersistentStore(
+            ofType: NSSQLiteStoreType, configurationName: nil, at: directory.appendingPathComponent("History.sqlite")
+        )
+        defer { try? coordinator.remove(store) }
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        let count = 384
+        try await context.perform { try Self.populateHistory(context, count: count) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func collection(_ view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView, list.bounds.height > 180, !list.visibleCells.isEmpty {
+                return list
+            }
+            for child in view.subviews {
+                if let found = collection(child) { return found }
+            }
+            return nil
+        }
+        for (mode, tags) in [(ListDisplayMode.covers, false), (.waterfall, false), (.waterfall, true), (.detail, true)] {
+            var setting = Setting()
+            setting.listDisplayMode = mode
+            setting.showsTagsInList = tags
+            var samples = [Double]()
+            var fetch = [Double]()
+            for pass in 0...5 {
+                let start = CACurrentMediaTime()
+                #if PERF_BASELINE
+                let preload = mode == .waterfall && tags
+                #else
+                let preload = setting.preloadsHistoryTags
+                #endif
+                let books = try await context.perform {
+                    context.reset()
+                    return try Self.history(context, preloadTags: preload)
+                }
+                let loaded = CACurrentMediaTime()
+                let host = UIHostingController(rootView: GenericList(
+                    galleries: books, setting: setting, pageNumber: nil, loadingState: .idle, footerLoadingState: .idle
+                ))
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                window.layoutIfNeeded()
+                while collection(host.view) == nil && CACurrentMediaTime() - start < 10 {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                let list = try XCTUnwrap(collection(host.view))
+                let ready = CACurrentMediaTime()
+                XCTAssertEqual(books.first?.id, "6000383")
+                XCTAssertEqual((0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) }, count)
+                XCTAssertTrue(list.indexPathsForVisibleItems.contains { $0.item == 0 })
+                if pass > 0 {
+                    samples.append((ready - start) * 1000)
+                    fetch.append((loaded - start) * 1000)
+                }
+                window.rootViewController = nil
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            for (stage, values) in [("read", fetch), ("mount", samples)] {
+                print("EH_PERF HistoryUI \(mode) tags=\(tags) \(stage) n=\(count) median_ms=\(values.sorted()[2])"
+                      + " samples_ms=\(values)")
+            }
+        }
+    }
 
     @MainActor func testBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")

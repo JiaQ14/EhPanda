@@ -1339,7 +1339,7 @@ private struct WaterfallSettingSignature: Equatable {
 private struct GalleryRenderSignature: Equatable {
     let title: String
     let rating: Float
-    let tags: [GalleryTag]
+    let tags: GalleryTags
     let category: Category
     let uploader: String?
     let pageCount: Int
@@ -1349,7 +1349,7 @@ private struct GalleryRenderSignature: Equatable {
     init(gallery: Gallery) {
         title = gallery.title
         rating = gallery.rating
-        tags = gallery.tags
+        tags = gallery.tagSnapshot
         category = gallery.category
         uploader = gallery.uploader
         pageCount = gallery.pageCount
