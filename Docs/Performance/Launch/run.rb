@@ -34,6 +34,8 @@ end
 
 %w[small large].each do |profile|
   env = { 'SIMCTL_CHILD_EH_CASE' => SecureRandom.uuid, 'SIMCTL_CHILD_EH_PROFILE' => profile }
+  legacy = variant == 'downloads' && ENV['EH_LEGACY_INDEX'] == '1'
+  env['SIMCTL_CHILD_EH_LEGACY_INDEX'] = '1' if legacy
   puts launch(sim, bundle, env.merge('SIMCTL_CHILD_EH_SEED' => '1'))
   rows = []
   (0..runs).each do |index|
@@ -56,6 +58,12 @@ end
         data['localFrame'] >= [data['localShelf'], data['localCover']].max
       raise 'Invalid library fixture' unless data.values_at('localCount', 'localPages') ==
         (profile == 'large' ? [256, 48] : [16, 8]) && data['localUpdates'] >= 1 && data['indexBytes'] > 0
+      if legacy
+        raise 'Expected an upgraded old index' unless data['diskSchema'] == 2 &&
+          data['rescans'] == (index.zero? ? data['localCount'] : 0)
+      elsif data['diskSchema'] == 2
+        raise 'Unchanged downloads should reuse the index' unless data['rescans'].zero?
+      end
     end
     raise 'Unexpected event order' unless 0 < data['app'] && data['app'] <= data['delegate'] &&
           data['reading'] >= data['db'] && data['shelf'] >= data['reading'] &&

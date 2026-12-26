@@ -1080,7 +1080,9 @@ struct GalleryCacheLibraryIndex: Codable, Equatable {
         var item: GalleryCacheItem
     }
 
-    static let currentSchemaVersion = 1
+    // v2 stores Date's native reference interval. Converting to Unix seconds
+    // rounded file timestamps, making unchanged directories look edited.
+    static let currentSchemaVersion = 2
 
     let schemaVersion: Int
     var directories: [String: DirectoryEntry]
@@ -1095,8 +1097,14 @@ struct GalleryCacheLibraryIndexStore {
     let fileURL: URL
     let maximumByteCount: Int
 
+    private struct Header: Decodable {
+        let schemaVersion: Int
+    }
+
     func load() -> GalleryCacheLibraryIndex? {
-        guard let values = try? fileURL.resourceValues(
+        var url = fileURL
+        url.removeAllCachedResourceValues()
+        guard let values = try? url.resourceValues(
             forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
         ),
               values.isRegularFile == true,
@@ -1104,21 +1112,24 @@ struct GalleryCacheLibraryIndexStore {
               let fileSize = values.fileSize,
               fileSize > 0,
               fileSize <= maximumByteCount,
-              let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe)
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              data.count == fileSize
         else { return nil }
 
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .secondsSince1970
-        guard let index = try? decoder.decode(GalleryCacheLibraryIndex.self, from: data),
-              index.schemaVersion == GalleryCacheLibraryIndex.currentSchemaVersion
-        else { return nil }
-        return index
+        guard let header = try? decoder.decode(Header.self, from: data) else { return nil }
+        switch header.schemaVersion {
+        case 1: decoder.dateDecodingStrategy = .secondsSince1970
+        case GalleryCacheLibraryIndex.currentSchemaVersion: decoder.dateDecodingStrategy = .deferredToDate
+        default: return nil
+        }
+        return try? decoder.decode(GalleryCacheLibraryIndex.self, from: data)
     }
 
     func save(_ index: GalleryCacheLibraryIndex) throws {
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .secondsSince1970
-        let data = try encoder.encode(index)
+        encoder.dateEncodingStrategy = .deferredToDate
+        let data = try encoder.encode(GalleryCacheLibraryIndex(directories: index.directories))
         guard data.count <= maximumByteCount else {
             throw GalleryCacheManagerError.invalidMetadata
         }
@@ -1811,7 +1822,7 @@ actor GalleryCacheManager {
               ).load()
         else { return }
 
-        var isCanonical = true
+        var isCanonical = index.schemaVersion == GalleryCacheLibraryIndex.currentSchemaVersion
         indexedDirectories = index.directories.reduce(into: [:]) { result, element in
             let (folderName, entry) = element
             guard Set(entry.item.pageFiles.values).count == entry.item.pageFiles.count,
@@ -1824,6 +1835,11 @@ actor GalleryCacheManager {
                 fingerprint: entry.fingerprint,
                 item: item
             )
+        }
+        // Display legacy entries immediately, but never trust their rounded
+        // fingerprints for reuse. A successful reconciliation upgrades them.
+        if index.schemaVersion == 1 {
+            deferredManualGIDs.formUnion(indexedDirectories.values.lazy.map { $0.item.id })
         }
         if isCanonical && indexedDirectories.count == index.directories.count {
             persistedIndexFingerprint = GalleryCacheDirectoryFingerprint.fileFingerprint(at: fileURL)

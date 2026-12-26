@@ -327,6 +327,98 @@ final class PerfDownloadsTests: XCTestCase {
         XCTAssertEqual(b.items, [book])
         XCTAssertTrue(b.hasLoadedGroups)
     }
+
+    func testIndexRoundTripsAdjacentReferenceTimesWithoutHidingAnEdit() throws {
+        let base = 800_000_000.0
+        let first = Date(timeIntervalSinceReferenceDate: base)
+        let next = Date(timeIntervalSinceReferenceDate: base.nextUp)
+        XCTAssertNotEqual(first, next)
+        XCTAssertEqual(first.timeIntervalSince1970, next.timeIntervalSince1970)
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent("index.json")
+        let store = GalleryCacheLibraryIndexStore(fileURL: url, maximumByteCount: 1_000_000)
+        var book = makeItem(pageCount: 1, files: [1: "1.jpg"])
+        book.updatedDate = next
+        func entry(_ stamp: Date) -> GalleryCacheLibraryIndex.DirectoryEntry {
+            .init(fingerprint: .init(
+                creationDate: next, modificationDate: first,
+                manifest: .init(modificationDate: stamp, byteCount: 64),
+                jHenTaiMetadata: .init(modificationDate: next, byteCount: 64)
+            ), item: book)
+        }
+        let original = GalleryCacheLibraryIndex(directories: ["A": entry(first), "B": entry(next)])
+        try store.save(original)
+        let loaded = try XCTUnwrap(store.load())
+        XCTAssertEqual(loaded.schemaVersion, 2)
+        XCTAssertEqual(loaded, original)
+        XCTAssertNotEqual(loaded.directories["A"]?.fingerprint, loaded.directories["B"]?.fingerprint)
+        XCTAssertEqual(loaded.directories["A"]?.item.updatedDate, next)
+        XCTAssertEqual(loaded.directories["A"]?.item.gallery.postedDate, book.gallery.postedDate)
+    }
+
+    func testIndexReadsLegacyDatesAndWritesOnlyCurrentSchema() throws {
+        struct Legacy: Encodable {
+            let schemaVersion: Int
+            let directories: [String: GalleryCacheLibraryIndex.DirectoryEntry]
+        }
+        let folder = try makeFolder()
+        let url = folder.appendingPathComponent("index.json")
+        let store = GalleryCacheLibraryIndexStore(fileURL: url, maximumByteCount: 1_000_000)
+        let date = Date(timeIntervalSince1970: 1_700_100_100.125)
+        var book = makeItem(pageCount: 1, files: [1: "1.jpg"])
+        book.updatedDate = date
+        let fingerprint = GalleryCacheDirectoryFingerprint(
+            creationDate: date, modificationDate: date,
+            manifest: .init(modificationDate: date, byteCount: 64), jHenTaiMetadata: nil
+        )
+        let entry = GalleryCacheLibraryIndex.DirectoryEntry(fingerprint: fingerprint, item: book)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        try encoder.encode(Legacy(schemaVersion: 1, directories: ["Local": entry])).write(to: url)
+        let old = try XCTUnwrap(store.load())
+        XCTAssertEqual(old.schemaVersion, 1)
+        XCTAssertEqual(old.directories["Local"]?.fingerprint, fingerprint)
+        XCTAssertEqual(old.directories["Local"]?.item.updatedDate, date)
+        XCTAssertEqual(old.directories["Local"]?.item.gallery.postedDate, book.gallery.postedDate)
+        try store.save(old)
+        XCTAssertEqual(store.load(), GalleryCacheLibraryIndex(directories: ["Local": entry]))
+        try encoder.encode(Legacy(schemaVersion: 999, directories: [:])).write(to: url, options: .atomic)
+        XCTAssertNil(store.load())
+        try Data(#"{"schemaVersion":2,"directories":[]}"#.utf8).write(to: url, options: .atomic)
+        XCTAssertNil(store.load())
+    }
+
+    func testPersistedDirectoryStampMatchesLiveFilesAndRejectsUnsafeIndex() throws {
+        let folder = try makeFolder()
+        let files = FileManager.default
+        let book = makeItem(pageCount: 1, files: [1: "1.jpg"])
+        var directories = [String: GalleryCacheLibraryIndex.DirectoryEntry]()
+        for number in 0..<32 {
+            let child = folder.appendingPathComponent("book-\(number)", isDirectory: true)
+            try files.createDirectory(at: child, withIntermediateDirectories: false)
+            try writeFiles([GalleryCacheItem.manifestFileName, "1.jpg", "metadata"], in: child)
+            let fingerprint = try XCTUnwrap(GalleryCacheDirectoryFingerprint.capture(at: child))
+            directories[child.lastPathComponent] = .init(fingerprint: fingerprint, item: book)
+        }
+        let url = folder.appendingPathComponent("index.json")
+        let index = GalleryCacheLibraryIndex(directories: directories)
+        let store = GalleryCacheLibraryIndexStore(fileURL: url, maximumByteCount: 1_000_000)
+        try store.save(index)
+        let loaded = try XCTUnwrap(store.load())
+        XCTAssertEqual(loaded, index)
+        for (name, entry) in loaded.directories {
+            let child = folder.appendingPathComponent(name, isDirectory: true)
+            XCTAssertEqual(GalleryCacheDirectoryFingerprint.capture(at: child), entry.fingerprint)
+        }
+        let limited = GalleryCacheLibraryIndexStore(fileURL: url, maximumByteCount: 32)
+        XCTAssertNil(limited.load())
+        XCTAssertThrowsError(try limited.save(index))
+        XCTAssertEqual(store.load(), index)
+        let moved = folder.appendingPathComponent("moved.json")
+        try files.moveItem(at: url, to: moved)
+        try files.createSymbolicLink(at: url, withDestinationURL: moved)
+        XCTAssertNil(store.load())
+    }
     #endif
 
     #if targetEnvironment(simulator)

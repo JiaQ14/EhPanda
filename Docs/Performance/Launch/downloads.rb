@@ -24,6 +24,9 @@ inject(app, 'values["maxGap"] = gap * 1000', <<~'SWIFT'.strip)
   values["rescans"] = Double(LocalLaunchClock.shared.rescans)
   guard let diskIndex = try? Data(contentsOf: Self.localIndex, options: .mappedIfSafe) else { exit(2) }
   values["indexBytes"] = Double(diskIndex.count)
+  struct IndexHeader: Decodable { let schemaVersion: Int }
+  guard let header = try? JSONDecoder().decode(IndexHeader.self, from: diskIndex) else { exit(2) }
+  values["diskSchema"] = Double(header.schemaVersion)
 SWIFT
 inject(app, 'private var samples = 0', "private var samples = 0\n    private var localUpdates = 0")
 inject('View/Home/HomeView.swift', 'precondition(layout.visible == [.resume])',
