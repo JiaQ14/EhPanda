@@ -18,6 +18,7 @@ bundle = 'dev.ehpanda'
 variant = ENV['EH_PHASES'] == '1' ? 'phases' : 'launch'
 variant = 'loading' if ENV['EH_LOADING'] == '1'
 variant = 'downloads' if ENV['EH_DOWNLOADS'] == '1'
+variant = 'shelf' if ENV['EH_SHELF'] == '1'
 app = File.join(root, "dd-#{variant}-#{revision}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
 raise 'Missing simulator build' unless File.file?(File.join(app, 'EhPanda'))
 raise 'Cannot install simulator build' unless system('xcrun', 'simctl', 'install', sim, app)
@@ -34,6 +35,11 @@ end
 
 %w[small large].each do |profile|
   env = { 'SIMCTL_CHILD_EH_CASE' => SecureRandom.uuid, 'SIMCTL_CHILD_EH_PROFILE' => profile }
+  if variant == 'shelf'
+    mode = ENV.fetch('EH_ROW')
+    raise 'Unknown shelf experiment' unless %w[eager plain lazy].include?(mode)
+    env['SIMCTL_CHILD_EH_ROW'] = mode
+  end
   legacy = ENV['EH_LEGACY_INDEX'] if variant == 'downloads'
   raise 'Invalid legacy schema' if legacy && !%w[1 2].include?(legacy)
   partial = variant == 'downloads' && ENV['EH_PARTIAL_INDEX'] == '1'
@@ -45,7 +51,7 @@ end
     line = launch(sim, bundle, env)
     data = JSON.parse(line.split(' ', 2).last)
     expected = %w[app init delegate dbStart db reading scene cleanupStart clean settings shelf firstTick frame peakMiB maxGap]
-    unless variant == 'launch'
+    unless %w[launch shelf].include?(variant)
       expected += %w[intents bootstrap finish stateStart stateEnd migration migrationAppeared tabs home
                      recentStart recentEnd module sceneSent envStart envFetch envEnd envAction]
     end
@@ -54,6 +60,14 @@ end
                      localShelf localCover localFrame localCount localPages localUpdates indexBytes]
     end
     raise "Missing stages #{expected - data.keys}" unless (expected - data.keys).empty?
+    if variant == 'shelf'
+      unique, total, initial = data.values_at('uniqueCards', 'cardBodies', 'initialCards')
+      raise 'Incorrect mode' unless data['rowMode'] == %w[eager plain lazy].index(mode)
+      raise 'Invalid card counts' unless (1..12).cover?(initial) && (initial..12).cover?(unique) && total >= unique
+      raise 'Missing shelf identities' unless mode == 'lazy' || unique == 12
+      raise 'Unexpected preview store' unless data.fetch('previewStores').zero?
+      raise 'Invalid menu count' unless mode == 'plain' ? data.fetch('menuBodies').zero? : data.fetch('menuBodies') >= unique
+    end
     if variant == 'downloads'
       ordered = data.values_at('indexStart', 'indexDecoded', 'indexValid', 'indexReady', 'scanStart', 'scanEnd')
       raise 'Invalid library event order' unless ordered == ordered.sort &&

@@ -10,6 +10,7 @@ revision = ARGV.fetch(0)
 variant = ENV['EH_PHASES'] == '1' ? 'phases' : 'launch'
 variant = 'loading' if ENV['EH_LOADING'] == '1'
 variant = 'downloads' if ENV['EH_DOWNLOADS'] == '1'
+variant = 'shelf' if ENV['EH_SHELF'] == '1'
 raise 'Expected a local commit' unless /\A[0-9a-f]{8,40}\z/.match?(revision)
 checkout = Dir.mktmpdir("launch-#{revision}-", root)
 puts "LAUNCH_CHECKOUT=#{checkout}"
@@ -74,7 +75,8 @@ Dir.chdir(File.join(checkout, 'EhPanda')) do
   SWIFT
   inject('Network/Request.swift', 'await publisher.receive(on: DispatchQueue.main).async()',
          'fatalError("The offline launch fixture must not issue any requests")')
-  require_relative 'phases' unless variant == 'launch'
+  require_relative 'phases' unless %w[launch shelf].include?(variant)
+  require_relative 'shelf' if variant == 'shelf'
   require_relative 'downloads' if variant == 'downloads'
 end
 exec('xcodebuild', '-project', File.join(checkout, 'EhPanda.xcodeproj'), '-scheme', 'EhPanda',

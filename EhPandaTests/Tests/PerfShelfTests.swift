@@ -109,6 +109,75 @@ final class PerfShelfTests: XCTestCase {
     }
 
     #if targetEnvironment(simulator)
+    @MainActor func testHomeShelfFitsLastTitleAndKeepsScrollExtent() async throws {
+        let scene = try await performanceWindowScene()
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let menu = GalleryContextMenuConfiguration.standard(
+            user: .init(), setting: Setting(), blurRadius: 0, tagTranslator: .init()
+        )
+        var books = try makeBooks(12).map(\.gallery)
+        for i in books.indices { books[i].title = "A" }
+        books[11].title = String(repeating: "Long title ", count: 12)
+        books[11].pageCount = 12_345
+        func strip(in view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView, scroll.contentSize.width > 1_300 { return scroll }
+            for child in view.subviews {
+                if let scroll = strip(in: child) { return scroll }
+            }
+            return nil
+        }
+        for section in [HomeSectionType.resume, .downloads] {
+            for size in [DynamicTypeSize.large, .accessibility2] {
+                func height(of book: Gallery) -> CGFloat {
+                    let label = ShelfBook(gallery: book, local: nil, progress: section == .resume)
+                        .frame(width: 116)
+                        .dynamicTypeSize(size)
+                    return UIHostingController(rootView: label)
+                        .sizeThatFits(in: CGSize(width: 116, height: 1_000)).height
+                }
+                let first = height(of: books[0]), last = height(of: books[11])
+                XCTAssertGreaterThan(last, first)
+                let host = UIHostingController(rootView: ScrollView {
+                    LazyVStack {
+                        HomeShelf(section: section, galleries: books, downloads: [:], showAll: { }, open: { _ in })
+                    }
+                }
+                .dynamicTypeSize(size)
+                .environment(\.galleryContextMenuConfiguration, menu))
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                window.layoutIfNeeded()
+                for _ in 0..<60 where strip(in: host.view) == nil {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let row = try XCTUnwrap(strip(in: host.view))
+                let width = row.contentSize.width
+                let initial = row.bounds.height
+                let start = -row.adjustedContentInset.left
+                let end = width - row.bounds.width + row.adjustedContentInset.right
+                XCTAssertGreaterThan(end, start)
+                for target in [end, start] {
+                    row.setContentOffset(CGPoint(x: target, y: 0), animated: false)
+                    try await Task.sleep(for: .milliseconds(200))
+                    host.view.layoutIfNeeded()
+                    XCTAssertEqual(row.contentOffset.x, target, accuracy: 2)
+                    XCTAssertEqual(row.contentSize.width, width, accuracy: 2)
+                    XCTAssertEqual(row.bounds.height, initial, accuracy: 2)
+                    XCTAssertGreaterThanOrEqual(row.bounds.height + 2, last)
+                }
+                print("EH_PERF ShelfExtent section=\(section) size=\(size) width=\(width) "
+                    + "height=\(initial) first=\(first) last=\(last)")
+                window.rootViewController = nil
+            }
+        }
+    }
+
     @MainActor func testHomeReplacesRenderedCoverAtTheSameURL() async throws {
         try await verifyReplacement(showAll: false)
     }

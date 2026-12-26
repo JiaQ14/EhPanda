@@ -36,6 +36,16 @@ samples = CSV.read(source, headers: true).map do |row|
   if fields.key?('gapStart')
     raise 'Invalid gap' unless (fields.fetch('maxGap') - duration(fields, 'gapEnd-gapStart')).abs <= 0.002
   end
+  if fields['rowMode']
+    mode = fields.fetch('series')
+    raise 'Unknown shelf experiment' unless %w[eager plain lazy].index(mode) == fields['rowMode']
+    first, unique, total = fields.values_at('initialCards', 'uniqueCards', 'cardBodies')
+    raise 'Invalid shelf counts' unless (1..12).cover?(first) && (first..12).cover?(unique) && total >= unique
+    raise 'Missing shelf identities' unless mode == 'lazy' || unique == 12
+    raise 'Unexpected preview store' unless fields.fetch('previewStores').zero?
+    menus = fields.fetch('menuBodies')
+    raise 'Unexpected menu count' unless mode == 'plain' ? menus.zero? : menus >= unique
+  end
   if fields['prepareStart']
     ordered = fields.values_at('db', 'prepareStart', 'prepareEnd', 'reading', 'consumeStart', 'consumeEnd', 'envStart')
     raise 'Invalid preparation order' unless ordered.none?(&:nil?) && ordered == ordered.sort
@@ -105,13 +115,14 @@ optional = %w[prepareEnd-prepareStart reading-prepareEnd consumeEnd-consumeStart
               localFrame-app localFrame scanEnd-scanStart scanEnd-settings scanEnd-localFrame
               bothReady bothReady-app bothReady-settings bothReady-localFrame
               localUpdates rescans indexBytes pausedCount indexWrites writeEnd-writeStart
-              secondState-scanEnd localCover-secondState downloadPasses resumePasses downloadCards resumeCards].select do |expr|
+              secondState-scanEnd localCover-secondState downloadPasses resumePasses downloadCards resumeCards
+              initialCards uniqueCards cardBodies menuBodies previewStores].select do |expr|
   samples.any? { |row| expr.split('-').all? { |field| row[field] } }
 end
 puts CSV.generate_line(%w[series revision size n cleanupAfterFrame] + metrics + phases + optional)
 samples.reject { |r| r['i'].zero? }.group_by { |s| s.values_at('series', 'rev', 'size') }.each do |key, rows|
   values = (metrics + phases + optional).map do |expr|
-    next if key.first == 'control' && phases.include?(expr)
+    next if (key.first == 'control' || rows.first['rowMode']) && phases.include?(expr)
     next if optional.include?(expr) && rows.any? { |row| expr.split('-').any? { |field| row[field].nil? } }
     median(rows.map { |row| duration(row, expr) }).round(3)
   end
