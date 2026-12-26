@@ -48,6 +48,8 @@ if [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testReaderSnapshotBenchmark")
         elif [[ $name == PerfGridTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testUnchangedGridUpdateBenchmark")
+        elif [[ $name == PerfReaderPixelsTests ]]; then
+            tests+=("-only-testing:EhPandaTests/$name/testManagerBenchmark")
         elif [[ $name == PerfDatabaseTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testHistoryBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testHistoryMountBenchmark")

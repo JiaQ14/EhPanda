@@ -34,6 +34,7 @@
 		DB1810022F0000010000000B /* PerfMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F0000010000000B /* PerfMigrationTests.swift */; };
 		DB1810022F00000100000008 /* PerfIndexesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000008 /* PerfIndexesTests.swift */; };
 		DB1810022F00000100000009 /* PerfReadingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000009 /* PerfReadingTests.swift */; };
+		DB1810022F0000010000000C /* PerfReaderPixelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F0000010000000C /* PerfReaderPixelsTests.swift */; };
 		DB1810022F0000010000000A /* PerfAppEnvTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F0000010000000A /* PerfAppEnvTests.swift */; };
 		DB1810022F00000100000001 /* PerfDatabaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000001 /* PerfDatabaseTests.swift */; };
 		DB1810022F00000100000002 /* PerfDownloadsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000002 /* PerfDownloadsTests.swift */; };
@@ -531,6 +532,7 @@
 		DB1810012F0000010000000B /* PerfMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfMigrationTests.swift; sourceTree = "<group>"; };
 		DB1810012F00000100000008 /* PerfIndexesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfIndexesTests.swift; sourceTree = "<group>"; };
 		DB1810012F00000100000009 /* PerfReadingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfReadingTests.swift; sourceTree = "<group>"; };
+		DB1810012F0000010000000C /* PerfReaderPixelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfReaderPixelsTests.swift; sourceTree = "<group>"; };
 		DB1810012F0000010000000A /* PerfAppEnvTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfAppEnvTests.swift; sourceTree = "<group>"; };
 		DB1810012F00000100000001 /* PerfDatabaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfDatabaseTests.swift; sourceTree = "<group>"; };
 		DB1810012F00000100000002 /* PerfDownloadsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfDownloadsTests.swift; sourceTree = "<group>"; };
@@ -1205,6 +1207,7 @@
 				DB1810012F0000010000000B /* PerfMigrationTests.swift */,
 				DB1810012F00000100000008 /* PerfIndexesTests.swift */,
 				DB1810012F00000100000009 /* PerfReadingTests.swift */,
+				DB1810012F0000010000000C /* PerfReaderPixelsTests.swift */,
 				DB1810012F0000010000000A /* PerfAppEnvTests.swift */,
 				DB1810012F00000100000001 /* PerfDatabaseTests.swift */,
 				DB1810012F00000100000002 /* PerfDownloadsTests.swift */,
@@ -2192,6 +2195,7 @@
 				DB1810022F0000010000000B /* PerfMigrationTests.swift in Sources */,
 				DB1810022F00000100000008 /* PerfIndexesTests.swift in Sources */,
 				DB1810022F00000100000009 /* PerfReadingTests.swift in Sources */,
+				DB1810022F0000010000000C /* PerfReaderPixelsTests.swift in Sources */,
 				DB1810022F0000010000000A /* PerfAppEnvTests.swift in Sources */,
 				DB1810022F00000100000001 /* PerfDatabaseTests.swift in Sources */,
 				DB1810022F00000100000002 /* PerfDownloadsTests.swift in Sources */,

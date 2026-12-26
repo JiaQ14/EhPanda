@@ -127,12 +127,43 @@ struct ReaderImageProcessor: ImageProcessor {
                 options: options
             )
         }
-        let image = DownsamplingImageProcessor(size: targetPixelSize).process(item: item, options: options)
+        let image = cachedThumbnail(item, scale: options.scaleFactor)
+            ?? DownsamplingImageProcessor(size: targetPixelSize).process(item: item, options: options)
         guard crop != .off, let image, let raw = image.cgImage, image.imageOrientation == .up,
               let bounds = Self.contentRect(raw, mode: crop, sourceKey: sourceKey),
               let cropped = raw.cropping(to: bounds)
         else { return image }
         return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+    }
+
+    // The Kingfisher downsampler re-encodes .image inputs as full-size PNGs before decoding them.
+    private func cachedThumbnail(_ item: ImageProcessItem, scale: CGFloat) -> UIImage? {
+        guard case .image(let image) = item, image.imageOrientation == .up,
+              let raw = image.cgImage, raw.bitsPerComponent == 8,
+              let space = raw.colorSpace, space.model == .rgb,
+              image.kf.frameSource == nil, image.images == nil else { return nil }
+        let limit = targetPixelSize.maximumDimension * scale
+        guard limit.isFinite, limit >= 1, limit == limit.rounded() else { return nil }
+        let longest = CGFloat(max(raw.width, raw.height))
+        if longest <= limit {
+            guard let ready = image.preparingForDisplay()?.cgImage else { return nil }
+            return UIImage(cgImage: ready, scale: scale, orientation: .up)
+        }
+        // Keep ImageIO's subsampling and tie-breaking for 2:1 or greater reductions and half pixels.
+        guard longest < 2 * limit else { return nil }
+        let short = CGFloat(min(raw.width, raw.height)) * limit / longest
+        guard abs(short - short.rounded()) < 0.5 else { return nil }
+        let width = raw.width >= raw.height ? Int(limit) : Int(short.rounded())
+        let height = raw.height >= raw.width ? Int(limit) : Int(short.rounded())
+        guard width > 0, height > 0, let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.setBlendMode(.copy)
+        context.draw(raw, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let thumbnail = context.makeImage() else { return nil }
+        return UIImage(cgImage: thumbnail, scale: scale, orientation: .up)
     }
 
     // Keep the 224-point edge measurements (including no-crop results) across rotations and resizes.
