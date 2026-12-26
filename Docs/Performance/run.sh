@@ -10,7 +10,7 @@ case "$variant" in
     new) project="EhPanda.xcodeproj"; dd="$PERF_ROOT/ddnew"; flags=();;
     *) echo "Expected base or new, then build, test or measure, then optional XCTest classes." >&2; exit 2;;
 esac
-action=${2:?Expected build, test or measure}
+action=${2:?Expected build, test, measure or restart}
 shift 2
 destination=(-destination "platform=iOS Simulator,id=$PERF_SIM" -parallel-testing-enabled NO)
 case "$action" in
@@ -21,6 +21,12 @@ case "$action" in
             ${flags[@]+"${flags[@]}"} build-for-testing
         ;;
     test|measure) ;;
+    restart)
+        if [[ $variant != new || $# != 0 ]]; then
+            echo "Use new restart on an empty, dedicated simulator." >&2
+            exit 2
+        fi
+        ;;
     *) echo "Invalid action: $action" >&2; exit 2;;
 esac
 products="$dd/Build/Products"
@@ -33,7 +39,11 @@ if [[ -z $run ]]; then
     exit 1
 fi
 tests=()
-if [[ $action == measure ]]; then
+if [[ $action == restart ]]; then
+    plutil -replace EhPandaTests.EnvironmentVariables.EH_INDEX_RESTART -string 1 -o "$products/Restart.xctestrun" "$run"
+    run="$products/Restart.xctestrun"
+    tests+=("-only-testing:EhPandaTests/PerfDownloadsTests/testFreshManagerRecoversMissingPageSourcesBeforeResume")
+elif [[ $action == measure ]]; then
     if (( $# == 0 )); then
         echo "Specify benchmark classes, e.g. PerfShelfTests PerfGridTests." >&2
         exit 2

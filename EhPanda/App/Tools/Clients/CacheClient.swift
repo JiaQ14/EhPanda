@@ -1828,18 +1828,22 @@ actor GalleryCacheManager {
             guard Set(entry.item.pageFiles.values).count == entry.item.pageFiles.count,
                   let item = normalizedIndexedItem(entry.item, folderName: folderName)
             else { return }
-            if item != entry.item || !item.remoteImageURLs.isEmpty || !item.originalImageURLs.isEmpty {
+            let needsRepair = item != entry.item || !item.remoteImageURLs.isEmpty || !item.originalImageURLs.isEmpty
+            if needsRepair {
                 isCanonical = false
+            }
+            // The index deliberately omits download sources. Reconcile these
+            // summaries from the manifest before a resume can overwrite it.
+            // Legacy timestamps are rounded and cannot establish a clean hit.
+            if index.schemaVersion == 1 || needsRepair || item.status != .completed
+                || item.pageFiles.count != item.pageCount || item.directoryIdentifier == nil
+                || item.pageIdentifiers?.count != item.pageCount {
+                deferredManualGIDs.insert(item.id)
             }
             result[folderName] = .init(
                 fingerprint: entry.fingerprint,
                 item: item
             )
-        }
-        // Display legacy entries immediately, but never trust their rounded
-        // fingerprints for reuse. A successful reconciliation upgrades them.
-        if index.schemaVersion == 1 {
-            deferredManualGIDs.formUnion(indexedDirectories.values.lazy.map { $0.item.id })
         }
         if isCanonical && indexedDirectories.count == index.directories.count {
             persistedIndexFingerprint = GalleryCacheDirectoryFingerprint.fileFingerprint(at: fileURL)

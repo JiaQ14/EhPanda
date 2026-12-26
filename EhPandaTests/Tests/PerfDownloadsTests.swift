@@ -681,6 +681,60 @@ final class PerfDownloadsTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    func testFreshManagerRecoversMissingPageSourcesBeforeResume() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_INDEX_RESTART"] == "1")
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library and a fresh test host")
+        let indexURL = try XCTUnwrap(FileUtil.galleryCacheLibraryIndexURL)
+        let store = GalleryCacheLibraryIndexStore(fileURL: indexURL, maximumByteCount: 1_000_000)
+        if files.fileExists(atPath: indexURL.path) {
+            try XCTSkipUnless(store.load()?.directories.isEmpty == true, "Requires an empty simulator index")
+        }
+        let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        try writeFiles(["1.jpg"], in: folder)
+        var item = makeItem(pageCount: 2, files: [1: "1.jpg"])
+        item.folderName = folder.lastPathComponent
+        item.directoryIdentifier = UUID()
+        item.pageIdentifiers = [1: UUID()]
+        item.resumeOnLaunch = false
+        item.remoteImageURLs = [2: try XCTUnwrap(URL(string: "https://example.invalid/direct/2"))]
+        item.originalImageURLs = [2: try XCTUnwrap(URL(string: "https://example.invalid/original/2"))]
+        try manifestData(item).write(to: folder.appendingPathComponent(GalleryCacheItem.manifestFileName))
+        let fingerprint = try XCTUnwrap(GalleryCacheDirectoryFingerprint.capture(at: folder))
+        var summary = item
+        summary.remoteImageURLs.removeAll()
+        summary.originalImageURLs.removeAll()
+        try store.save(.init(directories: [item.folderName: .init(fingerprint: fingerprint, item: summary)]))
+
+        // First access must read the actual on-disk index in a new host process.
+        let manager = GalleryCacheManager.shared
+        let initial = await manager.item(gid: item.id)
+        XCTAssertEqual(initial, summary)
+        let wifi = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
+        let operation = await manager.resume(gid: item.id, options: wifi)
+        XCTAssertNotNil(operation)
+        let queued = await manager.item(gid: item.id)
+        XCTAssertEqual(queued?.remoteImageURLs, item.remoteImageURLs)
+        XCTAssertEqual(queued?.originalImageURLs, item.originalImageURLs)
+        XCTAssertEqual(queued?.pageIdentifiers, item.pageIdentifiers)
+        // Deliberately never activate the operation or make a network request.
+        _ = await manager.pause(gid: item.id)
+        let paused = try XCTUnwrap(manager.decodedCacheItem(from: folder))
+        XCTAssertEqual(paused.remoteImageURLs, item.remoteImageURLs)
+        XCTAssertEqual(paused.originalImageURLs, item.originalImageURLs)
+        XCTAssertFalse(paused.shouldRestore)
+        _ = await manager.refresh(manual: true)
+        let saved = try XCTUnwrap(store.load()?.directories[item.folderName])
+        XCTAssertTrue(saved.item.remoteImageURLs.isEmpty)
+        XCTAssertTrue(saved.item.originalImageURLs.isEmpty)
+        try files.removeItem(at: folder)
+        _ = await manager.refresh(manual: true)
+    }
+
     func testReusedIndexPreservesRepairsAndRejectsReplacedDirectoryLink() async throws {
         let manager = GalleryCacheManager.shared
         let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
