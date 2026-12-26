@@ -13,11 +13,22 @@
 3. 10:47–10:53 [第一组数据](Results-01.md)：混合数据库写入 56.88×，书库 500 本首行 1.76–3.84×。下载完整清单仅 1.05×。7 组计时和 19 项定向功能回归通过。按模块看每组表内链接，含原理、成本、失效和正确性边界。
 4. 10:54–10:58 [第二组数据](Results-02.md)：首页候选选择约 11.7×，大词库配置减少约 26.54 ms；完整列表和缺失补齐需改进。[索引原型](Index-prototype.md)测得：新库四项生效，旧库仅改索引时没有任何一项生效。该组仅实验，不计入生产加速。
 5. 10:57–11:03 最新 Release 全量：295 项中通过 281，跳过 12（10 项计时、2 项 iPad），失败 2 项共 31 处断言。原版 6bd2285d 在相同 iOS 27.0 (24A5380i) 模拟器单独重跑相同两项，也失败（26 处断言）：ReadingLibraryTests/testLibraryTitleFollowsScrolling、WaterfallLayoutTests/testRootTitlesAfterScrollingAndSwitchingTabs。出现首屏标题已缩至 17 pt、栏高 108 pt，无法继续收缩；并非新用例失败，但不能据此排除时序回归。保留原断言，比较 26.5、iPad 及更多轮次。另有系统 UIHostingController 的 _UIReparentingView 警告。
-6. 接续：验证并改进详情列表可见行/分页、继续阅读回退、Model 8 升级和首次启动兼容性。测首页、缓存恢复、启动首个可交互画面；评估阅读器翻页/预加载、长列表滚动、进度写入。多窗口及大标题/筛选/收藏刷新行为必须保留。
+6. 11:03–11:06 使用同一修改版 4fff0302 的 Release 产物：iPhone 17 Pro 26.5 上上述 2 项均通过；iPad mini (A17 Pro) 26.5 上上述 2 项和 testLibraryResizingOnIPad、testIPadNativeTabPlacementAndSidebarCatalog 共 4 项均通过。27.0 与 26.5 行为不同，不能假定另一台设备也会通过。
+7. 11:06–11:12 [Model 8](Migration.md) 已独立提交 dd40fa81。实际模拟器逐版本迁移、物理索引、异常保护及耗时核验通过。**不在有个人数据的设备运行此分支；升级后无法直接用生产版打开旧测试容器。** 不把本分支回退覆盖到同一个日用库。新库和旧库的时间、磁盘占用及风险分开记录。
+8. 11:12–11:19 [第三组](Results-03.md) 详情列表首屏 726 → 125 ms，补齐 64 个缺失 ID 后的首页候选选择仍有约 10×；完整继续阅读列表慢 2–6%，需改进。iPad mini 27 的 4 项布局、4 项迁移、2 项书库正确性均通过（另跳过 2 项计时）。iPhone 27.0 详情搜索 3 个用例独立运行时 2 项通过，首项 testDetailListSearchPreservesItemGeometry 无法取得搜索框焦点；基线同序重跑同一用例也在 641、642、644、647、656 行失败。全套第一轮时该项通过，不能因此放宽断言。
+
+9. 11:19–11:21 iPhone 17 Pro 26.5 新版扩大回归 13 项：10 通过（迁移 4、书库 2、根标签页标题 1、详情列表搜索 3），跳过计时 2；testLibraryTitleFollowsScrolling 的分组小幅滚动在 1053 行三次断言失败，之前单独跑两项标题通过。因此不能简单归因于 27.0。iPhone 27.0 单独补跑 5 项搜索有 4 通过，仍是上述焦点用例失败。未改动原有任何断言。
 
 ### 本机工作目录（不提交产物）
 
 专用模拟器 `EhPanda Perf 181`。构建暂存于 `/private/tmp/EhPerf181.mb7BNSWe`（base、ddbase、ddnew、Packages）。测试只对隔离模拟器操作。接续前检查分支、git status、时间和正在运行的任务，读取本文件末尾及各模块记录。不要并发启动两组计时。
+
+| 隔离设备 | PERF_SIM |
+| --- | --- |
+| iPhone 18 Pro 27.0 | 4D43C45C-B9A5-4D9A-AB17-9FA31B51EBA3 |
+| iPhone 17 Pro 26.5 | 45BDADF1-17C5-4F1F-A0EA-0F6935054E38 |
+| iPad mini A17 Pro 26.5 | FF9C2A58-0CF6-496B-AC51-C1C3F1594EC0 |
+| iPad mini A17 Pro 27.0 | AD6558D7-8434-4455-B574-9F04863B279C |
 
 ### 复现
 
@@ -34,7 +45,7 @@ git diff -U0 6bd2285d HEAD -- EhPanda.xcodeproj/project.pbxproj | awk '/^@@ / {h
 xcodebuild -resolvePackageDependencies -project EhPanda.xcodeproj -scheme EhPanda -clonedSourcePackagesDirPath "$PERF_ROOT/Packages"
 ```
 
-首次实验本机使用已有依赖目录的 APFS 副本，模拟器 `4D43C45C-B9A5-4D9A-AB17-9FA31B51EBA3`。每个构建目录只用一个 SDK。按需替换类名；test 不传类名跑全部宿主测试，measure 必须指定类名；测试进程不设置 EH_PERF 时会跳过耗时基准。
+首次实验本机使用已有依赖目录的 APFS 副本，模拟器 `4D43C45C-B9A5-4D9A-AB17-9FA31B51EBA3`。每个构建目录只用一个 SDK。按需替换类名；test 不传类名跑全部宿主测试，measure 必须指定类名；测试进程不设置 EH_PERF 时会跳过耗时基准。11:07 起 ddnew 只编译 arm64，脚本选择最近的测试产物。为复用本机 ddnew 的依赖构建产物，可在 new build 的 xcodebuild 参数中保持 ONLY_ACTIVE_ARCH=YES ARCHS=arm64。ddbase 仍是双架构，原始生产代码未动。两个构建不要同时进行。
 
 ```bash
 export PERF_ROOT=/private/tmp/EhPerf181.mb7BNSWe
@@ -45,3 +56,11 @@ bash Docs/Performance/run.sh base measure PerfShelfTests PerfGridTests
 bash Docs/Performance/run.sh new measure PerfShelfTests PerfGridTests
 bash Docs/Performance/run.sh new test
 ```
+
+## 接续优先级
+
+1. 下一轮先查完整下载清单：GalleryCacheItem.localImages(in:) 每页重复标准化和解析相同的父目录符号链接。可考虑单次读取目录的普通文件、符号链接及元数据，结合严格的文件名单分量检查；不能放松链接、父目录逃逸、大小写、隐藏文件、手工删除/改名的回退。基准为 PerfDownloadsTests；同步验证阅读器真正打开本地 300、2048 页的路径。
+2. 测带多语言标签的列表首次布局、滚动和重用。GalleryThumbnailCell.informationHeight 与单元格获取 lookup(...).1 后仍重复 parseTexts/parseImages；考虑限制内存的精确内容键，验证自定义 Markdown、图片开关、字体变化和取消任务。不要只测单个缓存命中。
+3. 查完整继续阅读列表的回退，复核是否恢复原无上限分支或更优的排序。大规模单调时间、相同时间、隐藏记录与 128 候选耗尽都应回归。关注历史、持久化启动、阅读器翻页、预取、标签筛选、进度写入。
+4. 冷启动需独立进程与合成离线夹具，宿主 XCTest 的 AppUtil.isTesting 会跳过实际启动。优先量启动到正确首屏、UI 滚动的慢帧、峰值内存，分离磁盘冷/热和网络。审查 AppDelegateReducer 的清理、首页多路请求、SettingReducer 完整环境解码，未经测量不把它们计入收益。
+5. 多窗口、标题、菜单预览、侧滑、登录和无痕必须保留。验证上述 iOS 27.0 布局和焦点差异。最终跑 26.5/27.0 完整回归和基准重测，记录实际全部结果。用户未要求远端推送、部署、发布或处理个人数据。只在独立本地分支提交，严禁把 project.pbxproj 的原有 4 组签名差异带入提交。

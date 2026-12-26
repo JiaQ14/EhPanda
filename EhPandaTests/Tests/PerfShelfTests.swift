@@ -58,6 +58,57 @@ final class PerfShelfTests: XCTestCase {
         revised.coverFileName = "../1.png"
         XCTAssertNil(revised.coverFile?.url)
     }
+
+    @MainActor func testDetailRowsAreLazyAndKeepPagination() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func collection(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView, list.bounds.height > 180 { return list }
+            for child in view.subviews {
+                if let list = collection(in: child) { return list }
+            }
+            return nil
+        }
+        var setting = Setting()
+        setting.listDisplayMode = .detail
+        let galleries = (1...500).map {
+            Gallery(gid: String($0), token: "fixture", title: "Item", rating: 4, tags: [],
+                    category: .manga, pageCount: 1, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+        }
+        let next = PageNumber(maximum: 1)
+        let cases: [(Int, PageNumber?, LoadingState, Int, Int)] = [
+            (500, nil, .idle, 500, 0), (1, next, .idle, 1, 1), (1, next, .loading, 2, 0),
+            (1, next, .failed(.parseFailed), 2, 0), (1, PageNumber(), .loading, 1, 0)
+        ]
+        for (count, page, footer, expected, calls) in cases {
+            var requested = Set<String>()
+            var fetches = 0
+            let host = UIHostingController(rootView: GenericList(
+                galleries: Array(galleries.prefix(count)), setting: setting,
+                actionsProvider: { requested.insert($0); return [] },
+                pageNumber: page, loadingState: .idle, footerLoadingState: footer,
+                fetchMoreAction: { fetches += 1 }
+            ))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            for _ in 0..<100 where requested.isEmpty || fetches < calls {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let list = try XCTUnwrap(collection(in: host.view))
+            XCTAssertEqual((0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) }, expected)
+            XCTAssertEqual(fetches, calls)
+            XCTAssertTrue(requested.contains("1"))
+            if count == 500 { XCTAssertLessThan(requested.count, 100) }
+            window.rootViewController = nil
+        }
+    }
     #endif
 
     @MainActor func testBenchmark() async throws {

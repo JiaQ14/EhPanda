@@ -15,3 +15,9 @@
 - PerfShelfTests.testCoverRemovalAndLinkAreRevalidated：同一展示对象读取后删除文件、换符号链接、非法路径、更新版本、远端回退。
 - testBenchmark：在专用模拟器创建 500 个独立目录与极小 PNG，使用真实 SwiftUI CacheView、UIKit window 和三种列表布局。数据预先置入，空 reducer 排除后台同步；计时从构建 hosting controller 到首批 UICollectionView cell 出现，每次校验数量 500、可见索引包含 0。每种先预热一遍再建五遍取中位数。结束清理本轮创建的文件和 UserDefaults suite。
 - 这是首行出现的代理指标，不是整个 App 冷启动、从磁盘构造清单、全部图像解码或滚动流畅度。数值见同目录对照表。
+
+## 第二步：详情列表的惰性构造
+
+- 仍需 413 ms 的详情列表把可选的分页行放在 ForEach 内。SwiftUI 为得知实际行数可能提前执行每个构建闭包。每行还通过 first(where:) 扫描书库找菜单状态，倒序显示时最坏会接近平方级。
+- 分页行移到循环后，保留「非空、有下一页、非空闲」条件，最后一条出现时的自动请求、失败重试入口及侧滑菜单不变。书籍直接查询 CacheReducer.State.items 已经维护的 completedIDs 集合。非书籍（任务、不完整条目）继续查实际状态，删除的 ID 不生成操作。
+- 成本：依赖 completedIDs 与 items 同步，分页控件的 SwiftUI 结构标识改变。另测 testDetailRowsAreLazyAndKeepPagination，500 本时首屏请求操作的不同 ID 不应达到 100；逐项验证空闲、加载、失败和无下一页状态的列表行数与自动请求次数。

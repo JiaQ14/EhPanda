@@ -210,44 +210,14 @@ private struct DetailList: View {
         self.translateAction = translateAction
     }
 
-    private func shouldShowFooter(gallery: Gallery) -> Bool {
-        guard let pageNumber = pageNumber else { return false }
-
-        let isLastGallery = gallery == galleries.last
-        let isPageNumberValid = pageNumber.hasNextPage()
-        let isLoadingStateIdle = footerLoadingState == .idle
-
-        return isLastGallery && isPageNumberValid && !isLoadingStateIdle
-    }
-
     var body: some View {
         List {
             ForEach(galleries) { gallery in
-                let actions = actionsProvider?(gallery.id) ?? []
-
-                GalleryDetailCell(
-                    gallery: gallery,
-                    setting: setting,
-                    presentation: presentations[gallery.id],
-                    actions: actions,
-                    translateAction: translateAction
-                )
-                .galleryContextMenu(gallery: gallery, actions: actions)
-                .onTapGesture {
-                    navigateAction?(gallery.id)
-                }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction {
-                    navigateAction?(gallery.id)
-                }
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    swipeButtons(
-                        actions.filter { $0.edge == .leading }
-                    )
-                }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    swipeButtons(
-                        actions.filter { $0.edge == .trailing }
+                // Isolate the preview's changing identity from List's row enumeration.
+                VStack(spacing: 0) {
+                    DetailRow(
+                        gallery: gallery, setting: setting, presentation: presentations[gallery.id],
+                        actionsProvider: actionsProvider, navigateAction: navigateAction, translateAction: translateAction
                     )
                 }
                 .listRowInsets(.init(
@@ -264,15 +234,14 @@ private struct DetailList: View {
                         fetchMoreAction?()
                     }
                 }
-
-                if shouldShowFooter(gallery: gallery) {
-                    FetchMoreFooter(
-                        loadingState: footerLoadingState,
-                        retryAction: fetchMoreAction
-                    )
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
+            }
+            if !galleries.isEmpty, pageNumber?.hasNextPage() == true, footerLoadingState != .idle {
+                FetchMoreFooter(
+                    loadingState: footerLoadingState,
+                    retryAction: fetchMoreAction
+                )
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
@@ -281,6 +250,46 @@ private struct DetailList: View {
         .background(Color(uiColor: .systemBackground))
         // Preserve the list behind the translucent keyboard, including its dismissal.
         .ignoresSafeArea(.all, edges: .bottom)
+    }
+}
+
+// SwiftUI can enumerate all List IDs up front. Resolve menus only for mounted rows.
+private struct DetailRow: View {
+    let gallery: Gallery
+    let setting: Setting
+    let presentation: GalleryListPresentation?
+    let actionsProvider: ((String) -> [GalleryListAction])?
+    let navigateAction: ((String) -> Void)?
+    let translateAction: ((String) -> (String, TagTranslation?))?
+
+    var body: some View {
+        let actions = actionsProvider?(gallery.id) ?? []
+
+        GalleryDetailCell(
+            gallery: gallery,
+            setting: setting,
+            presentation: presentation,
+            actions: actions,
+            translateAction: translateAction
+        )
+        .galleryContextMenu(gallery: gallery, actions: actions)
+        .onTapGesture {
+            navigateAction?(gallery.id)
+        }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            navigateAction?(gallery.id)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            swipeButtons(
+                actions.filter { $0.edge == .leading }
+            )
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            swipeButtons(
+                actions.filter { $0.edge == .trailing }
+            )
+        }
     }
 
     @ViewBuilder

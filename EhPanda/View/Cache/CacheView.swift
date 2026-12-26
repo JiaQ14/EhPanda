@@ -414,19 +414,25 @@ struct CacheView: View {
     }
 
     private func listActions(for gid: String) -> [GalleryListAction] {
-        guard let item = store.items.first(where: { $0.id == gid }) else {
+        let isBook = store.completedIDs.contains(gid)
+        let status: GalleryCacheStatus
+        if isBook {
+            status = .completed
+        } else if let item = store.items.first(where: { $0.id == gid }) {
+            status = item.status
+        } else {
             return []
         }
 
         var actions = [GalleryListAction]()
-        if item.isLibraryBook, directReading {
+        if isBook, directReading {
             actions.append(GalleryListAction(
                 title: L10n.Localizable.DetailView.ContextMenu.Button.detail,
                 systemImage: "info.circle", role: .normal, edge: .leading, tint: .accent,
                 action: { openBook(gid, in: orderedItems, directly: false) }
             ))
         }
-        if item.status.isActive {
+        if status.isActive {
             actions.append(
                 GalleryListAction(
                     title: L10n.Localizable.CacheView.Button.pause,
@@ -437,7 +443,7 @@ struct CacheView: View {
                     action: { store.send(.pause(gid)) }
                 )
             )
-        } else if !item.isLibraryBook {
+        } else if !isBook {
             actions.append(GalleryListAction(
                 title: L10n.Localizable.Beta.failedPages, systemImage: "doc.badge.arrow.up",
                 role: .normal, edge: .trailing, tint: .accent,
@@ -445,10 +451,10 @@ struct CacheView: View {
             ))
             actions.append(
                 GalleryListAction(
-                    title: item.status == .failed
+                    title: status == .failed
                         ? L10n.Localizable.CacheView.Button.retry
                         : L10n.Localizable.CacheView.Button.resume,
-                    systemImage: item.status == .failed
+                    systemImage: status == .failed
                         ? "arrow.clockwise"
                         : "play.fill",
                     role: .normal,
@@ -460,7 +466,7 @@ struct CacheView: View {
         }
 
         if store.hasLoadedGroups && !store.isSavingGroups {
-            if item.isLibraryBook, let id = store.groups.assignments[gid] {
+            if isBook, let id = store.groups.assignments[gid] {
                 actions.append(GalleryListAction(
                     title: Strings.cover, systemImage: "photo", role: .normal, edge: .leading, tint: .green,
                     action: { store.send(.mutateGroups(.cover(id, gid))) }

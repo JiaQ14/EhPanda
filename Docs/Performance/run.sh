@@ -23,12 +23,14 @@ case "$action" in
     *) echo "Invalid action: $action" >&2; exit 2;;
 esac
 products="$dd/Build/Products"
-runs=("$products"/EhPanda_iphonesimulator*.xctestrun)
-if (( ${#runs[@]} != 1 )) || [[ ! -f "${runs[0]}" ]]; then
-    echo "Build first with one Xcode/SDK in this scratch directory." >&2
+run=""
+for candidate in "$products"/EhPanda_iphonesimulator*.xctestrun; do
+    if [[ -f $candidate && ( -z $run || $candidate -nt $run ) ]]; then run=$candidate; fi
+done
+if [[ -z $run ]]; then
+    echo "Build first with the same Xcode/SDK in this scratch directory." >&2
     exit 1
 fi
-run=${runs[0]}
 tests=()
 if [[ $action == measure ]]; then
     if (( $# == 0 )); then

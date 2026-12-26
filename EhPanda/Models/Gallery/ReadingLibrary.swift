@@ -209,7 +209,7 @@ final class ReadingLibrary {
         }
     }
 
-    // Keep only the newest batch in order. Once full, most records need just one comparison.
+    // Keep a few batches in order. Once full, most records need just one comparison.
     private static func newest(_ records: [String: ReadingRecord], count: Int) -> [Recent] {
         var batch = [Recent]()
         batch.reserveCapacity(count)
@@ -228,7 +228,10 @@ final class ReadingLibrary {
     func continueReading(limit: Int? = nil) -> [Gallery] {
         var result = [Gallery]()
         func appendBatch(_ ids: [String]) -> Bool {
-            let byID = Dictionary(loadGalleries(ids).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var byID = [String: Gallery](minimumCapacity: ids.count)
+            for gallery in loadGalleries(ids) where byID[gallery.id] == nil {
+                byID[gallery.id] = gallery
+            }
             for id in ids {
                 guard let gallery = byID[id], gallery.pageCount > 0,
                       record(id).status(total: gallery.pageCount) == .reading else { continue }
@@ -242,14 +245,20 @@ final class ReadingLibrary {
         let batchSize = limit == nil ? 400 : 32
         var cutoff: Recent?
         if let limit, limit <= batchSize, snapshot.count > batchSize {
-            let batch = Self.newest(snapshot, count: batchSize)
-            guard !batch.isEmpty, !appendBatch(batch.map(\.id)), batch.count == batchSize else { return result }
-            cutoff = batch.last
+            // Look ahead in memory only. Keep the original database fetch boundaries.
+            let capacity = batchSize * 4
+            let newest = Self.newest(snapshot, count: capacity)
+            for start in stride(from: 0, to: newest.count, by: batchSize) {
+                if appendBatch(newest[start...].prefix(batchSize).map(\.id)) { return result }
+            }
+            guard newest.count == capacity else { return result }
+            cutoff = newest.last
         }
 
-        // Finished or missing galleries can exhaust the first batch. Sort the remaining
+        // Finished or missing galleries can exhaust the lookahead. Sort the remaining
         // candidates once, without rescanning the history for each subsequent batch.
         var candidates = [Recent]()
+        candidates.reserveCapacity(snapshot.count)
         for (id, record) in snapshot {
             guard let item = Recent(id, record) else { continue }
             if let cutoff, !cutoff.precedes(item) { continue }
