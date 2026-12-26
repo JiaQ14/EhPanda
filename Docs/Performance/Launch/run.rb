@@ -34,9 +34,10 @@ end
 
 %w[small large].each do |profile|
   env = { 'SIMCTL_CHILD_EH_CASE' => SecureRandom.uuid, 'SIMCTL_CHILD_EH_PROFILE' => profile }
-  legacy = variant == 'downloads' && ENV['EH_LEGACY_INDEX'] == '1'
+  legacy = ENV['EH_LEGACY_INDEX'] if variant == 'downloads'
+  raise 'Invalid legacy schema' if legacy && !%w[1 2].include?(legacy)
   partial = variant == 'downloads' && ENV['EH_PARTIAL_INDEX'] == '1'
-  env['SIMCTL_CHILD_EH_LEGACY_INDEX'] = '1' if legacy
+  env['SIMCTL_CHILD_EH_LEGACY_INDEX'] = legacy if legacy
   env['SIMCTL_CHILD_EH_PARTIAL_INDEX'] = '1' if partial
   puts launch(sim, bundle, env.merge('SIMCTL_CHILD_EH_SEED' => '1'))
   rows = []
@@ -65,9 +66,13 @@ end
         raise 'Expected restored downloads' unless data['pausedCount'] == paused && data['localUpdates'] >= 2 &&
           data.fetch('secondState') >= data.fetch('scanEnd')
       end
-      if legacy || partial || data['diskSchema'] == 2
-        raise 'Unexpected directory checks' unless data['diskSchema'] == 2 &&
-          data['rescans'] == (legacy && index.zero? ? data['localCount'] : paused)
+      if legacy || partial || data['diskSchema'] != 1
+        raise 'Unexpected directory checks' unless [2, 3].include?(data['diskSchema']) &&
+          data['rescans'] == (legacy == '1' && index.zero? ? data['localCount'] : paused)
+        if legacy == '2'
+          raise 'Expected v2 upgrade without extra rescans' unless data['diskSchema'] == 3 &&
+            data['indexWrites'] == (index.zero? ? 1 : 0)
+        end
       end
       if data.key?('indexWrites')
         raise 'Missing shelf measurements' unless data.values_at('downloadPasses', 'resumePasses', 'downloadCards',

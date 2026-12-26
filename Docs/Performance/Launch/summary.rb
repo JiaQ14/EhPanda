@@ -53,15 +53,20 @@ samples = CSV.read(source, headers: true).map do |row|
       raise 'Invalid shelf passes' unless fields.values_at('downloadPasses', 'resumePasses', 'downloadCards',
                                                            'resumeCards').all? { |n| n && n > 0 }
     end
-    if fields['series'] == 'upgrade' || fields['diskSchema'] == 2 || fields['series'].start_with?('partial')
+    modern = fields['diskSchema'] && fields['diskSchema'] != 1
+    if fields['series'] == 'upgrade' || modern || fields['series'].start_with?('partial')
       upgrading = fields['series'].end_with?('upgrade') && fields['i'].zero?
       paused = fields['series'].start_with?('partial') ? fields['localCount'] / 8 : 0
       if paused > 0
         raise 'Expected restored downloads' unless fields['pausedCount'] == paused && fields['localUpdates'] >= 2 &&
           fields.fetch('secondState') >= fields['scanEnd']
       end
-      raise 'Unexpected index reuse' unless fields['diskSchema'] == 2 &&
+      raise 'Unexpected index reuse' unless [2, 3].include?(fields['diskSchema']) &&
         fields['rescans'] == (upgrading ? fields['localCount'] : paused)
+      if fields['series'].end_with?('from-v2')
+        raise 'Expected v2 upgrade' unless fields['diskSchema'] == 3 &&
+          fields['indexWrites'] == (fields['i'].zero? ? 1 : 0)
+      end
     end
   end
   raise 'Invalid display marks' unless fields.fetch('readyMs') == [fields['shelf'], fields['settings']].max &&

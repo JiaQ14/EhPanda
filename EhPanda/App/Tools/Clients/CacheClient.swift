@@ -1095,9 +1095,67 @@ struct GalleryCacheLibraryIndex: Codable, Equatable {
         }
     }
 
-    // v2 stores Date's native reference interval. Converting to Unix seconds
-    // rounded file timestamps, making unchanged directories look edited.
-    static let currentSchemaVersion = 2
+    // Only the rebuildable index uses dense pages. The user-visible manifests
+    // keep their original dictionaries, including sparse and legacy mappings.
+    private enum StoredEntry: Codable {
+        case mapped(entry: DirectoryEntry)
+        case dense(summary: DirectoryEntry, files: [String], identifiers: Data)
+
+        init(_ entry: DirectoryEntry) {
+            let item = entry.item
+            guard GalleryCacheItem.isValidPageCount(item.pageCount),
+                  item.pageFiles.count == item.pageCount,
+                  let identifiers = item.pageIdentifiers, identifiers.count == item.pageCount
+            else { self = .mapped(entry: entry); return }
+
+            var names = [String]()
+            names.reserveCapacity(item.pageCount)
+            var bytes = Data(capacity: item.pageCount * 16)
+            for page in 1...item.pageCount {
+                guard let name = item.pageFiles[page], let identifier = identifiers[page]
+                else { self = .mapped(entry: entry); return }
+                names.append(name)
+                withUnsafeBytes(of: identifier.uuid) { bytes.append(contentsOf: $0) }
+            }
+            var summary = entry
+            summary.item.pageFiles = [:]
+            summary.item.pageIdentifiers = nil
+            self = .dense(summary: summary, files: names, identifiers: bytes)
+        }
+
+        func unpack() throws -> DirectoryEntry {
+            switch self {
+            case .mapped(let entry):
+                return entry
+            case .dense(let summary, let files, let bytes):
+                let count = summary.item.pageCount
+                guard GalleryCacheItem.isValidPageCount(count), files.count == count,
+                      bytes.count == count * 16, summary.item.pageFiles.isEmpty,
+                      summary.item.pageIdentifiers == nil
+                else { throw GalleryCacheManagerError.invalidMetadata }
+
+                var names = [Int: String](minimumCapacity: count)
+                var identifiers = [Int: UUID](minimumCapacity: count)
+                // UUID.uuid is the 16 octets in UUID order, not a native-endian integer.
+                bytes.withUnsafeBytes { raw in
+                    for offset in files.indices {
+                        names[offset + 1] = files[offset]
+                        let bytes = raw.loadUnaligned(fromByteOffset: offset * 16, as: uuid_t.self)
+                        identifiers[offset + 1] = UUID(uuid: bytes)
+                    }
+                }
+                var entry = summary
+                entry.item.pageFiles = names
+                entry.item.pageIdentifiers = identifiers
+                return entry
+            }
+        }
+    }
+
+    // v2 and later store Date's native reference interval. Converting to Unix
+    // seconds rounded file timestamps, making unchanged directories look edited.
+    static let currentSchemaVersion = 3
+    private enum CodingKeys: CodingKey { case schemaVersion, directories }
 
     let schemaVersion: Int
     var directories: [String: DirectoryEntry]
@@ -1105,6 +1163,26 @@ struct GalleryCacheLibraryIndex: Codable, Equatable {
     init(directories: [String: DirectoryEntry]) {
         schemaVersion = Self.currentSchemaVersion
         self.directories = directories
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try fields.decode(Int.self, forKey: .schemaVersion)
+        switch schemaVersion {
+        case 1, 2:
+            directories = try fields.decode([String: DirectoryEntry].self, forKey: .directories)
+        case Self.currentSchemaVersion:
+            directories = try fields.decode([String: StoredEntry].self, forKey: .directories)
+                .mapValues { try $0.unpack() }
+        default:
+            throw GalleryCacheManagerError.invalidMetadata
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(Self.currentSchemaVersion, forKey: .schemaVersion)
+        try fields.encode(directories.mapValues(StoredEntry.init), forKey: .directories)
     }
 }
 
@@ -1120,7 +1198,7 @@ struct GalleryCacheLibraryIndexStore {
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             switch try fields.decode(Int.self, forKey: .schemaVersion) {
-            case GalleryCacheLibraryIndex.currentSchemaVersion:
+            case 2, GalleryCacheLibraryIndex.currentSchemaVersion:
                 value = try GalleryCacheLibraryIndex(from: decoder)
             case 1: throw VersionError.legacy
             default: throw VersionError.unsupported
@@ -1158,7 +1236,8 @@ struct GalleryCacheLibraryIndexStore {
     func save(_ index: GalleryCacheLibraryIndex) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .deferredToDate
-        let data = try encoder.encode(GalleryCacheLibraryIndex(directories: index.directories))
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(index)
         guard data.count <= maximumByteCount else {
             throw GalleryCacheManagerError.invalidMetadata
         }

@@ -395,7 +395,7 @@ final class PerfDownloadsTests: XCTestCase {
         let original = GalleryCacheLibraryIndex(directories: ["A": entry(first), "B": entry(next)])
         try store.save(original)
         let loaded = try XCTUnwrap(store.load())
-        XCTAssertEqual(loaded.schemaVersion, 2)
+        XCTAssertEqual(loaded.schemaVersion, 3)
         XCTAssertEqual(loaded, original)
         XCTAssertNotEqual(loaded.directories["A"]?.fingerprint, loaded.directories["B"]?.fingerprint)
         XCTAssertEqual(loaded.directories["A"]?.item.updatedDate, next)
@@ -428,10 +428,104 @@ final class PerfDownloadsTests: XCTestCase {
         XCTAssertEqual(old.directories["Local"]?.item.gallery.postedDate, book.gallery.postedDate)
         try store.save(old)
         XCTAssertEqual(store.load(), GalleryCacheLibraryIndex(directories: ["Local": entry]))
+        let reference = JSONEncoder()
+        let newer = Date(timeIntervalSinceReferenceDate: 800_000_000.0.nextUp)
+        book.updatedDate = newer
+        book.pageIdentifiers = [1: UUID()]
+        let v2 = GalleryCacheLibraryIndex.DirectoryEntry(fingerprint: fingerprint, item: book)
+        try reference.encode(Legacy(schemaVersion: 2, directories: ["Local": v2])).write(to: url, options: .atomic)
+        let loaded = try XCTUnwrap(store.load())
+        XCTAssertEqual(loaded.schemaVersion, 2)
+        XCTAssertEqual(loaded.directories["Local"], v2)
+        try store.save(loaded)
+        XCTAssertEqual(store.load(), GalleryCacheLibraryIndex(directories: ["Local": v2]))
         try encoder.encode(Legacy(schemaVersion: 999, directories: [:])).write(to: url, options: .atomic)
         XCTAssertNil(store.load())
         try Data(#"{"schemaVersion":2,"directories":[]}"#.utf8).write(to: url, options: .atomic)
         XCTAssertNil(store.load())
+    }
+
+    func testIndexPreservesPageOrderArbitraryNamesSparseAndLegacyMappings() throws {
+        let url = try makeFolder().appendingPathComponent("index.json")
+        let store = GalleryCacheLibraryIndexStore(fileURL: url, maximumByteCount: 8_000_000)
+        let stamp = GalleryCacheDirectoryFingerprint(
+            creationDate: nil, modificationDate: nil, manifest: nil, jHenTaiMetadata: nil
+        )
+        let first = try XCTUnwrap(UUID(uuidString: "00010203-0405-0607-0809-0A0B0C0D0E0F"))
+        var full = makeItem(pageCount: 3, files: [3: "e\u{301}.png", 1: "猫 #1.jpg", 2: "%2F.webp"])
+        full.pageIdentifiers = [2: UUID(), 3: UUID(), 1: first]
+        var partial = full
+        partial.status = .paused
+        partial.pageFiles[2] = nil
+        partial.pageIdentifiers?[2] = nil
+        var legacy = full
+        legacy.pageIdentifiers = nil
+        var empty = full
+        empty.pageIdentifiers = [:]
+        var invalid = full
+        invalid.pageIdentifiers?[2] = nil
+        invalid.pageIdentifiers?[0] = UUID()
+        let count = GalleryCacheItem.maximumPageCount
+        var large = makeItem(pageCount: count, files: Dictionary(uniqueKeysWithValues:
+            (1...count).map { ($0, "\($0).png") }))
+        large.pageIdentifiers = large.pageFiles.mapValues { _ in UUID() }
+        let books = ["full": full, "partial": partial, "legacy": legacy, "empty": empty, "invalid": invalid, "max": large]
+        let index = GalleryCacheLibraryIndex(directories: books.mapValues { .init(fingerprint: stamp, item: $0) })
+        try store.save(index)
+        let restored = try XCTUnwrap(store.load())
+        XCTAssertEqual(restored, index)
+        let name = try XCTUnwrap(restored.directories["full"]?.item.pageFiles[3])
+        XCTAssertEqual(Array(name.utf8), Array("e\u{301}.png".utf8))
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let entries = try XCTUnwrap(raw["directories"] as? [String: [String: Any]])
+        let dense = try XCTUnwrap(entries["full"]?["dense"] as? [String: Any])
+        let encoded = try XCTUnwrap(dense["identifiers"] as? String)
+        XCTAssertEqual(try XCTUnwrap(Data(base64Encoded: encoded)).prefix(16), Data(0...15))
+        for key in ["partial", "legacy", "empty", "invalid"] { XCTAssertNotNil(entries[key]?["mapped"]) }
+    }
+
+    func testIndexRejectsMalformedDenseMappingsBeforeUnpacking() throws {
+        let url = try makeFolder().appendingPathComponent("index.json")
+        let store = GalleryCacheLibraryIndexStore(fileURL: url, maximumByteCount: 1_000_000)
+        let stamp = GalleryCacheDirectoryFingerprint(
+            creationDate: nil, modificationDate: nil, manifest: nil, jHenTaiMetadata: nil
+        )
+        var item = makeItem(pageCount: 1, files: [1: "1.jpg"])
+        item.pageIdentifiers = [1: UUID()]
+        try store.save(.init(directories: ["A": .init(fingerprint: stamp, item: item)]))
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let entries = try XCTUnwrap(raw["directories"] as? [String: [String: Any]])
+        let dense = try XCTUnwrap(entries["A"]?["dense"] as? [String: Any])
+        func reject(_ edited: [String: Any]) throws {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "schemaVersion": 3, "directories": ["A": ["dense": edited]]
+            ] as [String: Any])
+            try data.write(to: url, options: .atomic)
+            XCTAssertNil(store.load())
+        }
+        var invalid = dense
+        for count in [0, 15, 17, 32] {
+            invalid["identifiers"] = Data(repeating: 0, count: count).base64EncodedString()
+            try reject(invalid)
+        }
+        invalid["identifiers"] = "!!"
+        try reject(invalid)
+        invalid = dense
+        invalid["files"] = []
+        try reject(invalid)
+        invalid["files"] = ["one", "two"]
+        try reject(invalid)
+        var summary = try XCTUnwrap(dense["summary"] as? [String: Any])
+        let book = try XCTUnwrap(summary["item"] as? [String: Any])
+        invalid = dense
+        for edit: [String: Any] in [
+            ["pageCount": Int.max], ["pageCount": 0],
+            ["pageFiles": ["1": "different.jpg"]], ["pageIdentifiers": ["1": UUID().uuidString]]
+        ] {
+            summary["item"] = book.merging(edit) { _, new in new }
+            invalid["summary"] = summary
+            try reject(invalid)
+        }
     }
 
     func testPersistedDirectoryStampMatchesLiveFilesAndRejectsUnsafeIndex() throws {

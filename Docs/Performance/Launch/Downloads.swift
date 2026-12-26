@@ -71,15 +71,16 @@ private extension LaunchProbe {
         }
         try GalleryCacheLibraryIndexStore(fileURL: Self.localIndex, maximumByteCount: 64 * 1024 * 1024)
             .save(.init(directories: entries))
-        if environment["EH_LEGACY_INDEX"] == "1" {
+        if let schema = environment["EH_LEGACY_INDEX"], schema == "1" || schema == "2" {
             // Emulate the old schema independently of the revision that reads it.
             struct Legacy: Encodable {
-                let schemaVersion = 1
+                let schemaVersion: Int
                 let directories: [String: GalleryCacheLibraryIndex.DirectoryEntry]
             }
             let legacy = JSONEncoder()
-            legacy.dateEncodingStrategy = .secondsSince1970
-            try legacy.encode(Legacy(directories: entries)).write(to: Self.localIndex, options: .atomic)
+            legacy.dateEncodingStrategy = schema == "1" ? .secondsSince1970 : .deferredToDate
+            let index = Legacy(schemaVersion: schema == "1" ? 1 : 2, directories: entries)
+            try legacy.encode(index).write(to: Self.localIndex, options: .atomic)
         }
     }
 }
