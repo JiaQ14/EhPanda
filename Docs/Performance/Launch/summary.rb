@@ -35,6 +35,16 @@ samples = CSV.read(source, headers: true).map do |row|
     ordered = fields.values_at('db', 'prepareStart', 'prepareEnd', 'reading', 'consumeStart', 'consumeEnd', 'envStart')
     raise 'Invalid preparation order' unless ordered.none?(&:nil?) && ordered == ordered.sort
   end
+  if fields['localFrame']
+    ordered = fields.values_at('indexStart', 'indexDecoded', 'indexValid', 'indexReady', 'scanStart', 'scanEnd')
+    raise 'Invalid library stages' unless ordered.none?(&:nil?) && ordered == ordered.sort &&
+      fields['localState'] >= fields['indexReady'] && fields['localShelf'] >= fields['localState'] &&
+      fields['localFrame'] >= fields['localTick'] &&
+      fields['localTick'] >= [fields['localShelf'], fields['localCover']].max
+    raise 'Invalid download fixture' unless fields.values_at('localCount', 'localPages') ==
+      (fields['size'] == 'large' ? [256, 48] : [16, 8]) &&
+      fields['localUpdates'] >= 1 && fields['indexBytes'] > 0 && fields['rescans'] >= 0
+  end
   raise 'Invalid display marks' unless fields.fetch('readyMs') == [fields['shelf'], fields['settings']].max &&
                                       fields['frame'] >= fields['readyMs']
   fields
@@ -50,7 +60,11 @@ phases = %w[delegate-app intents-delegate bootstrap-intents finish-bootstrap sta
             shelf-recentEnd envStart-shelf envFetch-envStart envEnd-envFetch envAction-envEnd settings-envAction
             frame-settings dbStart-app shelf-reading shelf-app readyMs-app]
 optional = %w[prepareEnd-prepareStart reading-prepareEnd consumeEnd-consumeStart envEnd-consumeStart
-              gapStart-app gapEnd-app].select do |expr|
+              gapStart-app gapEnd-app indexStart-settings indexDecoded-indexStart indexValid-indexDecoded
+              indexReady-indexValid indexReady-indexStart localState-indexReady localState-settings
+              localShelf-localState localCover-localShelf localFrame-localCover localFrame-settings
+              localFrame-app localFrame scanEnd-scanStart scanEnd-settings scanEnd-localFrame
+              localUpdates rescans indexBytes].select do |expr|
   samples.any? { |row| expr.split('-').all? { |field| row[field] } }
 end
 puts CSV.generate_line(%w[series revision size n cleanupAfterFrame] + metrics + phases + optional)

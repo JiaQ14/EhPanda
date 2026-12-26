@@ -17,6 +17,7 @@ raise 'Use 1 to 30 samples' unless (1..30).cover?(runs)
 bundle = 'dev.ehpanda'
 variant = ENV['EH_PHASES'] == '1' ? 'phases' : 'launch'
 variant = 'loading' if ENV['EH_LOADING'] == '1'
+variant = 'downloads' if ENV['EH_DOWNLOADS'] == '1'
 app = File.join(root, "dd-#{variant}-#{revision}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
 raise 'Missing simulator build' unless File.file?(File.join(app, 'EhPanda'))
 raise 'Cannot install simulator build' unless system('xcrun', 'simctl', 'install', sim, app)
@@ -43,7 +44,19 @@ end
       expected += %w[intents bootstrap finish stateStart stateEnd migration migrationAppeared tabs home
                      recentStart recentEnd module sceneSent envStart envFetch envEnd envAction]
     end
+    if variant == 'downloads'
+      expected += %w[indexStart indexDecoded indexValid indexReady scanStart scanEnd localState
+                     localShelf localCover localFrame localCount localPages localUpdates indexBytes]
+    end
     raise "Missing stages #{expected - data.keys}" unless (expected - data.keys).empty?
+    if variant == 'downloads'
+      ordered = data.values_at('indexStart', 'indexDecoded', 'indexValid', 'indexReady', 'scanStart', 'scanEnd')
+      raise 'Invalid library event order' unless ordered == ordered.sort &&
+        data['localState'] >= data['indexReady'] && data['localShelf'] >= data['localState'] &&
+        data['localFrame'] >= [data['localShelf'], data['localCover']].max
+      raise 'Invalid library fixture' unless data.values_at('localCount', 'localPages') ==
+        (profile == 'large' ? [256, 48] : [16, 8]) && data['localUpdates'] >= 1 && data['indexBytes'] > 0
+    end
     raise 'Unexpected event order' unless 0 < data['app'] && data['app'] <= data['delegate'] &&
           data['reading'] >= data['db'] && data['shelf'] >= data['reading'] &&
           data['frame'] >= [data['settings'], data['shelf']].max

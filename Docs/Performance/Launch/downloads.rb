@@ -1,0 +1,75 @@
+# Optional offline downloads profile. All rewrites apply to the disposable checkout only.
+app = 'App/EhPandaApp.swift'
+File.open(app, 'a') { |f| f.puts "\n", File.read(File.join(__dir__, 'Downloads.swift')) }
+inject(app, '"resume,-downloads,-pinned,-popular,-frontpage,-toplists"',
+       '"resume,downloads,-pinned,-popular,-frontpage,-toplists"')
+inject(app, 'do { try seed() }', 'do { try seed(); try seedLocalBooks() }')
+inject(app, 'guard let shown = marks["frame"]', <<~'SWIFT'.strip)
+  if marks["localShelf"] != nil && marks["localCover"] != nil {
+      if marks["localTick"] == nil { mark("localTick") } else { mark("localFrame") }
+  }
+  guard let loaded = marks["localFrame"], let scanned = LocalLaunchClock.shared.snapshot["scanEnd"],
+        now > max(loaded, scanned - epoch) + 0.25 else { return }
+  guard let shown = marks["frame"]
+SWIFT
+inject(app, 'var usage = rusage()', <<~'SWIFT'.strip)
+  for (name, value) in LocalLaunchClock.shared.snapshot { marks[name] = value - epoch }
+  var usage = rusage()
+SWIFT
+inject(app, 'values["maxGap"] = gap * 1000', <<~'SWIFT'.strip)
+  values["maxGap"] = gap * 1000
+  values["localCount"] = Double(localCount)
+  values["localPages"] = Double(localPages)
+  values["localUpdates"] = Double(localUpdates)
+  values["rescans"] = Double(LocalLaunchClock.shared.rescans)
+  guard let diskIndex = try? Data(contentsOf: Self.localIndex, options: .mappedIfSafe) else { exit(2) }
+  values["indexBytes"] = Double(diskIndex.count)
+SWIFT
+inject(app, 'private var samples = 0', "private var samples = 0\n    private var localUpdates = 0")
+inject('View/Home/HomeView.swift', 'precondition(layout.visible == [.resume])',
+       'precondition(layout.visible == [.resume, .downloads])')
+shelves = 'View/Home/HomeShelves.swift'
+inject(shelves, '.onAppear { LaunchProbe.shared.home(books.map(\.id)) }', <<~'SWIFT'.strip)
+  .onAppear {
+      if section == .resume { LaunchProbe.shared.home(books.map(\.id)) }
+      if section == .downloads { LaunchProbe.shared.localShelf(books.map(\.id)) }
+  }
+SWIFT
+inject(shelves, 'KFImage(local?.coverFileURL ?? gallery.coverURL)', <<~'SWIFT'.strip)
+  KFImage(local?.coverFileURL ?? gallery.coverURL)
+      .onSuccess { result in
+          if gallery.id == "9000001" && result.image.size.width > 0 {
+              MainActor.assumeIsolated { LaunchProbe.shared.mark("localCover") }
+          }
+      }
+SWIFT
+files = 'App/Tools/Utilities/FileUtil.swift'
+inject(files, 'guard let documentsURL = documentDirectory?.standardizedFileURL else { return nil }',
+       'let documentsURL = LaunchProbe.localDocuments.standardizedFileURL')
+inject(files, 'cachesDirectory?.appendingPathComponent("GalleryCacheLibraryIndex-v1.json")',
+       'LaunchProbe.localIndex')
+client = 'App/Tools/Clients/CacheClient.swift'
+{
+  'didLoadItems = true' => 'indexStart',
+  'deferredManualGIDs.formIntersection(busy)' => 'scanEnd',
+  'if manual { deferredManualGIDs.formUnion(busy) }' => 'scanStart'
+}.each do |anchor, label|
+  inject(client, anchor, "#{anchor}\n        LocalLaunchClock.shared.mark(\"#{label}\")")
+end
+inject(client, 'indexedDirectories = index.directories.reduce(into: [:])', <<~'SWIFT'.strip)
+  LocalLaunchClock.shared.mark("indexDecoded")
+  indexedDirectories = index.directories.reduce(into: [:])
+SWIFT
+inject(client, 'rebuildStoredItems()', <<~'SWIFT'.strip)
+  LocalLaunchClock.shared.mark("indexValid")
+  rebuildStoredItems()
+  LocalLaunchClock.shared.mark("indexReady")
+SWIFT
+inject(client, 'private func reconciledItem(from directoryURL: URL) -> GalleryCacheItem? {', <<~'SWIFT'.strip)
+  private func reconciledItem(from directoryURL: URL) -> GalleryCacheItem? {
+      LocalLaunchClock.shared.rescan()
+SWIFT
+inject('View/Cache/CacheReducer.swift', 'state.items = items', <<~'SWIFT'.strip)
+  state.items = items
+  MainActor.assumeIsolated { LaunchProbe.shared.localState(items) }
+SWIFT
