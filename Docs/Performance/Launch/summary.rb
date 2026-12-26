@@ -28,6 +28,13 @@ samples = CSV.read(source, headers: true).map do |row|
     key, diff = pair.split(':')
     raise "Invalid #{key}" if (fields.fetch(key) - duration(fields, diff)).abs > 0.002
   end
+  if fields.key?('gapStart')
+    raise 'Invalid gap' unless (fields.fetch('maxGap') - duration(fields, 'gapEnd-gapStart')).abs <= 0.002
+  end
+  if fields['prepareStart']
+    ordered = fields.values_at('db', 'prepareStart', 'prepareEnd', 'reading', 'consumeStart', 'consumeEnd', 'envStart')
+    raise 'Invalid preparation order' unless ordered.none?(&:nil?) && ordered == ordered.sort
+  end
   raise 'Invalid display marks' unless fields.fetch('readyMs') == [fields['shelf'], fields['settings']].max &&
                                       fields['frame'] >= fields['readyMs']
   fields
@@ -42,10 +49,15 @@ phases = %w[delegate-app intents-delegate bootstrap-intents finish-bootstrap sta
             tabs-reading scene-tabs sceneSent-scene home-sceneSent recentStart-home recentEnd-recentStart
             shelf-recentEnd envStart-shelf envFetch-envStart envEnd-envFetch envAction-envEnd settings-envAction
             frame-settings dbStart-app shelf-reading shelf-app readyMs-app]
-puts CSV.generate_line(%w[series revision size n cleanupAfterFrame] + metrics + phases)
+optional = %w[prepareEnd-prepareStart reading-prepareEnd consumeEnd-consumeStart envEnd-consumeStart
+              gapStart-app gapEnd-app].select do |expr|
+  samples.any? { |row| expr.split('-').all? { |field| row[field] } }
+end
+puts CSV.generate_line(%w[series revision size n cleanupAfterFrame] + metrics + phases + optional)
 samples.reject { |r| r['i'].zero? }.group_by { |s| s.values_at('series', 'rev', 'size') }.each do |key, rows|
-  values = (metrics + phases).map do |expr|
+  values = (metrics + phases + optional).map do |expr|
     next if key.first == 'control' && phases.include?(expr)
+    next if optional.include?(expr) && rows.none? { |row| expr.split('-').all? { |field| row[field] } }
     median(rows.map { |row| duration(row, expr) }).round(3)
   end
   puts CSV.generate_line(key + [rows.length, rows.count { |r| r['clean'] > r['frame'] }] + values)
