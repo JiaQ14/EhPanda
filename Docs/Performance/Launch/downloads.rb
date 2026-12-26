@@ -60,8 +60,10 @@ inject(shelves, '.onAppear { LaunchProbe.shared.home(books.map(\.id)) }', <<~'SW
       if section == .downloads { LaunchProbe.shared.localShelf(books.map(\.id)) }
   }
 SWIFT
-inject(shelves, 'KFImage(local?.coverFileURL ?? gallery.coverURL)', <<~'SWIFT'.strip)
-  KFImage(local?.coverFileURL ?? gallery.coverURL)
+image = 'KFImage(local?.coverFileURL ?? gallery.coverURL)'
+image = 'KFImage.url(cover?.url ?? gallery.coverURL, cacheKey: cacheKey)' unless File.read(shelves).include?(image)
+inject(shelves, image, <<~SWIFT.strip)
+  #{image}
       .onSuccess { result in
           if gallery.id == "9000001" && result.image.size.width > 0 {
               MainActor.assumeIsolated { LaunchProbe.shared.mark("localCover") }

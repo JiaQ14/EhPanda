@@ -41,6 +41,74 @@ final class PerfShelfTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testShelfLabelKeepsLiveContentAndFileIdentity() throws {
+        let books = try makeBooks(2)
+        let item = books[0]
+        let path = try XCTUnwrap(item.coverFileURL)
+        let first = ShelfBook(gallery: item.gallery, local: item, progress: true)
+        XCTAssertEqual(first.cover?.url, path)
+        var changed = item
+        changed.byteCount += 1
+        changed.remoteImageURLs.removeAll()
+        changed.pageFiles.removeAll()
+        XCTAssertEqual(first, ShelfBook(gallery: item.gallery, local: changed, progress: true))
+        XCTAssertNotEqual(first, ShelfBook(gallery: item.gallery, local: item, progress: false))
+        var revised = item.gallery
+        revised.title += " revised"
+        XCTAssertNotEqual(first, ShelfBook(gallery: revised, local: item, progress: true))
+        revised = item.gallery
+        revised.pageCount += 1
+        XCTAssertNotEqual(first, ShelfBook(gallery: revised, local: item, progress: true))
+
+        try Data(contentsOf: path).write(to: path, options: .atomic)
+        let replaced = ShelfBook(gallery: item.gallery, local: item, progress: true)
+        XCTAssertEqual(replaced.cover?.url, path)
+        XCTAssertNotEqual(first, replaced)
+        let manager = FileManager.default
+        let folder = path.deletingLastPathComponent()
+        let alias = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: folder)
+        defer { try? manager.removeItem(at: alias) }
+        changed.folderName = alias.lastPathComponent
+        XCTAssertNil(changed.coverFile?.snapshot)
+        changed.folderName = "../Downloads/" + item.folderName
+        XCTAssertNil(changed.coverFile?.snapshot)
+        changed = item
+        for invalid in [".", "..", "", "../" + item.folderName + "/1.png", "1.png\0x"] {
+            changed.coverFileName = invalid
+            XCTAssertNil(changed.coverFile?.snapshot)
+        }
+        changed.coverFileName = "%2F 书.png"
+        let literal = try XCTUnwrap(changed.coverFileName)
+        let other = folder.appendingPathComponent(literal)
+        try manager.copyItem(at: path, to: other)
+        XCTAssertEqual(changed.coverFile?.snapshot?.url, other)
+        try manager.removeItem(at: path)
+        XCTAssertNil(item.coverFile?.snapshot)
+        try manager.createSymbolicLink(at: path, withDestinationURL: XCTUnwrap(books[1].coverFileURL))
+        XCTAssertNil(item.coverFile?.snapshot)
+        XCTAssertNotEqual(ShelfBook(gallery: item.gallery, local: item, progress: true),
+                          ShelfBook(gallery: item.gallery, local: nil, progress: true))
+    }
+
+    @MainActor func testShelfLabelRespondsToTitleAndDynamicType() throws {
+        let item = try makeBooks(1)[0]
+        var gallery = item.gallery
+        func label(_ size: DynamicTypeSize) -> some View {
+            ShelfBook(gallery: gallery, local: item, progress: true)
+                .equatable().frame(width: 116).dynamicTypeSize(size)
+        }
+        let host = UIHostingController(rootView: label(.large))
+        let proposal = CGSize(width: 116, height: 800)
+        let original = host.sizeThatFits(in: proposal)
+        gallery.title = String(repeating: "New title ", count: 10)
+        host.rootView = label(.large)
+        let edited = host.sizeThatFits(in: proposal)
+        XCTAssertGreaterThan(edited.height, original.height)
+        host.rootView = label(.accessibility2)
+        XCTAssertGreaterThan(host.sizeThatFits(in: proposal).height, edited.height)
+    }
+
     @MainActor func testCoverRemovalAndLinkAreRevalidated() throws {
         let books = try makeBooks(2)
         let fallback = try XCTUnwrap(URL(string: "https://example.invalid/fallback"))

@@ -217,9 +217,11 @@ struct HomeShelf: View {
         return SubSection(title: section.title, showAllAction: showAll) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: GalleryStyle.spacing) {
-                    ForEach(books) { gallery in
+                    ForEach(GalleryListSnapshot(books)) { entry in
+                        let gallery = entry.gallery
                         Button { open(gallery) } label: {
                             ShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume)
+                                .equatable()
                                 .frame(width: 116)
                         }
                         .buttonStyle(.plain)
@@ -236,20 +238,36 @@ struct HomeShelf: View {
     }
 }
 
-struct ShelfBook: View {
+// Compare the label only. The parent owns the latest actions and menus;
+// reading progress and display scale remain independent view dependencies.
+struct ShelfBook: View, Equatable {
     let gallery: Gallery
-    let local: GalleryCacheItem?
+    let cover: GalleryCacheItem.CoverFile.Snapshot?
+    private let memoryOnly: Bool
     let progress: Bool
     @Environment(\.displayScale) private var scale
+
+    init(gallery: Gallery, local: GalleryCacheItem?, progress: Bool) {
+        self.gallery = gallery
+        self.cover = local?.coverFile?.snapshot
+        self.memoryOnly = local?.coverFileName != nil
+        self.progress = progress
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.progress == rhs.progress && lhs.memoryOnly == rhs.memoryOnly
+            && lhs.cover == rhs.cover && lhs.gallery.hasSameContent(as: rhs.gallery)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Color.clear.aspectRatio(Defaults.ImageSize.rowAspect, contentMode: .fit)
                 .overlay {
-                    KFImage(local?.coverFileURL ?? gallery.coverURL)
+                    let cacheKey = cover.map { $0.url.cacheKey + "|" + $0.revision }
+                    KFImage.url(cover?.url ?? gallery.coverURL, cacheKey: cacheKey)
                         .placeholder { Color(.tertiarySystemFill) }
                         .downsampling(size: CGSize(width: 170 * scale, height: 240 * scale))
-                        .cacheMemoryOnly(local?.coverFileName != nil)
+                        .cacheMemoryOnly(memoryOnly)
                         .backgroundDecode()
                         .cancelOnDisappear(true)
                         .loadDiskFileSynchronously(false)
@@ -359,17 +377,22 @@ struct ShelfGrid: View {
     var title: String?
     var library: ReadingLibrary = .shared
 
+    private func book(_ gallery: Gallery) -> some View {
+        ShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume)
+            .equatable()
+    }
+
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 12, alignment: .top)],
                       spacing: 20) {
-                ForEach(galleries) { gallery in
-                    let book = ShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume)
+                ForEach(GalleryListSnapshot(galleries)) { entry in
+                    let gallery = entry.gallery
                     if selecting {
                         Button {
                             if !selection.insert(gallery.id).inserted { selection.remove(gallery.id) }
                         } label: {
-                            book.overlay(alignment: .topTrailing) {
+                            book(gallery).overlay(alignment: .topTrailing) {
                                 Image(systemName: selection.contains(gallery.id) ? "checkmark.circle.fill" : "circle")
                                     .font(.title2).foregroundStyle(.white, Color.accentColor)
                                     .background(.black.opacity(0.4), in: .circle).padding(5)
@@ -378,7 +401,7 @@ struct ShelfGrid: View {
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selection.contains(gallery.id) ? .isSelected : [])
                     } else {
-                        Button { open(gallery) } label: { book }
+                        Button { open(gallery) } label: { book(gallery) }
                             .buttonStyle(.plain)
                             .galleryContextMenu(gallery: gallery)
                     }

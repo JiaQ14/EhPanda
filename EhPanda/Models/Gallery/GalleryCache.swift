@@ -135,6 +135,33 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
             guard let directory = GalleryCacheItem.directoryURL(named: folder) else { return nil }
             return GalleryCacheItem.validatedChildURL(named: name, in: directory)
         }
+
+        struct Snapshot: Equatable {
+            let url: URL
+            let revision: String
+        }
+
+        // A path alone can't distinguish a cover replaced in Files. Check both
+        // untrusted components without following links, and reuse the file stat.
+        var snapshot: Snapshot? {
+            guard GalleryCacheItem.isFileComponent(folder), GalleryCacheItem.isFileComponent(name),
+                  let root = FileUtil.galleryCachesDirectoryURL else { return nil }
+            let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            let base = open(root.path, flags)
+            guard base >= 0 else { return nil }
+            defer { close(base) }
+            let directory = openat(base, folder, flags)
+            guard directory >= 0 else { return nil }
+            defer { close(directory) }
+            var info = stat()
+            guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  info.st_mode & S_IFMT == S_IFREG else { return nil }
+            let path = root.appendingPathComponent(folder, isDirectory: true)
+                .appendingPathComponent(name, isDirectory: false)
+            let modified = info.st_mtimespec
+            let revision = "\(info.st_dev):\(info.st_ino):\(modified.tv_sec):\(modified.tv_nsec):\(info.st_size)"
+            return Snapshot(url: path, revision: revision)
+        }
     }
 
     var coverFile: CoverFile? {
