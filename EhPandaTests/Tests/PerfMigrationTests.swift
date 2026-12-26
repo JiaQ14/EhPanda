@@ -1,10 +1,173 @@
-#if !PERF_BASELINE
+import ComposableArchitecture
 import CoreData
 import CoreFoundation
 import SQLite3
+import SwiftUI
 import XCTest
 @testable import EhPanda
 
+#if targetEnvironment(simulator)
+final class PerfMigrationOverlayTests: XCTestCase {
+    private struct Overlay: View {
+        let store: StoreOf<MigrationReducer>
+        var body: some View {
+            GeometryReader { proxy in
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    MigrationView(store: store)
+                        .opacity(store.databaseState != .idle ? 1 : 0)
+                        .animation(.linear(duration: 0.5), value: store.databaseState)
+                }
+                .environment(\.windowSize, proxy.size)
+                .navigationViewStyle(.stack)
+            }
+        }
+    }
+
+    // This is deliberately not MigrationReducer. No action in this fixture
+    // may start a real database operation, especially the destructive action.
+    @MainActor private func makeStore() -> StoreOf<MigrationReducer> {
+        Store(initialState: MigrationReducer.State()) {
+            BindingReducer<MigrationReducer.State, MigrationReducer.Action, MigrationReducer.Action>()
+            Reduce<MigrationReducer.State, MigrationReducer.Action> { state, action in
+                switch action {
+                case .prepareDatabaseDone(let error), .dropDatabaseDone(let error):
+                    state.databaseState = error.map(LoadingState.failed) ?? .idle
+                case .setNavigation(let route):
+                    state.route = route
+                case .dropDatabase:
+                    state.route = nil
+                    state.databaseState = .loading
+                default: break
+                }
+                return .none
+            }
+        }
+    }
+
+    @MainActor private func sample(
+        _ window: UIWindow, dark: Bool = false
+    ) throws -> (rect: CGRect, ink: Int, background: Int, label: CGRect) {
+        let size = window.bounds.size
+        let width = Int(size.width), height = Int(size.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        let pixels = try XCTUnwrap(image.cgImage)
+        var bytes = [UInt8](repeating: 0, count: width * height)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let context = try XCTUnwrap(CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ))
+            context.draw(pixels, in: CGRect(origin: .zero, size: size))
+        }
+        var ink = 0
+        var rect = CGRect.null
+        var label = CGRect.null
+        for y in (height / 4)..<(3 * height / 4) {
+            for x in 0..<width {
+                let value = bytes[y * width + x]
+                if dark ? value > 48 : value < 207 {
+                    let pixel = CGRect(x: x, y: y, width: 1, height: 1)
+                    rect = rect.union(pixel)
+                    // Exclude the rotating activity glyph: its dim spokes
+                    // cross the threshold at different positions each frame.
+                    if abs(x - width / 2) > 18 { label = label.union(pixel) }
+                    ink += 1
+                }
+            }
+        }
+        return (rect, ink, Int(bytes[(height / 3) * width + 12]), label)
+    }
+
+    @MainActor func testOverlayLoadingRecoveryAndFade() async throws {
+        let scene = try await performanceWindowScene()
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = .light
+        let store = makeStore()
+        let host = UIHostingController(rootView: Overlay(store: store))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(400))
+        let (loading, amount, background, title) = try sample(window)
+        let center = window.safeAreaLayoutGuide.layoutFrame
+        print("EH_PERF Overlay safe=\(center) loading=\(loading) label=\(title) ink=\(amount) bg=\(background)")
+        XCTAssertGreaterThan(amount, 80)
+        XCTAssertGreaterThan(background, 245)
+        XCTAssertEqual(loading.midX, center.midX, accuracy: 12)
+        XCTAssertEqual(loading.midY, center.midY, accuracy: 12)
+        XCTAssertGreaterThan(title.width, 38)
+        window.overrideUserInterfaceStyle = .dark
+        try await Task.sleep(for: .milliseconds(400))
+        let (_, _, black, night) = try sample(window, dark: true)
+        XCTAssertLessThan(black, 10)
+        XCTAssertEqual(night.midY, title.midY, accuracy: 2)
+        window.overrideUserInterfaceStyle = .light
+        store.send(.prepareDatabaseDone(.databaseCorrupted("fixture")))
+        try await Task.sleep(for: .milliseconds(800))
+        let (failed, errorInk, _, _) = try sample(window)
+        print("EH_PERF Overlay recovery=\(failed) ink=\(errorInk)")
+        XCTAssertGreaterThan(errorInk, amount)
+        XCTAssertNil(host.presentedViewController)
+
+        for attempt in 0..<3 {
+            store.send(.setNavigation(.dropDialog))
+            for _ in 0..<40 where host.presentedViewController == nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let presented = try XCTUnwrap(host.presentedViewController)
+            try await Task.sleep(for: .milliseconds(500))
+            print("EH_PERF Overlay dialog=\(type(of: presented)) attempt=\(attempt)")
+            let dialog = try XCTUnwrap(presented as? UIAlertController)
+            let destructive = dialog.actions.filter { $0.style == .destructive }
+            XCTAssertEqual(destructive.count, 1)
+            XCTAssertEqual(destructive.first?.title, L10n.Localizable.ConfirmationDialog.Button.dropDatabase)
+            XCTAssertEqual(dialog.message, L10n.Localizable.ConfirmationDialog.Title.dropDatabase)
+            XCTAssertEqual(store.databaseState, .failed(.databaseCorrupted("fixture")))
+            store.send(.setNavigation(nil))
+            for _ in 0..<40 where host.presentedViewController != nil {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertNil(host.presentedViewController)
+            if attempt == 0 { continue }
+            store.send(.dropDatabase)
+            try await Task.sleep(for: .milliseconds(700))
+            let retry = try sample(window)
+            print("EH_PERF Overlay retry=\(retry.label)")
+            XCTAssertEqual(retry.label.midY, title.midY, accuracy: 2)
+            XCTAssertEqual(retry.label.width, title.width, accuracy: 2)
+            if attempt == 1 {
+                store.send(.dropDatabaseDone(.databaseCorrupted("fixture")))
+                try await Task.sleep(for: .milliseconds(800))
+                let next = try sample(window)
+                XCTAssertEqual(next.rect.midY, failed.midY, accuracy: 4)
+                XCTAssertEqual(next.rect.width, failed.width, accuracy: 4)
+            }
+        }
+        store.send(.dropDatabaseDone(nil))
+        try await Task.sleep(for: .milliseconds(200))
+        let fading = try sample(window).background
+        try await Task.sleep(for: .milliseconds(600))
+        let finished = try sample(window).background
+        print("EH_PERF Overlay fading=\(fading) finished=\(finished)")
+        XCTAssertLessThan(finished, 10)
+        XCTAssertEqual(store.databaseState, .idle)
+        XCTAssertNil(host.presentedViewController)
+    }
+}
+#endif
+
+#if !PERF_BASELINE
 final class PerfMigrationTests: XCTestCase {
     private typealias Version = CoreDataMigrationVersion
     private let migrator = CoreDataMigrator()
