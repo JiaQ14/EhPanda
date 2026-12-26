@@ -39,7 +39,12 @@ if [[ $action == measure ]]; then
     fi
     plutil -replace EhPandaTests.EnvironmentVariables.EH_PERF -string 1 -o "$products/Metrics.xctestrun" "$run"
     run="$products/Metrics.xctestrun"
-    for name in "$@"; do tests+=("-only-testing:EhPandaTests/$name/testBenchmark"); done
+    for name in "$@"; do
+        tests+=("-only-testing:EhPandaTests/$name/testBenchmark")
+        if [[ $name == PerfDownloadsTests ]]; then
+            tests+=("-only-testing:EhPandaTests/$name/testReaderSnapshotBenchmark")
+        fi
+    done
 else
     for name in "$@"; do tests+=("-only-testing:EhPandaTests/$name"); done
 fi

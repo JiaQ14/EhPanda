@@ -67,6 +67,55 @@ final class PerfDownloadsTests: XCTestCase {
         XCTAssertEqual(files, [1: ranked[0], 3: "2.AVIF"])
     }
 
+    func testBulkValidationPreservesFileNamesAndRejectsEscapes() throws {
+        let parent = try makeFolder()
+        let folder = parent.appendingPathComponent("volume", isDirectory: true)
+        let files = FileManager.default
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try writeFiles(["sibling.jpg"], in: parent)
+        let names = ["001.jpg", ".local.png", "file with spaces.webp", "猫.jpg", "%2F.png", "page#2.jpg"]
+        try writeFiles(names, in: folder)
+        try files.createDirectory(at: folder.appendingPathComponent("not.jpg"), withIntermediateDirectories: false)
+        try files.createSymbolicLink(at: folder.appendingPathComponent("alias.jpg"),
+                                     withDestinationURL: folder.appendingPathComponent("001.jpg"))
+        try files.createSymbolicLink(at: folder.appendingPathComponent("outside.jpg"),
+                                     withDestinationURL: parent.appendingPathComponent("sibling.jpg"))
+        let rejected = ["../sibling.jpg", "not.jpg", "alias.jpg", "outside.jpg", "missing.jpg", ".", "..", "", "/001.jpg"]
+        let all = names + rejected
+        var item = makeItem(pageCount: all.count,
+                            files: Dictionary(uniqueKeysWithValues: all.enumerated().map { ($0.offset + 1, $0.element) }))
+        item.pageFiles[0] = names[0]
+        item.pageFiles[all.count + 1] = names[0]
+        let expected = Dictionary(uniqueKeysWithValues: names.enumerated().map { ($0.offset + 1, $0.element) })
+        XCTAssertEqual(item.localImages(in: folder).mapValues(\.lastPathComponent), expected)
+        XCTAssertEqual(GalleryCacheManager.shared.reconciledPageFiles(item, in: folder), expected)
+        try files.removeItem(at: folder.appendingPathComponent("001.jpg"))
+        XCTAssertNil(item.localImages(in: folder)[1])
+    }
+
+    #if !PERF_BASELINE
+    func testSinglePageLookupAndDirectoryLinkBoundary() throws {
+        let parent = try makeFolder()
+        let folder = parent.appendingPathComponent("volume", isDirectory: true)
+        let link = parent.appendingPathComponent("alias", isDirectory: true)
+        let files = FileManager.default
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try writeFiles(["001.jpg", "%2F.png"], in: folder)
+        try files.createSymbolicLink(at: link, withDestinationURL: folder)
+        let item = makeItem(pageCount: 6, files: [
+            0: "001.jpg", 1: "001.jpg", 2: "001.jpg\0suffix", 3: "../001.jpg", 4: ".",
+            5: "..", 6: "%2F.png", 7: "001.jpg"
+        ])
+        for index in [0, 2, 3, 4, 5, 7] {
+            XCTAssertNil(item.managedPageURL(index, in: folder))
+        }
+        XCTAssertEqual(item.managedPageURL(6, in: folder)?.lastPathComponent, "%2F.png")
+        XCTAssertEqual(item.localImages(in: folder).mapValues(\.lastPathComponent), [1: "001.jpg", 6: "%2F.png"])
+        XCTAssertTrue(item.localImages(in: link).isEmpty)
+        XCTAssertTrue(GalleryCacheManager.shared.reconciledPageFiles(item, in: link).isEmpty)
+    }
+    #endif
+
     func testBenchmark() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1", "Set EH_PERF=1")
         let folder = try makeFolder()
@@ -89,6 +138,127 @@ final class PerfDownloadsTests: XCTestCase {
             JHenTaiCacheImporter.importedPageFiles(in: folder, pageCount: count)
         }
     }
+
+    #if targetEnvironment(simulator)
+    func testReaderSnapshotBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        for count in [300, 2_048] {
+            let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? files.removeItem(at: folder) }
+            let mapping = Dictionary(uniqueKeysWithValues: (1...count).map { ($0, "\($0).jpg") })
+            try writeFiles(Array(mapping.values), in: folder)
+            var item = makeItem(pageCount: count, files: mapping)
+            item.folderName = folder.lastPathComponent
+            item.directoryIdentifier = UUID()
+            item.coverFileName = "1.jpg"
+            item.pageIdentifiers = mapping.mapValues { _ in UUID() }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let manifest = folder.appendingPathComponent(GalleryCacheItem.manifestFileName)
+            try encoder.encode(item).write(to: manifest, options: .atomic)
+            var samples = [String: [Double]]()
+            for pass in 0...5 {
+                try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(100 + pass))],
+                                        ofItemAtPath: manifest.path)
+                let start = CFAbsoluteTimeGetCurrent()
+                let refreshed = await manager.refresh(manual: true)
+                let refresh = CFAbsoluteTimeGetCurrent()
+                let first = await manager.localImageSnapshot(gid: item.id)
+                let finish = CFAbsoluteTimeGetCurrent()
+                let warmed = await manager.refresh(manual: true)
+                let warmRefresh = CFAbsoluteTimeGetCurrent()
+                let afterRefresh = await manager.localImageSnapshot(gid: item.id)
+                let warmOpen = CFAbsoluteTimeGetCurrent()
+                var last = GalleryCacheImageSnapshot.empty
+                for _ in 0..<20 { last = await manager.localImageSnapshot(gid: item.id) }
+                let end = CFAbsoluteTimeGetCurrent()
+                XCTAssertTrue(refreshed && warmed)
+                XCTAssertEqual(first.urls.mapValues(\.lastPathComponent), mapping)
+                XCTAssertEqual(first.directoryIdentifier, item.directoryIdentifier)
+                XCTAssertEqual(first.pageIdentifiers, item.pageIdentifiers)
+                XCTAssertEqual(first, afterRefresh)
+                XCTAssertEqual(first, last)
+                if pass > 0 {
+                    samples["changed", default: []].append((refresh - start) * 1000)
+                    samples["changedAndOpen", default: []].append((finish - start) * 1000)
+                    samples["unchanged", default: []].append((warmRefresh - finish) * 1000)
+                    samples["unchangedAndOpen", default: []].append((warmOpen - finish) * 1000)
+                    samples["repeat20", default: []].append((end - warmOpen) * 1000)
+                }
+            }
+            for key in samples.keys.sorted() {
+                let values = try XCTUnwrap(samples[key])
+                print("EH_PERF Snapshot \(key) pages=\(count) median_ms=\(values.sorted()[2]) samples_ms=\(values)")
+            }
+            #if !PERF_BASELINE
+            try await checkSnapshotInvalidation(item, in: folder)
+            #endif
+            try files.removeItem(at: folder)
+            _ = await manager.refresh(manual: true)
+            let empty = await manager.localImageSnapshot(gid: item.id)
+            XCTAssertEqual(empty, .empty)
+        }
+    }
+
+    #if !PERF_BASELINE
+    private func checkSnapshotInvalidation(_ item: GalleryCacheItem, in folder: URL) async throws {
+        let manager = GalleryCacheManager.shared
+        let files = FileManager.default
+        let index = try XCTUnwrap(FileUtil.galleryCacheLibraryIndexURL)
+        let original = try files.attributesOfItem(atPath: index.path)[.systemFileNumber] as? NSNumber
+        let before = await manager.item(gid: item.id)
+        XCTAssertEqual(before?.byteCount, Int64(item.pageCount))
+        _ = await manager.refresh(manual: true)
+        XCTAssertNotNil(original)
+        XCTAssertEqual(try files.attributesOfItem(atPath: index.path)[.systemFileNumber] as? NSNumber, original)
+
+        // Simulate a purged index, then invalidate a page without warming the new URL map.
+        let moved = try makeFolder().appendingPathComponent("index")
+        try files.moveItem(at: index, to: moved)
+        _ = await manager.refresh(manual: true)
+        XCTAssertTrue(files.fileExists(atPath: index.path))
+        let directoryID = try XCTUnwrap(item.directoryIdentifier)
+        let pageID = try XCTUnwrap(item.pageIdentifiers?[2])
+        let file = folder.appendingPathComponent("2.jpg")
+        await manager.invalidatePage(gid: item.id, index: 2, directoryIdentifier: directoryID, pageIdentifier: UUID())
+        XCTAssertTrue(files.fileExists(atPath: file.path))
+        await manager.invalidatePage(gid: item.id, index: 2, directoryIdentifier: directoryID, pageIdentifier: pageID)
+        XCTAssertFalse(files.fileExists(atPath: file.path))
+        let missing = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertEqual(missing.urls.count, item.pageCount - 1)
+        XCTAssertNil(missing.urls[2])
+        XCTAssertNil(missing.pageIdentifiers[2])
+        let paused = await manager.item(gid: item.id)
+        XCTAssertEqual(paused?.status, .paused)
+        XCTAssertEqual(paused?.byteCount, Int64(item.pageCount - 1))
+
+        try writeFiles(["002.PNG"], in: folder)
+        _ = await manager.refresh(manual: true)
+        let replaced = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertEqual(replaced.urls[2]?.lastPathComponent, "002.PNG")
+        XCTAssertNotNil(replaced.pageIdentifiers[2])
+        XCTAssertNotEqual(replaced.pageIdentifiers[2], pageID)
+        let restored = await manager.item(gid: item.id)
+        XCTAssertEqual(restored?.status, .completed)
+        XCTAssertEqual(restored?.byteCount, Int64(item.pageCount))
+
+        // A cached directory URL must not lend the old book's identity to a replacement.
+        let displaced = try makeFolder().appendingPathComponent("old", isDirectory: true)
+        try files.moveItem(at: folder, to: displaced)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try writeFiles(["1.jpg"], in: folder)
+        let stale = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertEqual(stale, .empty)
+        XCTAssertTrue(files.fileExists(atPath: folder.appendingPathComponent("1.jpg").path))
+    }
+    #endif
+    #endif
 
     private func benchmark(_ name: String, expected: [Int: String], scan: () -> [Int: String]) {
         XCTAssertTrue(scan() == expected, "\(name) warm-up")

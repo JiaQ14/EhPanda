@@ -277,6 +277,8 @@ enum GalleryPageFile {
         accepting: (Int, String) -> Bool = { _, _ in true }
     ) -> [Int: String] {
         guard pageCount > 0,
+              let directory = try? directoryURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              directory.isDirectory == true, directory.isSymbolicLink != true,
               let fileURLs = try? FileManager.default.contentsOfDirectory(
                 at: directoryURL,
                 includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
@@ -1044,7 +1046,7 @@ struct GalleryCacheDirectoryFingerprint: Codable, Equatable {
         )
     }
 
-    private static func fileFingerprint(at fileURL: URL) -> FileFingerprint? {
+    fileprivate static func fileFingerprint(at fileURL: URL) -> FileFingerprint? {
         var fileURL = fileURL
         fileURL.removeAllCachedResourceValues()
         guard let values = try? fileURL.resourceValues(
@@ -1109,7 +1111,6 @@ struct GalleryCacheLibraryIndexStore {
     func save(_ index: GalleryCacheLibraryIndex) throws {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
-        encoder.outputFormatting = [.sortedKeys]
         let data = try encoder.encode(index)
         guard data.count <= maximumByteCount else {
             throw GalleryCacheManagerError.invalidMetadata
@@ -1228,7 +1229,9 @@ actor GalleryCacheManager {
     private var operationContinuations = [
         UUID: [UUID: AsyncStream<GalleryCacheOperationEvent>.Continuation]
     ]()
+    // Only readers need page URLs, not every book in the library index.
     private var localImageURLsByGID = [String: [Int: URL]]()
+    private var persistedIndexFingerprint: GalleryCacheDirectoryFingerprint.FileFingerprint?
     private var managedDirectoriesByGID = [String: [URL: ManagedCacheDirectory]]()
     private var needsRefresh = false
     private var deferredManualGIDs = Set<String>()
@@ -1285,7 +1288,7 @@ actor GalleryCacheManager {
         loadItemsIfNeeded()
         guard reconcileLibraryIfNeeded() else { return .empty }
         guard let item = storedItems[gid] else { return .empty }
-        guard (try? verifiedDirectoryURL(gid: gid)) != nil else {
+        guard let directory = try? verifiedDirectoryURL(gid: gid) else {
             if tasks.isEmpty {
                 refresh()
             } else {
@@ -1293,13 +1296,26 @@ actor GalleryCacheManager {
             }
             return .empty
         }
-        let storedURLs = localImageURLsByGID[gid] ?? [:]
         let storedPageIdentifiers = item.pageIdentifiers ?? [:]
-        let indices = Set(storedURLs.keys).intersection(storedPageIdentifiers.keys)
+        let urls: [Int: URL]
+        if let cached = localImageURLsByGID[gid] {
+            urls = cached
+        } else {
+            var pages = [Int: URL](minimumCapacity: storedPageIdentifiers.count)
+            for index in storedPageIdentifiers.keys {
+                pages[index] = item.managedPageURL(index, in: directory)
+            }
+            if localImageURLsByGID.count >= 4, let evicted = localImageURLsByGID.keys.first {
+                localImageURLsByGID.removeValue(forKey: evicted)
+            }
+            localImageURLsByGID[gid] = pages
+            urls = pages
+        }
         return .init(
             directoryIdentifier: item.directoryIdentifier,
-            pageIdentifiers: storedPageIdentifiers.filter { indices.contains($0.key) },
-            urls: storedURLs.filter { indices.contains($0.key) }
+            pageIdentifiers: urls.count == storedPageIdentifiers.count
+                ? storedPageIdentifiers : storedPageIdentifiers.filter { urls[$0.key] != nil },
+            urls: urls
         )
     }
 
@@ -1417,7 +1433,6 @@ actor GalleryCacheManager {
             originalImageURLs: [:]
         )
         storedItems[gallery.id] = item
-        localImageURLsByGID[gallery.id] = [:]
         return prepareOperation(gid: gallery.id, options: options)
     }
 
@@ -1541,7 +1556,7 @@ actor GalleryCacheManager {
         else { return }
 
         if let directoryURL = try? verifiedDirectoryURL(gid: gid),
-           let fileURL = localImageURLsByGID[gid]?[index],
+           let fileURL = item.managedPageURL(index, in: directoryURL),
            fileURL.deletingLastPathComponent() == directoryURL
         {
             try? FileManager.default.removeItem(at: fileURL)
@@ -1738,15 +1753,22 @@ actor GalleryCacheManager {
               ).load()
         else { return }
 
+        var isCanonical = true
         indexedDirectories = index.directories.reduce(into: [:]) { result, element in
             let (folderName, entry) = element
             guard Set(entry.item.pageFiles.values).count == entry.item.pageFiles.count,
                   let item = normalizedIndexedItem(entry.item, folderName: folderName)
             else { return }
+            if item != entry.item || !item.remoteImageURLs.isEmpty || !item.originalImageURLs.isEmpty {
+                isCanonical = false
+            }
             result[folderName] = .init(
                 fingerprint: entry.fingerprint,
                 item: item
             )
+        }
+        if isCanonical && indexedDirectories.count == index.directories.count {
+            persistedIndexFingerprint = GalleryCacheDirectoryFingerprint.fileFingerprint(at: fileURL)
         }
         rebuildStoredItems()
     }
@@ -1787,6 +1809,7 @@ actor GalleryCacheManager {
         ensureDirectoryPresenter(for: rootURL)
 
         let previousDirectories = indexedDirectories
+        var reusedAllEntries = true
         // A manual refresh can import other folders while a long download owns its files.
         var reconciledDirectories = previousDirectories.filter { busy.contains($0.value.item.id) }
         var reconciledManagedDirectories = managedDirectoriesByGID.filter { busy.contains($0.key) }
@@ -1823,9 +1846,11 @@ actor GalleryCacheManager {
                )
             {
                 item = indexedItem
+                if previousEntry.item.status.isActive { reusedAllEntries = false }
             } else if let reconciledItem = reconciledItem(
                 from: standardizedDirectoryURL
             ) {
+                reusedAllEntries = false
                 item = reconciledItem
             } else {
                 continue
@@ -1837,6 +1862,7 @@ actor GalleryCacheManager {
                     at: standardizedDirectoryURL
                   )
             else { continue }
+            if initialFingerprint != finalFingerprint { reusedAllEntries = false }
             reconciledDirectories[folderName] = .init(
                 fingerprint: finalFingerprint,
                 item: item
@@ -1853,6 +1879,14 @@ actor GalleryCacheManager {
         managedDirectoriesByGID = reconciledManagedDirectories
         rebuildStoredItems(preserving: busy)
         didReconcileLibrary = true
+        if !reusedAllEntries || previousDirectories.count != reconciledDirectories.count {
+            persistedIndexFingerprint = nil
+        }
+        // A clean in-memory index isn't enough: iOS can purge the on-disk cache.
+        if let persistedIndexFingerprint, let url = FileUtil.galleryCacheLibraryIndexURL,
+           GalleryCacheDirectoryFingerprint.fileFingerprint(at: url) == persistedIndexFingerprint {
+            return true
+        }
         writeLibraryIndexNow()
         return true
     }
@@ -1976,7 +2010,6 @@ actor GalleryCacheManager {
             }
             if shouldUseItem {
                 storedItems[item.id] = item
-                localImageURLsByGID[item.id] = item.managedLocalImageURLs
             }
         }
     }
@@ -2065,6 +2098,7 @@ actor GalleryCacheManager {
     }
 
     private func scheduleLibraryIndexWrite() {
+        persistedIndexFingerprint = nil
         libraryIndexWriteTask?.cancel()
         libraryIndexWriteTask = Task { [weak self] in
             do {
@@ -2078,11 +2112,15 @@ actor GalleryCacheManager {
     }
 
     private func performScheduledLibraryIndexWrite() {
+        guard !Task.isCancelled else { return }
         libraryIndexWriteTask = nil
         writeLibraryIndexNow()
     }
 
     private func writeLibraryIndexNow() {
+        libraryIndexWriteTask?.cancel()
+        libraryIndexWriteTask = nil
+        persistedIndexFingerprint = nil
         guard let fileURL = FileUtil.galleryCacheLibraryIndexURL else { return }
         let persistedDirectories = indexedDirectories.mapValues { entry in
             var item = entry.item
@@ -2101,6 +2139,7 @@ actor GalleryCacheManager {
                 fileURL: fileURL,
                 maximumByteCount: Self.maximumLibraryIndexByteCount
             ).save(.init(directories: persistedDirectories))
+            persistedIndexFingerprint = GalleryCacheDirectoryFingerprint.fileFingerprint(at: fileURL)
         } catch {
             Logger.error("Unable to persist cache library index: \(error)")
         }
@@ -2557,7 +2596,7 @@ actor GalleryCacheManager {
         item.byteCount += download.byteCount
         item.updatedDate = .now
         storedItems[gid] = item
-        localImageURLsByGID[gid, default: [:]][download.index] = destinationURL
+        localImageURLsByGID[gid]?[download.index] = destinationURL
         if let error = persist(gid: gid) {
             throw error
         }
@@ -2669,12 +2708,15 @@ actor GalleryCacheManager {
     }
 
     private func verifiedDirectoryURL(gid: String) throws -> URL {
+        // Use the directory captured at reconciliation, not a second lookup of
+        // Documents/Downloads. isCurrentManagedDirectory validates the live path.
         guard let item = storedItems[gid],
-              let directoryURL = item.directoryURL?.standardizedFileURL,
-              let managedDirectory = managedDirectoriesByGID[gid]?[directoryURL],
+              let managedDirectory = managedDirectoriesByGID[gid]?.values.first(where: {
+                $0.directoryIdentifier == item.directoryIdentifier && $0.url.lastPathComponent == item.folderName
+              }),
               isCurrentManagedDirectory(managedDirectory, gid: gid)
         else { throw CocoaError(.fileNoSuchFile) }
-        return directoryURL
+        return managedDirectory.url
     }
 
     private func captureManagedDirectory(
@@ -2713,9 +2755,11 @@ actor GalleryCacheManager {
     private func directoryResourceMatches(
         _ managedDirectory: ManagedCacheDirectory
     ) -> Bool {
+        var directory = managedDirectory.url
+        directory.removeAllCachedResourceValues()
         guard let rootURL = FileUtil.galleryCachesDirectoryURL?.standardizedFileURL,
-              managedDirectory.url.deletingLastPathComponent() == rootURL,
-              let values = try? managedDirectory.url.resourceValues(
+              directory.deletingLastPathComponent() == rootURL,
+              let values = try? directory.resourceValues(
                 forKeys: [
                     .isDirectoryKey,
                     .isSymbolicLinkKey,
@@ -2953,13 +2997,13 @@ actor GalleryCacheManager {
     private nonisolated func validatedPageFiles(_ item: GalleryCacheItem, in directory: URL) -> [Int: String] {
         guard GalleryCacheItem.isValidPageCount(item.pageCount) else { return [:] }
         var validated = [Int: String]()
-        var seenFileNames = Set<String>()
-        let localImageURLs = item.localImages(in: directory)
-        for index in localImageURLs.keys.sorted() {
-            guard let fileName = item.pageFiles[index],
-                  seenFileNames.insert(fileName).inserted
-            else { continue }
-            validated[index] = fileName
+        var firstPage = [String: Int](minimumCapacity: item.pageFiles.count)
+        item.forEachLocalPage(in: directory) { index, name, _ in
+            if let earlier = firstPage[name], earlier < index { return }
+            if let previous = firstPage.updateValue(index, forKey: name) {
+                validated[previous] = nil
+            }
+            validated[index] = name
         }
         return validated
     }
@@ -2993,14 +3037,16 @@ actor GalleryCacheManager {
     }
 
     private func byteCount(of item: GalleryCacheItem) -> Int64 {
-        let urls = Set(
-            Array(item.localImageURLs.values)
-                + [item.coverFileURL].compactMap { $0 }
-        )
-        return urls.reduce(into: 0) { count, url in
-            let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            count += Int64(fileSize)
+        guard let directory = item.directoryURL else { return 0 }
+        var seen = Set<String>()
+        var count: Int64 = 0
+        item.forEachLocalPage(in: directory) { _, name, size in
+            if seen.insert(name).inserted { count += size }
         }
+        if let name = item.coverFileName, !seen.contains(name), let cover = item.coverFileURL {
+            count += Int64((try? cover.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return count
     }
 
     private nonisolated func storeDownloadedFile(

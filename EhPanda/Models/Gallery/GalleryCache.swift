@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import Darwin
 
 enum CacheImageQuality: Int, Codable, CaseIterable, Identifiable {
     var id: Int { rawValue }
@@ -141,28 +142,43 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
         return CoverFile(folder: folderName, name: coverFileName, directoryID: directoryIdentifier, updated: updatedDate)
     }
     var coverFileURL: URL? { coverFile?.url }
-    var localImageURLs: [Int: URL] {
-        guard let directoryURL else { return [:] }
-        return localImages(in: directoryURL)
-    }
 
     func localImages(in directoryURL: URL) -> [Int: URL] {
-        guard Self.isValidPageCount(pageCount) else { return [:] }
-        return Dictionary(uniqueKeysWithValues: pageFiles.compactMap { index, fileName in
-            guard index >= 1, index <= pageCount,
-                  let url = Self.validatedChildURL(named: fileName, in: directoryURL)
-            else { return nil }
-            return (index, url)
-        })
+        let parent = directoryURL.standardizedFileURL
+        var result = [Int: URL]()
+        forEachLocalPage(in: parent) { index, name, _ in
+            result[index] = parent.appendingPathComponent(name, isDirectory: false)
+        }
+        return result
     }
-    var managedLocalImageURLs: [Int: URL] {
-        guard Self.isValidPageCount(pageCount), let directoryURL else { return [:] }
-        return Dictionary(uniqueKeysWithValues: pageFiles.compactMap { index, fileName in
-            guard index >= 1, index <= pageCount,
-                  let url = Self.childURL(named: fileName, in: directoryURL)
-            else { return nil }
-            return (index, url)
-        })
+
+    // Pin the parent once. A single filename and AT_SYMLINK_NOFOLLOW keep each
+    // lookup inside this directory, including when a page was replaced by a link.
+    func forEachLocalPage(in directory: URL, _ visit: (Int, String, Int64) -> Void) {
+        guard Self.isValidPageCount(pageCount), !pageFiles.isEmpty, directory.isFileURL else { return }
+        // URL.path omits the directory URL's trailing slash; a slash would
+        // cause open() to traverse a symlink before checking O_NOFOLLOW.
+        let descriptor = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return }
+        defer { close(descriptor) }
+        var info = stat()
+        for (index, name) in pageFiles {
+            guard (1...pageCount).contains(index), Self.isFileComponent(name),
+                  fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  info.st_mode & S_IFMT == S_IFREG else { continue }
+            visit(index, name, info.st_size)
+        }
+    }
+
+    func managedPageURL(_ index: Int, in directory: URL) -> URL? {
+        guard Self.isValidPageCount(pageCount), (1...pageCount).contains(index),
+              let name = pageFiles[index], Self.isFileComponent(name) else { return nil }
+        return directory.appendingPathComponent(name, isDirectory: false)
+    }
+
+    private static func isFileComponent(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".."
+            && !name.utf8.contains(0) && !name.utf8.contains(UInt8(ascii: "/"))
     }
 
     let gallery: Gallery
@@ -352,9 +368,7 @@ private extension GalleryCacheItem {
         in parentURL: URL,
         isDirectory: Bool = false
     ) -> URL? {
-        guard !name.isEmpty, name != ".", name != "..",
-              URL(fileURLWithPath: name).lastPathComponent == name
-        else { return nil }
+        guard isFileComponent(name) else { return nil }
 
         let standardizedParent = parentURL.standardizedFileURL
         let childURL = standardizedParent
