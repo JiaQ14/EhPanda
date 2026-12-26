@@ -597,13 +597,7 @@ extension DatabaseClient {
     @MainActor func removeExpiredImageURLs(before cutoff: Date = Date.now.addingTimeInterval(-.oneWeek)) async {
         let container = PersistenceController.shared.container
         let context = container.viewContext
-        let expired = NSPredicate(format: "lastOpenDate < %@", cutoff as NSDate)
-        let probe = NSFetchRequest<NSManagedObjectID>(entityName: "GalleryMO")
-        probe.resultType = .managedObjectIDResultType
-        probe.includesPendingChanges = false
-        probe.fetchLimit = 1
-        probe.predicate = expired
-        guard !context.hasChanges, (try? context.fetch(probe).isEmpty) == false else { return }
+        guard !context.hasChanges else { return }
 
         let touched = LinkRefreshes()
         let observer = NotificationCenter.default.addObserver(
@@ -613,9 +607,21 @@ extension DatabaseClient {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        // Usually most old history entries no longer have links. Project just the remaining keys.
+        // Prefer a bounded date-index lookup when most links are recent. With a long
+        // history, switch to the remaining linked states rather than enumerating it.
+        let batchSize = 250
         let reader = container.newBackgroundContext()
         let ids: [String] = await reader.perform {
+            let probe = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
+            probe.resultType = .dictionaryResultType
+            probe.propertiesToFetch = ["gid"]
+            probe.predicate = NSPredicate(format: "lastOpenDate < %@", cutoff as NSDate)
+            probe.sortDescriptors = [NSSortDescriptor(key: "lastOpenDate", ascending: true)]
+            probe.fetchLimit = 4 * batchSize + 1
+            guard let rows = try? reader.fetch(probe) else { return [] }
+            if rows.count < probe.fetchLimit {
+                return rows.compactMap { $0["gid"] as? String }
+            }
             let request = NSFetchRequest<NSDictionary>(entityName: "GalleryStateMO")
             request.resultType = .dictionaryResultType
             request.propertiesToFetch = ["gid"]
@@ -625,8 +631,8 @@ extension DatabaseClient {
         let history = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
         history.resultType = .dictionaryResultType
         history.propertiesToFetch = ["gid"]
+        let expired = NSPredicate(format: "lastOpenDate < %@", cutoff as NSDate)
         let links = Self.hasImageURLs
-        let batchSize = 250
         for start in stride(from: 0, to: ids.count, by: batchSize) {
             if start > 0 { await Task.yield() }
             // Never commit another operation's pending edits. The next launch can retry.

@@ -90,6 +90,38 @@ final class PerfCleanupTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testSparseHistoryCleansBothSidesOfBatchBoundaries() async throws {
+        for count in [1, 249, 250, 251, 500, 1000, 1001] {
+            try await withStore { context in
+                for id in 1...count {
+                    insert(id, opened: expired, context: context)
+                    state(id, in: context).thumbnailURLs = bytes
+                }
+                // Mixed dates for the same ID still match if any history row is old.
+                insert(count, opened: .now, context: context)
+                state(count, in: context).previewURLs = bytes
+                for id in (count + 1)...(count + 256) {
+                    insert(id, opened: .now, context: context)
+                    state(id, in: context).originalImageURLs = bytes
+                }
+                try context.save()
+                context.reset()
+                await DatabaseClient.live.removeExpiredImageURLs()
+                XCTAssertFalse(context.hasChanges)
+                context.reset()
+                let rows = try context.fetch(GalleryStateMO.fetchRequest())
+                XCTAssertEqual(rows.count, count + 257)
+                for row in rows {
+                    let id = try XCTUnwrap(Int(row.gid))
+                    XCTAssertEqual(row.readingProgress, Int64(id))
+                    XCTAssertNil(row.thumbnailURLs)
+                    XCTAssertNil(row.previewURLs)
+                    XCTAssertEqual(row.originalImageURLs, id > count ? bytes : nil)
+                }
+            }
+        }
+    }
+
     @MainActor func testExclusiveCutoffAndUncommittedWork() async throws {
         try await withStore { context in
             let boundary = Date(timeIntervalSinceReferenceDate: 500)
@@ -113,8 +145,13 @@ final class PerfCleanupTests: XCTestCase {
     }
 
     @MainActor func testReopenAndURLRefreshDuringCleanupProtectLaterBatches() async throws {
+        try await checkConcurrentRefresh(count: 800)
+        try await checkConcurrentRefresh(count: 1200)
+    }
+
+    @MainActor private func checkConcurrentRefresh(count: Int) async throws {
         try await withStore { context in
-            for id in 1...800 {
+            for id in 1...count {
                 insert(id, opened: expired, context: context)
                 state(id, in: context).imageURLs = bytes
             }
@@ -182,7 +219,13 @@ final class PerfCleanupTests: XCTestCase {
             ("few", 16384, 4096, 32, 8),
             ("recent", 16384, 4096, 4096, 4096),
             ("activeOnly", 4096, 4096, 4096, 4096),
-            ("full", 16384, 4096, 4096, 0)
+            ("full", 16384, 4096, 4096, 0),
+            ("old1Empty", 16384, 16384, 0, 16383),
+            ("old1", 16384, 16384, 16384, 16383),
+            ("old32", 16384, 16384, 16384, 16352),
+            ("old250", 16384, 16384, 16384, 16134),
+            ("old251", 16384, 16384, 16384, 16133),
+            ("old1000", 16384, 16384, 16384, 15384)
         ] {
             try await withStore { context in
                 for id in 1...books {
@@ -204,6 +247,9 @@ final class PerfCleanupTests: XCTestCase {
                         try context.save()
                     }
                     context.reset()
+                    // Drain main-queue work from resetting the entire synthetic store.
+                    // Launch cleanup normally runs without a preceding mass edit.
+                    await context.perform {}
                     let gap = MainGap()
                     gap.sample()
                     let start = DispatchTime.now().uptimeNanoseconds
@@ -223,7 +269,8 @@ final class PerfCleanupTests: XCTestCase {
                     for row in rows {
                         let id = Int(row.gid)!
                         let link = row.value(forKey: fields[id % 4]) as? Data
-                        guard row.readingProgress == Int64(id), link == (id <= recent ? bytes : nil) else {
+                        let expected = id <= links && id <= recent
+                        guard row.readingProgress == Int64(id), link == (expected ? bytes : nil) else {
                             return XCTFail("Unexpected cleanup result for \(id)")
                         }
                         checksum += id + (link == nil ? 0 : id * 17)
