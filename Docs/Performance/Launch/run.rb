@@ -15,7 +15,9 @@ raise 'Expected local build' unless /\A[0-9a-f]{8,40}\z/.match?(revision)
 runs = Integer(ARGV.fetch(1, '7'))
 raise 'Use 1 to 30 samples' unless (1..30).cover?(runs)
 bundle = 'dev.ehpanda'
-app = File.join(root, "dd-launch-#{revision}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
+variant = ENV['EH_PHASES'] == '1' ? 'phases' : 'launch'
+variant = 'loading' if ENV['EH_LOADING'] == '1'
+app = File.join(root, "dd-#{variant}-#{revision}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
 raise 'Missing simulator build' unless File.file?(File.join(app, 'EhPanda'))
 raise 'Cannot install simulator build' unless system('xcrun', 'simctl', 'install', sim, app)
 
@@ -37,6 +39,10 @@ end
     line = launch(sim, bundle, env)
     data = JSON.parse(line.split(' ', 2).last)
     expected = %w[app init delegate dbStart db reading scene cleanupStart clean settings shelf firstTick frame peakMiB maxGap]
+    unless variant == 'launch'
+      expected += %w[intents bootstrap finish stateStart stateEnd migration migrationAppeared tabs home
+                     recentStart recentEnd module sceneSent envStart envFetch envEnd envAction]
+    end
     raise "Missing stages #{expected - data.keys}" unless (expected - data.keys).empty?
     raise 'Unexpected event order' unless 0 < data['app'] && data['app'] <= data['delegate'] &&
           data['reading'] >= data['db'] && data['shelf'] >= data['reading'] &&
