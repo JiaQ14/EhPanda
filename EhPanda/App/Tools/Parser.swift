@@ -28,39 +28,46 @@ struct Parser {
             }
             throw AppError.parseFailed
         }
-        func parseThumbnailPanel(node: XMLElement) throws -> (URL, Category, Float, Date, Int, String?) {
+        let publishDateFormatter = makeDateFormatter(format: Defaults.DateFormat.publish)
+        func parseThumbnailPanel(
+            node: XMLElement, parsesUploader: Bool = false
+        ) throws -> (URL, Category, Float, Date, Int, String?) {
             var tmpCoverURL: URL?
             var tmpCategory: Category?
             var tmpPublishedDate: Date?
             var tmpPageCount: Int?
             var uploader: String?
 
-            for div in node.xpath("//div") {
-                if let imgNode = div.at_css("img"),
-                   let urlString = imgNode["data-src"] ?? imgNode["src"], let url = URL(string: urlString),
-                   [Defaults.URL.torrentDownload, Defaults.URL.torrentDownloadInvalid].map(\.absoluteString)
-                    .contains(where: { $0 == urlString }) == false, imgNode["alt"] != "T"
+            // Keep the first descendant image of each div, in order. The last valid cover wins.
+            for imgNode in node.xpath(".//div/descendant::img[1]") {
+                if let urlString = imgNode["data-src"] ?? imgNode["src"],
+                   urlString != Defaults.URL.torrentDownload.absoluteString,
+                   urlString != Defaults.URL.torrentDownloadInvalid.absoluteString,
+                   imgNode["alt"] != "T", let url = URL(string: urlString)
                 {
                     tmpCoverURL = url
                 }
-                if let rawValue = div.text, let category = Category(rawValue: rawValue) {
+            }
+            for div in node.xpath("//div") {
+                let text = div.text
+                if let text, let category = Category(rawValue: text) {
                     tmpCategory = category
                 }
-                if let onClick = div["onclick"], !onClick.isEmpty, let dateString = div.text,
-                   let date = try? parseDate(time: dateString, format: Defaults.DateFormat.publish)
+                if let onClick = div["onclick"], !onClick.isEmpty, let text,
+                   let date = publishDateFormatter.date(from: text)
                 {
                     tmpPublishedDate = date
                 }
-                if let components = div.text?.split(separator: " "), components.count == 2,
+                if let components = text?.split(separator: " "), components.count == 2,
                    ["page", "pages"].contains(components[1]), let pageCount = Int(components[0])
                 {
                     tmpPageCount = pageCount
                 }
-                // Extended display mode uses this
+                guard parsesUploader else { continue }
                 if let aLink = div.at_xpath("//a"), aLink["href"]?.contains("uploader") == true {
                     uploader = aLink.text
-                } else if div.text == "(Disowned)" {
-                    uploader = div.text
+                } else if text == "(Disowned)" {
+                    uploader = text
                 }
             }
 
@@ -232,7 +239,7 @@ struct Parser {
             for link in doc.xpath("//tr") {
                 guard let gl3eSiblingNode = link.at_xpath("//div [@class='gl3e']")?.nextSibling,
                       let (coverURL, category, rating, publishedDate, pageCount, uploader) =
-                        try? parseThumbnailPanel(node: link),
+                        try? parseThumbnailPanel(node: link, parsesUploader: true),
                       let (galleryTitle, galleryURL) = try? parseGalleryTitle(node: gl3eSiblingNode)
                 else { continue }
                 galleries.append(
@@ -1326,13 +1333,16 @@ extension Parser {
         return apikey
     }
     // MARK: Date
-    static func parseDate(time: String, format: String) throws -> Date {
+    private static func makeDateFormatter(format: String) -> DateFormatter {
         let formatter = DateFormatter()
         formatter.dateFormat = format
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter
+    }
 
-        guard let date = formatter.date(from: time)
+    static func parseDate(time: String, format: String) throws -> Date {
+        guard let date = makeDateFormatter(format: format).date(from: time)
         else { throw AppError.parseFailed }
 
         return date

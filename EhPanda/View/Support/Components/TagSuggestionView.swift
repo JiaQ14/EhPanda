@@ -24,7 +24,7 @@ struct QueryTag: Identifiable, Equatable {
         let term = SearchTerm(value)
         let category = term.namespace?.value ?? L10n.Localizable.Books.tags
         let key = (term.namespace?.rawValue ?? "") + term.text.lowercased()
-        let display = translations[key]?.displayValue
+        let display = translations[key]?.cachedDisplayValue
         let name = display.map { $0 + " · " + term.text } ?? term.text
         let sign = term.excluded ? L10n.Localizable.Beta.exclude + " · " : ""
         return sign + category + ": " + name + (term.exact ? " =" : "")
@@ -260,7 +260,7 @@ private struct PlainSuggestionCell: View {
     }
 
     private var displayValue: String {
-        let value = suggestion.tag.displayValue
+        let value = suggestion.tag.cachedDisplayValue
         return showsImages ? value : value.emojisRipped
     }
 
@@ -356,7 +356,40 @@ enum TagSuggestionEngine {
     @concurrent static func matches(
         for text: String, translations: [String: TagTranslation], maximumCount: Int?
     ) async -> [TagSuggestion] {
-        suggestions(for: text, translations: translations, maximumCount: maximumCount)
+        let workers = min(3, translations.count / 4_096)
+        guard workers > 1, let maximumCount, (1...16).contains(maximumCount) else {
+            return suggestions(for: text, translations: translations, maximumCount: maximumCount)
+        }
+        guard !Task.isCancelled, var search = Search(text: text, maximumCount: maximumCount) else { return [] }
+
+        // Slice the dictionary in iteration order without copying its entries.
+        let values = translations.values
+        let size = values.count / workers
+        var slices = [Dictionary<String, TagTranslation>.Values.SubSequence]()
+        var start = values.startIndex
+        for index in 0..<workers {
+            guard !Task.isCancelled else { return [] }
+            let end = index == workers - 1 ? values.endIndex : values.index(start, offsetBy: size)
+            slices.append(values[start..<end])
+            start = end
+        }
+
+        while let keyword = search.nextKeyword() {
+            let matches = await withTaskGroup(of: (Int, [TagSuggestion]).self) { group in
+                for (index, slice) in slices.enumerated() {
+                    group.addTask {
+                        (index, rankedSuggestions(translations: slice, keyword: keyword, maximumCount: maximumCount))
+                    }
+                }
+                var batches = Array(repeating: [TagSuggestion](), count: slices.count)
+                for await (index, batch) in group { batches[index] = batch }
+                // A global top-K entry must be in its slice's top K. Preserve the original order
+                // for equal ranks, and apply the per-suffix limit before removing duplicates.
+                return batches.joined().sorted(by: areInIncreasingRank).prefix(maximumCount)
+            }
+            search.append(matches)
+        }
+        return Task.isCancelled ? [] : search.result
     }
 
     static func suggestions(
@@ -364,29 +397,44 @@ enum TagSuggestionEngine {
         translations: [String: TagTranslation],
         maximumCount: Int? = nil
     ) -> [TagSuggestion] {
-        let text = normalizedText(text)
-        guard maximumCount.map({ $0 > 0 }) ?? true else { return [] }
-        let keywords = GalleryLocalSearchMatcher.tokens(in: text)
-        guard !keywords.isEmpty, !translations.isEmpty else { return [] }
+        guard !translations.isEmpty, !Task.isCancelled,
+              var search = Search(text: text, maximumCount: maximumCount) else { return [] }
+        while let keyword = search.nextKeyword() {
+            search.append(rankedSuggestions(
+                translations: translations.values, keyword: keyword, maximumCount: maximumCount
+            ))
+        }
+        return Task.isCancelled ? [] : search.result
+    }
 
-        var result = [TagSuggestion]()
-        var existingWords = Set<String>()
-        let lastCompletedTagIndex = keywords.lastIndex(where: { ["\"", "$"].contains($0.last) })
-        let startIndex = lastCompletedTagIndex.map { $0 + 1 } ?? 0
-        guard startIndex < keywords.count else { return [] }
+    private struct Search {
+        private var keywords: ArraySlice<String>
+        private let maximumCount: Int?
+        private var existingWords = Set<String>()
+        private(set) var result = [TagSuggestion]()
 
-        for index in startIndex..<keywords.count {
-            guard !Task.isCancelled else { return [] }
-            let keyword = keywords[index...].joined(separator: " ")
-            let matches = rankedSuggestions(translations: translations, keyword: keyword, maximumCount: maximumCount)
+        init?(text: String, maximumCount: Int?) {
+            guard maximumCount.map({ $0 > 0 }) ?? true else { return nil }
+            let tokens = GalleryLocalSearchMatcher.tokens(in: normalizedText(text))
+            let lastCompleted = tokens.lastIndex { ["\"", "$"].contains($0.last) }
+            let start = lastCompleted.map { $0 + 1 } ?? 0
+            guard start < tokens.count else { return nil }
+            keywords = tokens[start...]
+            self.maximumCount = maximumCount
+        }
+
+        mutating func nextKeyword() -> String? {
+            guard !Task.isCancelled, !keywords.isEmpty, result.count != maximumCount else { return nil }
+            defer { keywords.removeFirst() }
+            return keywords.joined(separator: " ")
+        }
+
+        mutating func append(_ matches: some Sequence<TagSuggestion>) {
             for match in matches where existingWords.insert(match.tag.searchKeyword).inserted {
                 result.append(match)
-            }
-            if let maximumCount, result.count >= maximumCount {
-                return Array(result.prefix(maximumCount))
+                if result.count == maximumCount { break }
             }
         }
-        return result
     }
 
     static func completing(
@@ -403,7 +451,7 @@ enum TagSuggestionEngine {
     }
 
     private static func rankedSuggestions(
-        translations: [String: TagTranslation],
+        translations: some Sequence<TagTranslation>,
         keyword: String,
         maximumCount: Int?
     ) -> [TagSuggestion] {
@@ -417,13 +465,11 @@ enum TagSuggestionEngine {
             keyword = String(keyword[keyword.index(after: colon)...])
         }
         if keyword.first == "\"" { keyword.removeFirst() }
-        let candidates = translations.values.lazy.filter {
-            namespace == nil || $0.namespace == namespace
-        }
         guard namespace != nil || !keyword.isEmpty else { return [] }
         var suggestions = [TagSuggestion]()
-        for translation in candidates {
+        for translation in translations {
             if Task.isCancelled { return [] }
+            guard namespace == nil || translation.namespace == namespace else { continue }
             let suggestion = keyword.isEmpty
                 ? TagSuggestion(tag: translation, weight: 0, originalKeyword: originalKeyword)
                 : translation.getSuggestion(keyword: keyword, originalKeyword: originalKeyword)

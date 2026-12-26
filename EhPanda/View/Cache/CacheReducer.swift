@@ -96,46 +96,71 @@ struct LibraryFilter: Hashable {
     var language: Language?
     var category: Category?
 
+    // Sort only the keys for this selection, not entire books and their page metadata.
+    private struct Match {
+        enum Key {
+            case added
+            case lastRead(Date)
+            case title(String)
+            case count(Int64)
+        }
+
+        let index: Int
+        let key: Key
+        let createdDate: Date
+        let id: String
+
+        func precedes(_ other: Match) -> Bool {
+            switch (key, other.key) {
+            case let (.lastRead(left), .lastRead(right)) where left != right: return left > right
+            case let (.count(left), .count(right)) where left != right: return left > right
+            case let (.title(left), .title(right)):
+                let result = left.localizedStandardCompare(right)
+                if result != .orderedSame { return result == .orderedAscending }
+            default: break
+            }
+            if createdDate != other.createdDate { return createdDate > other.createdDate }
+            return id < other.id
+        }
+    }
+
     func select(
         _ items: [GalleryCacheItem], sortedBy sort: LibrarySort,
         records: [String: ReadingRecord], displaysJapaneseTitle: Bool, tags: [String: [GalleryTag]] = [:],
         assignments: [String: UUID] = [:], searchText: String = ""
     ) -> [GalleryCacheItem] {
         let matcher = GalleryLocalSearchMatcher(searchText)
-        return items.filter { item in
+        let needsRecord = status != nil || smart != nil || sort == .lastRead
+        var matches = [Match]()
+        for (index, item) in items.enumerated() {
             guard item.isLibraryBook, language == nil || language == item.detail.language,
-                  category == nil || category == item.gallery.category else { return false }
+                  category == nil || category == item.gallery.category else { continue }
+            if let addedSince, item.createdDate < addedSince { continue }
+            let reading = needsRecord ? records[item.id] : nil
+            if let status, status != (reading ?? .init()).status(total: item.pageCount) { continue }
             if !matcher.terms.isEmpty {
                 var gallery = item.gallery
                 if let detailTags = tags[item.id] { gallery.tags = detailTags }
                 let metadata = [item.detail.title, item.detail.jpnTitle, item.id].compactMap { $0 }
-                guard matcher.matches(gallery, additional: metadata) else { return false }
+                guard matcher.matches(gallery, additional: metadata) else { continue }
             }
-            if let addedSince, item.createdDate < addedSince { return false }
-            if let facet, !facet.kind.values(of: item, tags: tags[item.id]).contains(facet.value) { return false }
-            let reading = records[item.id] ?? .init()
-            if let smart, !smart.matches(item, record: reading, tags: tags[item.id], group: assignments[item.id]) {
-                return false
+            if let facet, !facet.kind.values(of: item, tags: tags[item.id]).contains(facet.value) { continue }
+            if let smart, !smart.matches(item, record: reading ?? .init(), tags: tags[item.id],
+                                         group: assignments[item.id]) {
+                continue
             }
-            return status == nil || status == reading.status(total: item.pageCount)
-        }.sorted { lhs, rhs in
+            let key: Match.Key
             switch sort {
-            case .lastRead:
-                let left = records[lhs.id]?.metadata.lastRead ?? .distantPast
-                let right = records[rhs.id]?.metadata.lastRead ?? .distantPast
-                if left != right { return left > right }
-            case .title:
-                let left = displaysJapaneseTitle ? lhs.displayTitle : lhs.detail.title
-                let right = displaysJapaneseTitle ? rhs.displayTitle : rhs.detail.title
-                let result = left.localizedStandardCompare(right)
-                if result != .orderedSame { return result == .orderedAscending }
-            case .size where lhs.byteCount != rhs.byteCount: return lhs.byteCount > rhs.byteCount
-            case .pages where lhs.pageCount != rhs.pageCount: return lhs.pageCount > rhs.pageCount
-            default: break
+            case .added: key = .added
+            case .lastRead: key = .lastRead(reading?.metadata.lastRead ?? .distantPast)
+            case .title: key = .title(displaysJapaneseTitle ? item.displayTitle : item.detail.title)
+            case .size: key = .count(item.byteCount)
+            case .pages: key = .count(Int64(item.pageCount))
             }
-            if lhs.createdDate != rhs.createdDate { return lhs.createdDate > rhs.createdDate }
-            return lhs.id < rhs.id
+            matches.append(Match(index: index, key: key, createdDate: item.createdDate, id: item.id))
         }
+        matches.sort { $0.precedes($1) }
+        return matches.map { items[$0.index] }
     }
 }
 
@@ -172,7 +197,10 @@ struct CacheReducer {
         var groupError: DownloadGroupError?
 
         var groupItems: [GalleryCacheItem] {
-            items.filter { groupFilter.includes($0.id, in: groups) }
+            let filter = groupFilter
+            if filter == .all { return items }
+            let library = groups
+            return items.filter { filter.includes($0.id, in: library) }
         }
     }
 

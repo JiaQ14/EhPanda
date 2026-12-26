@@ -1,0 +1,44 @@
+#!/bin/bash
+# Run from the app project root. See README.md for fixture and simulator setup.
+set -euo pipefail
+: "${PERF_ROOT:?Set PERF_ROOT to an isolated scratch directory}"
+: "${PERF_SIM:?Set PERF_SIM to an isolated simulator UDID}"
+case "${1:-}" in
+    base) project="$PERF_ROOT/base/EhPanda.xcodeproj"; dd="$PERF_ROOT/ddbase"
+          flags=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) PERF_BASELINE');;
+    new) project="EhPanda.xcodeproj"; dd="$PERF_ROOT/ddnew"; flags=();;
+    *) echo "Expected base or new, then build, test or measure, then optional XCTest classes." >&2; exit 2;;
+esac
+action=${2:?Expected build, test or measure}
+shift 2
+destination=(-destination "platform=iOS Simulator,id=$PERF_SIM" -parallel-testing-enabled NO)
+case "$action" in
+    build)
+        exec xcodebuild -project "$project" -scheme EhPanda -configuration Release \
+            "${destination[@]}" -derivedDataPath "$dd" -clonedSourcePackagesDirPath "$PERF_ROOT/Packages" \
+            -disableAutomaticPackageResolution -skipPackageUpdates ENABLE_TESTABILITY=YES \
+            ${flags[@]+"${flags[@]}"} build-for-testing
+        ;;
+    test|measure) ;;
+    *) echo "Invalid action: $action" >&2; exit 2;;
+esac
+products="$dd/Build/Products"
+runs=("$products"/EhPanda_iphonesimulator*.xctestrun)
+if (( ${#runs[@]} != 1 )) || [[ ! -f "${runs[0]}" ]]; then
+    echo "Build first with one Xcode/SDK in this scratch directory." >&2
+    exit 1
+fi
+run=${runs[0]}
+tests=()
+if [[ $action == measure ]]; then
+    if (( $# == 0 )); then
+        echo "Specify benchmark classes, e.g. PerfShelfTests PerfGridTests." >&2
+        exit 2
+    fi
+    plutil -replace EhPandaTests.EnvironmentVariables.EH_PERF -string 1 -o "$products/Metrics.xctestrun" "$run"
+    run="$products/Metrics.xctestrun"
+    for name in "$@"; do tests+=("-only-testing:EhPandaTests/$name/testBenchmark"); done
+else
+    for name in "$@"; do tests+=("-only-testing:EhPandaTests/$name"); done
+fi
+exec xcodebuild test-without-building -xctestrun "$run" "${destination[@]}" ${tests[@]+"${tests[@]}"}

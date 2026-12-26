@@ -1654,6 +1654,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
     }
 
     private static let spatialBucketHeight: CGFloat = 512
+    private static let maxCachedCandidates = 256
 
     private var itemIdentifiers = [WaterfallItemID]()
     private var indexPathsByIdentifier = [WaterfallItemID: IndexPath]()
@@ -1662,6 +1663,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
     private var itemAttributes = [UICollectionViewLayoutAttributes]()
     private var statesAfterItems = [WaterfallLayoutState]()
     private var itemIndexesByVerticalBucket = [Int: [Int]]()
+    private var cachedCandidates: (buckets: ClosedRange<Int>, indexes: [Int])?
     private var calculatedContentSize = CGSize.zero
     private var lastBoundsWidth = CGFloat.zero
     private var lastColumnCount = 0
@@ -1861,10 +1863,8 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             return
         }
 
-        let previousAttributes = itemAttributes
-        let previousStates = statesAfterItems
         var startIndex = min(requestedStartIndex, itemCount)
-        if startIndex > previousAttributes.count || startIndex > previousStates.count {
+        if startIndex > itemAttributes.count || startIndex > statesAfterItems.count {
             startIndex = 0
         }
         let invalidThrough = min(
@@ -1872,8 +1872,13 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             max(startIndex, itemCount - 1)
         )
 
-        itemAttributes = Array(previousAttributes.prefix(startIndex))
-        statesAfterItems = Array(previousStates.prefix(startIndex))
+        // Stage only the changed span. Keeping a snapshot of either array here
+        // would force a copy of the entire grid even for a footer measurement.
+        var newAttributes = [UICollectionViewLayoutAttributes]()
+        var newStates = [WaterfallLayoutState]()
+        let minimumCount = min(itemCount, invalidThrough + 1) - startIndex
+        newAttributes.reserveCapacity(minimumCount)
+        newStates.reserveCapacity(minimumCount)
         var state = startIndex == 0
             ? WaterfallLayoutCalculator.initialState(
                 columnCount: columnCount,
@@ -1881,9 +1886,9 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             )
             : statesAfterItems[startIndex - 1]
 
-        var index = startIndex
-        var reusedSuffixStart: Int?
-        while index < itemCount {
+        let hasReusableSuffix = itemAttributes.count == itemCount && statesAfterItems.count == itemCount
+        var replacedEnd = itemAttributes.count
+        for index in startIndex..<itemCount {
             let identifier = itemIdentifiers[index]
             let item = WaterfallLayoutItem(
                 height: measuredHeights[identifier] ?? estimatedHeight(
@@ -1918,40 +1923,31 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
                 forCellWith: IndexPath(item: index, section: 0)
             )
             attributes.frame = frame
-            itemAttributes.append(attributes)
-            statesAfterItems.append(state)
+            newAttributes.append(attributes)
+            newStates.append(state)
 
-            let suffixStart = index + 1
-            let hasReusableSuffix =
-                previousAttributes.count == itemCount
-                && previousStates.count == itemCount
-            let canReuseUnchangedSuffix =
-                index >= invalidThrough
-                && previousAttributes.indices.contains(index)
-                && previousStates.indices.contains(index)
-                && frame.isApproximatelyEqual(to: previousAttributes[index].frame)
-                && state.isApproximatelyEqual(to: previousStates[index])
-                && hasReusableSuffix
-            if canReuseUnchangedSuffix {
-                reusedSuffixStart = suffixStart
-                if suffixStart < itemCount {
-                    itemAttributes.append(contentsOf: previousAttributes[suffixStart..<itemCount])
-                    statesAfterItems.append(contentsOf: previousStates[suffixStart..<itemCount])
-                }
+            if hasReusableSuffix, index >= invalidThrough,
+               frame.isApproximatelyEqual(to: itemAttributes[index].frame),
+               state.isApproximatelyEqual(to: statesAfterItems[index]) {
+                replacedEnd = index + 1
                 break
             }
-            index += 1
+        }
+
+        let replacedRange = startIndex..<replacedEnd
+        updateSpatialIndex(replacing: replacedRange, with: newAttributes)
+        if replacedRange == itemAttributes.indices {
+            itemAttributes = newAttributes
+            statesAfterItems = newStates
+        } else {
+            itemAttributes.replaceSubrange(replacedRange, with: newAttributes)
+            statesAfterItems.replaceSubrange(replacedRange, with: newStates)
         }
 
         let contentHeight = itemCount == 0
             ? 0
             : (statesAfterItems.last?.columnBottoms.max() ?? 0) + sectionInsets.bottom
         calculatedContentSize = CGSize(width: bounds.width, height: contentHeight)
-        updateSpatialIndex(
-            replacing: startIndex..<(reusedSuffixStart ?? previousAttributes.count),
-            with: startIndex..<(reusedSuffixStart ?? itemAttributes.count),
-            previousAttributes: previousAttributes
-        )
         invalidFromIndex = nil
         invalidThroughIndex = 0
     }
@@ -1961,20 +1957,27 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
               let bucketRange = Self.verticalBucketRange(for: rect)
         else { return [] }
 
-        var candidateIndexes = Set<Int>()
-        for bucket in bucketRange {
-            itemIndexesByVerticalBucket[bucket]?.forEach {
-                candidateIndexes.insert($0)
+        // Adjacent scroll positions often span the same buckets, not the same cells.
+        let indexes: [Int]
+        if let cachedCandidates, cachedCandidates.buckets == bucketRange {
+            indexes = cachedCandidates.indexes
+        } else {
+            var candidates = Set<Int>()
+            for bucket in bucketRange {
+                if let bucketIndexes = itemIndexesByVerticalBucket[bucket] {
+                    candidates.formUnion(bucketIndexes)
+                }
+            }
+            indexes = candidates.sorted()
+            if indexes.count <= Self.maxCachedCandidates {
+                cachedCandidates = (bucketRange, indexes)
             }
         }
-        return candidateIndexes
-            .sorted()
-            .compactMap { index in
-                guard itemAttributes.indices.contains(index),
-                      itemAttributes[index].frame.intersects(rect)
-                else { return nil }
-                return itemAttributes[index]
-            }
+        return indexes.compactMap { index in
+            guard itemAttributes.indices.contains(index) else { return nil }
+            let attributes = itemAttributes[index]
+            return attributes.frame.intersects(rect) ? attributes : nil
+        }
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
@@ -2038,32 +2041,29 @@ private extension WaterfallCollectionLayout {
 
     func updateSpatialIndex(
         replacing previousRange: Range<Int>,
-        with currentRange: Range<Int>,
-        previousAttributes: [UICollectionViewLayoutAttributes]
+        with newAttributes: [UICollectionViewLayoutAttributes]
     ) {
-        let startIndex = min(previousRange.lowerBound, currentRange.lowerBound)
-        let endIndex = max(previousRange.upperBound, currentRange.upperBound)
-        var affectedBuckets = Set<Int>()
-        for attributes in previousAttributes[previousRange] {
-            guard let range = Self.verticalBucketRange(for: attributes.frame) else { continue }
-            affectedBuckets.formUnion(range)
-        }
-        for index in currentRange {
-            guard let range = Self.verticalBucketRange(
-                for: itemAttributes[index].frame
-            ) else { continue }
-            affectedBuckets.formUnion(range)
-        }
-        for bucket in affectedBuckets {
-            guard var indexes = itemIndexesByVerticalBucket[bucket] else { continue }
-            indexes.removeAll { $0 >= startIndex && $0 < endIndex }
-            itemIndexesByVerticalBucket[bucket] = indexes.isEmpty ? nil : indexes
+        cachedCandidates = nil
+        if previousRange == itemAttributes.indices {
+            itemIndexesByVerticalBucket.removeAll()
+        } else {
+            // Only old buckets can contain indexes that need removing.
+            var affectedBuckets = Set<Int>()
+            for attributes in itemAttributes[previousRange] {
+                guard let range = Self.verticalBucketRange(for: attributes.frame) else { continue }
+                affectedBuckets.formUnion(range)
+            }
+            for bucket in affectedBuckets {
+                itemIndexesByVerticalBucket[bucket]?.removeAll { previousRange.contains($0) }
+                if itemIndexesByVerticalBucket[bucket]?.isEmpty == true {
+                    itemIndexesByVerticalBucket[bucket] = nil
+                }
+            }
         }
 
-        for index in currentRange {
-            guard let range = Self.verticalBucketRange(
-                for: itemAttributes[index].frame
-            ) else { continue }
+        for (offset, attributes) in newAttributes.enumerated() {
+            guard let range = Self.verticalBucketRange(for: attributes.frame) else { continue }
+            let index = previousRange.lowerBound + offset
             for bucket in range {
                 itemIndexesByVerticalBucket[bucket, default: []].append(index)
             }

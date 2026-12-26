@@ -111,7 +111,7 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
     var displayTitle: String {
         detail.jpnTitle ?? detail.title
     }
-    var directoryURL: URL? {
+    private static func directoryURL(named folderName: String) -> URL? {
         guard let rootURL = FileUtil.galleryCachesDirectoryURL else { return nil }
         return Self.validatedChildURL(
             named: folderName,
@@ -120,10 +120,27 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
             allowsMissing: true
         )
     }
-    var coverFileURL: URL? {
-        guard let directoryURL, let coverFileName else { return nil }
-        return Self.validatedChildURL(named: coverFileName, in: directoryURL)
+    var directoryURL: URL? { Self.directoryURL(named: folderName) }
+
+    // Keep only enough metadata to compare covers. Resolve and validate paths
+    // at use time, including when a file was replaced outside the app.
+    struct CoverFile: Equatable {
+        let folder: String
+        let name: String
+        let directoryID: UUID?
+        let updated: Date
+
+        var url: URL? {
+            guard let directory = GalleryCacheItem.directoryURL(named: folder) else { return nil }
+            return GalleryCacheItem.validatedChildURL(named: name, in: directory)
+        }
     }
+
+    var coverFile: CoverFile? {
+        guard let coverFileName else { return nil }
+        return CoverFile(folder: folderName, name: coverFileName, directoryID: directoryIdentifier, updated: updatedDate)
+    }
+    var coverFileURL: URL? { coverFile?.url }
     var localImageURLs: [Int: URL] {
         guard let directoryURL else { return [:] }
         return localImages(in: directoryURL)

@@ -277,6 +277,9 @@ extension DatabaseClient {
     @MainActor func fetchAppEnv() -> AppEnv {
         fetchOrCreate(entityType: AppEnvMO.self).toEntity()
     }
+    @MainActor func fetchSearchPreferences() -> AppEnv.SearchPreferences {
+        fetchOrCreate(entityType: AppEnvMO.self).searchPreferences()
+    }
     @MainActor func fetchSetting() -> Setting {
         fetchOrCreate(entityType: AppEnvMO.self).setting?.toObject() ?? Setting()
     }
@@ -325,10 +328,10 @@ extension DatabaseClient {
         return range == .popular ? filter.forPopular : filter
     }
     @MainActor func fetchHistoryKeywords() -> [String] {
-        fetchAppEnv().historyKeywords
+        fetchOrCreate(entityType: AppEnvMO.self).historyKeywords?.toObject() ?? []
     }
     @MainActor func fetchQuickSearchWords() -> [QuickSearchWord] {
-        fetchAppEnv().quickSearchWords
+        fetchOrCreate(entityType: AppEnvMO.self).quickSearchWords?.toObject() ?? []
     }
     @MainActor func fetchGalleryPreviewURLs(gid: String) async -> [Int: URL]? {
         guard gid.isValidGID else { return nil }
@@ -380,28 +383,66 @@ extension DatabaseClient {
         await SystemSearchIndexService.shared.synchronize(using: fetchSetting(), historyCleared: true)
     }
     @MainActor func cacheGalleries(_ galleries: [Gallery]) {
-        for gallery in galleries.filter({ $0.id.isValidGID }) {
-            let storedMO = fetch(
-                entityType: GalleryMO.self, gid: gallery.gid
-            ) { managedObject in
-                managedObject?.category = gallery.category.rawValue
-                managedObject?.coverURL = gallery.coverURL
-                managedObject?.galleryURL = gallery.galleryURL
-                managedObject?.pageCount = Int64(gallery.pageCount)
-                managedObject?.postedDate = gallery.postedDate
-                managedObject?.rating = gallery.rating
-                managedObject?.tags = gallery.tags.toData()
-                managedObject?.title = gallery.title
-                managedObject?.token = gallery.token
-                if let uploader = gallery.uploader {
-                    managedObject?.uploader = uploader
-                }
-            }
-            if storedMO == nil {
-                gallery.toManagedObject(in: PersistenceController.shared.container.viewContext)
+        do {
+            try Self.upsertGalleries(galleries, in: PersistenceController.shared.container.viewContext)
+            saveContext()
+        } catch {
+            Logger.error(error)
+        }
+    }
+
+    @MainActor static func upsertGalleries(_ galleries: [Gallery], in context: NSManagedObjectContext) throws {
+        let valid = galleries.filter { $0.id.isValidGID }
+        guard !valid.isEmpty else { return }
+        guard let entity = NSEntityDescription.entity(forEntityName: "GalleryMO", in: context) else {
+            throw AppError.databaseCorrupted("Missing GalleryMO entity.")
+        }
+
+        // Keep the materialized-object fast path, but scan the context only once.
+        var missing = Set(valid.lazy.map(\.gid))
+        var rows = [String: GalleryMO](minimumCapacity: missing.count)
+        for case let row as GalleryMO in context.registeredObjects where !row.isFault && !row.isDeleted {
+            if missing.remove(row.gid) != nil {
+                rows[row.gid] = row
+                if missing.isEmpty { break }
             }
         }
-        saveContext()
+
+        // Resolve all misses before mutating anything: a failed fetch is not an empty result.
+        let ids = Array(missing)
+        let batchSize = 250
+        let request = NSFetchRequest<GalleryMO>()
+        request.entity = entity
+        request.returnsObjectsAsFaults = false
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            request.predicate = NSPredicate(format: "gid IN %@", Array(ids[start...].prefix(batchSize)))
+            for row in try context.fetch(request) where rows[row.gid] == nil {
+                rows[row.gid] = row
+            }
+        }
+
+        // Replay in input order: only the first insert supplies history, nil uploaders never erase a value.
+        for gallery in valid {
+            let row: GalleryMO
+            if let existing = rows[gallery.gid] {
+                row = existing
+            } else {
+                row = GalleryMO(entity: entity, insertInto: context)
+                row.gid = gallery.gid
+                row.lastOpenDate = gallery.lastOpenDate
+                rows[gallery.gid] = row
+            }
+            row.category = gallery.category.rawValue
+            row.coverURL = gallery.coverURL
+            row.galleryURL = gallery.galleryURL
+            row.pageCount = Int64(gallery.pageCount)
+            row.postedDate = gallery.postedDate
+            row.rating = gallery.rating
+            row.tags = gallery.tags.toData()
+            row.title = gallery.title
+            row.token = gallery.token
+            if let uploader = gallery.uploader { row.uploader = uploader }
+        }
     }
 }
 
@@ -647,7 +688,7 @@ extension DatabaseClient {
 
     // Update User
     @MainActor func updateUserProperty(_ commitChanges: @escaping (inout User) -> Void) {
-        var user = fetchAppEnv().user
+        var user: User = fetchOrCreate(entityType: AppEnvMO.self).user?.toObject() ?? User()
         commitChanges(&user)
         updateUser(user)
     }

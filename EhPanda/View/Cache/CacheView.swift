@@ -118,15 +118,16 @@ struct CacheView: View {
     }
 
     private func listPresentations(_ items: [GalleryCacheItem]) -> [String: GalleryListPresentation] {
-        Dictionary(uniqueKeysWithValues: items.map { item in
+        let revision = cacheActionRevision
+        let assignments = store.groups.assignments
+        return Dictionary(uniqueKeysWithValues: items.lazy.map { item in
             (
                 item.id,
                 GalleryListPresentation(
-                    coverURL: item.coverFileURL
-                        ?? item.detail.coverURL
-                        ?? item.gallery.coverURL,
+                    coverURL: item.detail.coverURL ?? item.gallery.coverURL,
                     status: nil,
-                    actionRevision: AnyHashable([cacheActionRevision, AnyHashable(store.groups.assignments[item.id])])
+                    actionRevision: AnyHashable([revision, AnyHashable(assignments[item.id])]),
+                    localCover: item.coverFile
                 )
             )
         })
@@ -242,7 +243,7 @@ struct CacheView: View {
             isRoot: embedsInNavigationStack
         )
         .toolbar {
-            if !showGroups { toolbarContent }
+            if !showGroups { toolbarContent(hasResults: !items.isEmpty) }
             else {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(L10n.Localizable.DownloadGroups.manage, systemImage: "folder.badge.gearshape") {
@@ -561,7 +562,8 @@ struct CacheView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 18) {
                         let books = store.items.filter(\.isLibraryBook)
-                        let groups = Dictionary(grouping: books) { store.groups.assignments[$0.id] }
+                        let assignments = store.groups.assignments
+                        let groups = Dictionary(grouping: books) { assignments[$0.id] }
                         groupButton(.all, name: L10n.Localizable.DownloadGroups.all, members: books)
                         ForEach(store.groups.groups) { group in
                             groupButton(.group(group.id), name: group.name, members: groups[group.id] ?? [],
@@ -648,14 +650,14 @@ struct CacheView: View {
     }
 
     @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
+    private func toolbarContent(hasResults: Bool) -> some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button(L10n.Localizable.Beta.check, systemImage: "checkmark.shield") { checking = true }
                 Button(L10n.Localizable.DownloadGroups.organize, systemImage: "folder.badge.plus") {
                     groupSheet = .organize
                 }
-                .disabled(!store.hasLoadedGroups || orderedItems.isEmpty)
+                .disabled(!store.hasLoadedGroups || !hasResults)
 
                 Divider()
                 GalleryDisplayPicker(mode: $setting.listDisplayMode)
@@ -911,7 +913,8 @@ struct DownloadGroupManagerView: View {
                     }
                 }
                 Section {
-                    let grouped = Dictionary(grouping: store.items) { store.groups.assignments[$0.id] }
+                    let assignments = store.groups.assignments
+                    let grouped = Dictionary(grouping: store.items) { assignments[$0.id] }
                     ForEach(store.groups.groups) { group in
                         let members = grouped[group.id] ?? []
                         HStack {

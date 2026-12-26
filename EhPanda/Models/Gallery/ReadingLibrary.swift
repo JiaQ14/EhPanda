@@ -194,28 +194,70 @@ final class ReadingLibrary {
         recentsVersion &+= 1
     }
 
-    func continueReading(limit: Int? = nil) -> [Gallery] {
-        let dates = records.compactMapValues { record -> Date? in
-            guard record.page > 0, !record.metadata.hidden else { return nil }
-            return record.metadata.lastRead
+    private struct Recent {
+        let id: String
+        let date: Date
+
+        init?(_ id: String, _ record: ReadingRecord) {
+            guard record.page > 0, !record.metadata.hidden, let date = record.metadata.lastRead else { return nil }
+            self.id = id
+            self.date = date
         }
-        guard !dates.isEmpty else { return [] }
-        let candidates = dates.sorted {
-            $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value
-        }.map(\.key)
+
+        func precedes(_ other: Recent) -> Bool {
+            date == other.date ? id < other.id : date > other.date
+        }
+    }
+
+    // Keep only the newest batch in order. Once full, most records need just one comparison.
+    private static func newest(_ records: [String: ReadingRecord], count: Int) -> [Recent] {
+        var batch = [Recent]()
+        batch.reserveCapacity(count)
+        for (id, record) in records {
+            guard let item = Recent(id, record) else { continue }
+            if batch.count == count {
+                guard item.precedes(batch[count - 1]) else { continue }
+                batch.removeLast()
+            }
+            let index = batch.firstIndex { item.precedes($0) } ?? batch.endIndex
+            batch.insert(item, at: index)
+        }
+        return batch
+    }
+
+    func continueReading(limit: Int? = nil) -> [Gallery] {
         var result = [Gallery]()
-        // Home and Siri only need the first few unfinished books. Don't decode
-        // tags and other metadata for the entire history on every return.
-        let batchSize = limit == nil ? 400 : 32
-        for start in stride(from: 0, to: candidates.count, by: batchSize) {
-            let ids = Array(candidates[start...].prefix(batchSize))
+        func appendBatch(_ ids: [String]) -> Bool {
             let byID = Dictionary(loadGalleries(ids).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for id in ids {
                 guard let gallery = byID[id], gallery.pageCount > 0,
                       record(id).status(total: gallery.pageCount) == .reading else { continue }
                 result.append(gallery)
-                if let limit, result.count >= limit { return result }
+                if let limit, result.count >= limit { return true }
             }
+            return false
+        }
+
+        let snapshot = records
+        let batchSize = limit == nil ? 400 : 32
+        var cutoff: Recent?
+        if let limit, limit <= batchSize, snapshot.count > batchSize {
+            let batch = Self.newest(snapshot, count: batchSize)
+            guard !batch.isEmpty, !appendBatch(batch.map(\.id)), batch.count == batchSize else { return result }
+            cutoff = batch.last
+        }
+
+        // Finished or missing galleries can exhaust the first batch. Sort the remaining
+        // candidates once, without rescanning the history for each subsequent batch.
+        var candidates = [Recent]()
+        for (id, record) in snapshot {
+            guard let item = Recent(id, record) else { continue }
+            if let cutoff, !cutoff.precedes(item) { continue }
+            candidates.append(item)
+        }
+        candidates.sort { $0.precedes($1) }
+        for start in stride(from: 0, to: candidates.count, by: batchSize) {
+            if appendBatch(candidates[start...].prefix(batchSize).map(\.id)) { break }
         }
         return result
     }

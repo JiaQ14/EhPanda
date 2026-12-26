@@ -8,6 +8,15 @@ import CoreData
 public class AppEnvMO: NSManagedObject {}
 
 extension AppEnvMO: ManagedObjectProtocol {
+    // A search refresh does not need to deserialize settings or the tag dictionary.
+    func searchPreferences() -> AppEnv.SearchPreferences {
+        .init(
+            searchFilter: searchFilter?.toObject() ?? Filter(),
+            historyKeywords: historyKeywords?.toObject() ?? [],
+            quickSearchWords: quickSearchWords?.toObject() ?? []
+        )
+    }
+
     func toEntity() -> AppEnv {
         AppEnv(
             user: user?.toObject() ?? User(),

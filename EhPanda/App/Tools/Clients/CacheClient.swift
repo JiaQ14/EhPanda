@@ -270,6 +270,43 @@ struct GalleryPageFailures: Error {
 }
 
 enum GalleryPageFile {
+    fileprivate static func numberedFiles(
+        in directoryURL: URL,
+        pageCount: Int,
+        zeroBased: Bool,
+        accepting: (Int, String) -> Bool = { _, _ in true }
+    ) -> [Int: String] {
+        guard pageCount > 0,
+              let fileURLs = try? FileManager.default.contentsOfDirectory(
+                at: directoryURL,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+              )
+        else { return [:] }
+
+        let numbers = zeroBased ? 0...(pageCount - 1) : 1...pageCount
+        var files = [Int: String]()
+        for fileURL in fileURLs {
+            guard JHenTaiCacheImporter.imageExtensions.contains(fileURL.pathExtension.lowercased()),
+                  let number = Int(fileURL.deletingPathExtension().lastPathComponent),
+                  numbers.contains(number)
+            else { continue }
+            let index = zeroBased ? number + 1 : number
+            let name = fileURL.lastPathComponent
+            guard accepting(index, name) else { continue }
+            // Only candidates for the same page compete. Keep the first on a tie, like a stable sort.
+            if let current = files[index], name.localizedStandardCompare(current) != .orderedAscending {
+                continue
+            }
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true,
+                  values.isSymbolicLink != true
+            else { continue }
+            files[index] = name
+        }
+        return files
+    }
+
     static func destination(
         in directory: URL, item: GalleryCacheItem, index: Int, extension fileExtension: String
     ) throws -> URL {
@@ -337,7 +374,7 @@ struct JHenTaiCacheImporter {
                 string: "https://e-hentai.org/g/\(gid)/\(metadata.gallery.token)/"
             )
         let uploader = metadata.gallery.uploader ?? ""
-        let pageFiles = pageFiles(
+        let pageFiles = importedPageFiles(
             in: directoryURL,
             pageCount: metadata.gallery.pageCount
         )
@@ -400,7 +437,7 @@ struct JHenTaiCacheImporter {
             updatedDate: updatedDate,
             byteCount: byteCount(of: pageFiles, in: directoryURL),
             errorDescription: nil,
-            coverFileName: pageFiles.sorted(by: { $0.key < $1.key }).first?.value,
+            coverFileName: pageFiles.min(by: { $0.key < $1.key })?.value,
             pageFiles: pageFiles,
             pageIdentifiers: Dictionary(
                 uniqueKeysWithValues: pageFiles.keys.map { ($0, UUID()) }
@@ -414,7 +451,7 @@ struct JHenTaiCacheImporter {
         in directoryURL: URL,
         pageCount: Int
     ) -> [Int: String] {
-        pageFiles(in: directoryURL, pageCount: pageCount)
+        GalleryPageFile.numberedFiles(in: directoryURL, pageCount: pageCount, zeroBased: true)
     }
 }
 
@@ -475,40 +512,6 @@ private extension JHenTaiCacheImporter {
             case url
             case originalImageURL = "originalImageUrl"
         }
-    }
-
-    static func pageFiles(
-        in directoryURL: URL,
-        pageCount: Int
-    ) -> [Int: String] {
-        guard let fileURLs = try? FileManager.default.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [:] }
-
-        var pageFiles = [Int: String]()
-        let sortedFileURLs = fileURLs.sorted {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent)
-                == .orderedAscending
-        }
-        for fileURL in sortedFileURLs {
-            let fileExtension = fileURL.pathExtension.lowercased()
-            guard imageExtensions.contains(fileExtension),
-                  let serialNumber = Int(
-                    fileURL.deletingPathExtension().lastPathComponent
-                  ),
-                  (0..<pageCount).contains(serialNumber),
-                  pageFiles[serialNumber + 1] == nil,
-                  let values = try? fileURL.resourceValues(
-                    forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-                  ),
-                  values.isRegularFile == true,
-                  values.isSymbolicLink != true
-            else { continue }
-            pageFiles[serialNumber + 1] = fileURL.lastPathComponent
-        }
-        return pageFiles
     }
 
     static func remoteImageURLs(
@@ -1904,7 +1907,7 @@ actor GalleryCacheManager {
             item.coverFileName = nil
         }
         if item.coverFileName == nil {
-            item.coverFileName = item.pageFiles.sorted(by: { $0.key < $1.key }).first?.value
+            item.coverFileName = item.pageFiles.min(by: { $0.key < $1.key })?.value
         }
         item.byteCount = byteCount(of: item)
         if item.hasAllPages {
@@ -2952,12 +2955,10 @@ actor GalleryCacheManager {
         var validated = [Int: String]()
         var seenFileNames = Set<String>()
         let localImageURLs = item.localImages(in: directory)
-        for (index, fileName) in item.pageFiles.sorted(by: { $0.key < $1.key }) {
-            guard (1...item.pageCount).contains(index),
-                  !seenFileNames.contains(fileName),
-                  localImageURLs[index] != nil
+        for index in localImageURLs.keys.sorted() {
+            guard let fileName = item.pageFiles[index],
+                  seenFileNames.insert(fileName).inserted
             else { continue }
-            seenFileNames.insert(fileName)
             validated[index] = fileName
         }
         return validated
@@ -2968,6 +2969,8 @@ actor GalleryCacheManager {
         in directoryURL: URL
     ) -> [Int: String] {
         var pageFiles = validatedPageFiles(item, in: directoryURL)
+        // Only validated, distinct manifest files count. Discovery can only fill holes.
+        if pageFiles.count == item.pageCount { return pageFiles }
         var seenFileNames = Set(pageFiles.values)
         let hasJHenTaiMetadata = FileManager.default.fileExists(
             atPath: directoryURL.appendingPathComponent(
@@ -2975,42 +2978,16 @@ actor GalleryCacheManager {
             ).path
         )
 
-        if hasJHenTaiMetadata {
-            for (index, fileName) in JHenTaiCacheImporter.importedPageFiles(
-                in: directoryURL,
-                pageCount: item.pageCount
-            ) where pageFiles[index] == nil && !seenFileNames.contains(fileName) {
-                pageFiles[index] = fileName
-                seenFileNames.insert(fileName)
-            }
-            return pageFiles
+        let candidates = GalleryPageFile.numberedFiles(
+            in: directoryURL,
+            pageCount: item.pageCount,
+            zeroBased: hasJHenTaiMetadata
+        ) { index, name in
+            // JHenTai picks its winner before checking for conflicts with the manifest.
+            pageFiles[index] == nil && (hasJHenTaiMetadata || !seenFileNames.contains(name))
         }
-
-        guard let fileURLs = try? FileManager.default.contentsOfDirectory(
-            at: directoryURL,
-            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
-            options: [.skipsHiddenFiles]
-        ) else { return pageFiles }
-        for fileURL in fileURLs.sorted(by: {
-            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent)
-                == .orderedAscending
-        }) {
-            let fileName = fileURL.lastPathComponent
-            guard JHenTaiCacheImporter.imageExtensions.contains(
-                fileURL.pathExtension.lowercased()
-            ),
-                  let index = Int(fileURL.deletingPathExtension().lastPathComponent),
-                  (1...item.pageCount).contains(index),
-                  pageFiles[index] == nil,
-                  !seenFileNames.contains(fileName),
-                  let values = try? fileURL.resourceValues(
-                    forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
-                  ),
-                  values.isRegularFile == true,
-                  values.isSymbolicLink != true
-            else { continue }
+        for (index, fileName) in candidates where seenFileNames.insert(fileName).inserted {
             pageFiles[index] = fileName
-            seenFileNames.insert(fileName)
         }
         return pageFiles
     }

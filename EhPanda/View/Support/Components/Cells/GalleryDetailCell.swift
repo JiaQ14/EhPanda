@@ -8,16 +8,20 @@ import Kingfisher
 import ComposableArchitecture
 
 struct GalleryListPresentation: Equatable {
-    let coverURL: URL?
+    private let remoteCoverURL: URL?
+    private let localCover: GalleryCacheItem.CoverFile?
+    var coverURL: URL? { localCover?.url ?? remoteCoverURL }
     let status: GalleryListStatus?
     let actionRevision: AnyHashable?
 
     init(
         coverURL: URL?,
         status: GalleryListStatus?,
-        actionRevision: AnyHashable? = nil
+        actionRevision: AnyHashable? = nil,
+        localCover: GalleryCacheItem.CoverFile? = nil
     ) {
-        self.coverURL = coverURL
+        remoteCoverURL = coverURL
+        self.localCover = localCover
         self.status = status
         self.actionRevision = actionRevision
     }
@@ -598,11 +602,8 @@ struct GalleryDetailCell: View {
             height: Defaults.ImageSize.rowH * displayScale
         )
     }
-    private var coverURL: URL? {
-        presentation?.coverURL ?? gallery.coverURL
-    }
-
     var body: some View {
+        let coverURL = presentation?.coverURL ?? gallery.coverURL
         HStack(alignment: .top, spacing: GalleryStyle.spacing) {
             KFImage(coverURL)
                 .placeholder { Placeholder(style: .activity(ratio: Defaults.ImageSize.rowAspect)) }

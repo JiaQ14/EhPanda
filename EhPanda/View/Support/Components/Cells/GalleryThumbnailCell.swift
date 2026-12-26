@@ -53,9 +53,6 @@ struct GalleryThumbnailCell: View {
             height: width / Defaults.ImageSize.rowAspect * displayScale
         )
     }
-    private var coverURL: URL? {
-        presentation?.coverURL ?? gallery.coverURL
-    }
 
     static func informationHeight(
         gallery: Gallery,
@@ -117,6 +114,7 @@ struct GalleryThumbnailCell: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: GalleryStyle.coverRadius, style: .continuous)
         let coversOnly = setting.listDisplayMode == .covers
+        let coverURL = presentation?.coverURL ?? gallery.coverURL
 
         VStack(alignment: .leading, spacing: 0) {
             KFImage(coverURL)
