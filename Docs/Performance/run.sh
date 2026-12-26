@@ -85,6 +85,8 @@ elif [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testDatabaseReadingBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testMetadataBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testReadingBadgeBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testDownloadSnapshotBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testDownloadBadgeBenchmark")
         fi
     done
 else

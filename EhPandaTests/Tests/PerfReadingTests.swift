@@ -706,6 +706,192 @@ final class PerfReadingTests: XCTestCase {
         }
     }
 
+    #if targetEnvironment(simulator)
+    @MainActor func testDownloadBadgesTrackReplacementAndDuplicateCovers() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let library = ReadingLibrary.shared
+        let original = library.downloaded
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            library.updateDownloads(original)
+            previous?.makeKey()
+        }
+
+        let first = Self.gallery("9200101"), second = Self.gallery("9200102")
+        library.updateDownloads([])
+        let host = UIHostingController(rootView: HStack(spacing: 0) {
+            GalleryProgressOverlay(gallery: first).frame(width: 88, height: 50)
+            GalleryProgressOverlay(gallery: second).frame(width: 88, height: 50)
+            GalleryProgressOverlay(gallery: first).frame(width: 88, height: 50)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.white)
+        .ignoresSafeArea())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+
+        // Sample just the center strip. Each unread cover has no dark pixels
+        // unless the real download capsule is visible, even in dark mode.
+        let width = 264, height = 64
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
+        let cases: [(Set<String>, [Bool])] = [
+            ([], [false, false, false]), ([first.id], [true, false, true]),
+            ([second.id], [false, true, false]), ([second.id, "9999999"], [false, true, false]),
+            ([first.id, second.id], [true, true, true]), ([], [false, false, false])
+        ]
+        for (ids, expected) in cases {
+            library.updateDownloads(ids)
+            var actual = [Bool]()
+            for _ in 0..<15 {
+                try await Task.sleep(for: .milliseconds(30))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                let image = renderer.image { context in
+                    context.cgContext.translateBy(x: 132 - window.bounds.midX, y: 32 - window.bounds.midY)
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let pixels = try XCTUnwrap(image.cgImage)
+                var bytes = [UInt8](repeating: 0, count: width * height)
+                try bytes.withUnsafeMutableBytes { buffer in
+                    let context = try XCTUnwrap(CGContext(
+                        data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                        bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                        bitmapInfo: CGImageAlphaInfo.none.rawValue
+                    ))
+                    context.draw(pixels, in: CGRect(x: 0, y: 0, width: width, height: height))
+                }
+                var ink = [0, 0, 0]
+                for index in bytes.indices where bytes[index] < 160 {
+                    ink[(index % width) / 88] += 1
+                }
+                actual = ink.map { $0 > 80 }
+                if actual == expected { break }
+            }
+            XCTAssertEqual(actual, expected, "Downloaded IDs: \(ids)")
+        }
+    }
+
+    @MainActor func testDownloadSnapshotBenchmark() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let library = ReadingLibrary(file: nil, loadGalleries: { _ in [] }, savePage: { _, _ in })
+        for count in [0, 256, 4_096] {
+            let seed = Set((0..<count).map { String(8_000_000 + $0) })
+            var added = seed
+            added.insert("9000000")
+            let replacement = Set((0..<count).map { String(7_000_000 + $0) })
+            let duplicate = Set(seed.sorted())
+            let cases = [("one", seed, added), ("loadClear", Set<String>(), seed),
+                         ("replace", seed, replacement), ("equal", seed, duplicate)]
+            for (mode, initial, other) in cases where count > 0 || mode == "one" {
+                library.updateDownloads(initial)
+                var samples = [Double]()
+                var checksum = 0
+                for pass in 0...7 {
+                    let start = CACurrentMediaTime()
+                    for step in 0..<64 {
+                        library.updateDownloads(step.isMultiple(of: 2) ? other : initial)
+                        checksum += library.downloaded.count
+                    }
+                    let elapsed = CACurrentMediaTime() - start
+                    if pass > 0 { samples.append(elapsed * 1_000) }
+                    XCTAssertEqual(library.downloaded, initial)
+                }
+                XCTAssertEqual(checksum, 256 * (initial.count + other.count))
+                print("EH_PERF DownloadSet \(mode) n=\(count) steps=64 median_ms=\(samples.sorted()[3]) "
+                      + "samples_ms=\(samples) checksum=\(checksum)")
+            }
+            // A model-level alternative needs both removals and additions, even
+            // when a replacement has the same count as its predecessor.
+            for (mode, initial, other) in cases where count > 0 && mode != "equal" {
+                let expected = mode == "one" ? 1 : initial.count + other.count
+                var samples = [Double]()
+                var checksum = 0
+                for pass in 0...7 {
+                    var previous = initial
+                    let start = CACurrentMediaTime()
+                    for step in 0..<64 {
+                        let next = step.isMultiple(of: 2) ? other : initial
+                        checksum += previous.symmetricDifference(next).count
+                        previous = next
+                    }
+                    let elapsed = CACurrentMediaTime() - start
+                    if pass > 0 { samples.append(elapsed * 1_000) }
+                }
+                XCTAssertEqual(checksum, 512 * expected)
+                print("EH_PERF DownloadDelta \(mode) n=\(count) steps=64 median_ms=\(samples.sorted()[3]) "
+                      + "samples_ms=\(samples) checksum=\(checksum)")
+            }
+        }
+    }
+
+    @MainActor func testDownloadBadgeBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let library = ReadingLibrary.shared
+        let original = library.downloaded
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            library.updateDownloads(original)
+            previous?.makeKey()
+        }
+        let layouts = [(1, 256, true), (12, 256, true), (60, 256, true), (60, 4_096, true),
+                       (12, 256, false), (60, 4_096, false)]
+        for (count, books, showPages) in layouts {
+            let galleries = (0..<count).map { Self.gallery(String(9_200_000 + $0), pages: 120) }
+            let ids = Set(galleries.map(\.id))
+            let first = try XCTUnwrap(galleries.first?.id)
+            let seed = Set((0..<books).map { String(8_000_000 + $0) })
+            library.updateDownloads(seed)
+            let host = UIHostingController(rootView: VStack(spacing: 0) {
+                ForEach(0..<((count + 3) / 4), id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(Array(galleries.dropFirst(4 * row).prefix(4)), id: \.id) { book in
+                            GalleryProgressOverlay(gallery: book, showPageCount: showPages)
+                                .frame(width: 88, height: 38)
+                        }
+                    }
+                }
+            })
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            let cases = [("visible", seed.union([first])), ("outside", seed.union(["9999999"])),
+                         ("all", seed.union(ids))]
+            for (mode, other) in cases {
+                var times = [Double]()
+                var checksum = 0
+                for pass in 0...5 {
+                    let start = CACurrentMediaTime()
+                    for step in 0..<16 {
+                        library.updateDownloads(step.isMultiple(of: 2) ? other : seed)
+                        host.view.setNeedsLayout()
+                        host.view.layoutIfNeeded()
+                        checksum += library.downloaded.count
+                    }
+                    let elapsed = CACurrentMediaTime() - start
+                    if pass > 0 { times.append(elapsed * 1_000) }
+                    XCTAssertEqual(library.downloaded, seed)
+                }
+                XCTAssertEqual(checksum, 48 * (seed.count + other.count))
+                let metric = showPages ? "DownloadBadge" : "DownloadMark"
+                print("EH_PERF \(metric) \(mode) n=\(count) books=\(books) steps=16 "
+                      + "median_ms=\(times.sorted()[2]) samples_ms=\(times) checksum=\(checksum)")
+            }
+            window.rootViewController = nil
+        }
+    }
+    #endif
+
     @MainActor func testBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         let ids = (0..<16_384).map { String(8_000_000 + $0) }
