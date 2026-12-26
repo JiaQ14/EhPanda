@@ -201,6 +201,7 @@ struct HomeShelf: View {
     let downloads: [String: GalleryCacheItem]
     let showAll: () -> Void
     let open: (Gallery) -> Void
+    var shelfRevision = 0
 
     static func visibleBooks(_ galleries: [Gallery]) -> [Gallery] {
         var seen = Set<String>()
@@ -212,17 +213,32 @@ struct HomeShelf: View {
         return books
     }
 
+    static func coverSnapshots(
+        for books: [Gallery], downloads: [String: GalleryCacheItem]
+    ) -> [String: GalleryCacheItem.CoverFile.Snapshot] {
+        guard !downloads.isEmpty else { return [:] }
+        var files = [String: GalleryCacheItem.CoverFile]()
+        for book in books {
+            files[book.id] = downloads[book.id]?.coverFile
+        }
+        return GalleryCacheItem.CoverFile.snapshots(files)
+    }
+
     var body: some View {
         let books = Self.visibleBooks(galleries)
+        let covers = Self.coverSnapshots(for: books, downloads: downloads)
         return SubSection(title: section.title, showAllAction: showAll) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: GalleryStyle.spacing) {
                     ForEach(GalleryListSnapshot(books)) { entry in
                         let gallery = entry.gallery
                         Button { open(gallery) } label: {
-                            ShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume)
-                                .equatable()
-                                .frame(width: 116)
+                            ShelfBook(
+                                gallery: gallery, cover: covers[gallery.id],
+                                memoryOnly: downloads[gallery.id]?.coverFileName != nil, progress: section == .resume
+                            )
+                            .equatable()
+                            .frame(width: 116)
                         }
                         .buttonStyle(.plain)
                         .galleryContextMenu(gallery: gallery)
@@ -248,9 +264,14 @@ struct ShelfBook: View, Equatable {
     @Environment(\.displayScale) private var scale
 
     init(gallery: Gallery, local: GalleryCacheItem?, progress: Bool) {
+        self.init(gallery: gallery, cover: local?.coverFile?.snapshot,
+                  memoryOnly: local?.coverFileName != nil, progress: progress)
+    }
+
+    init(gallery: Gallery, cover: GalleryCacheItem.CoverFile.Snapshot?, memoryOnly: Bool, progress: Bool) {
         self.gallery = gallery
-        self.cover = local?.coverFile?.snapshot
-        self.memoryOnly = local?.coverFileName != nil
+        self.cover = cover
+        self.memoryOnly = memoryOnly
         self.progress = progress
     }
 

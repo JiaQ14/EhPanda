@@ -113,12 +113,14 @@ struct HomeView: View {
             let galleries = recent
             if !galleries.isEmpty {
                 let local = HomeDownloads.localBooks(in: cache?.items ?? [], matching: galleries)
-                HomeShelf(section: section, galleries: galleries, downloads: local, showAll: all, open: read)
+                HomeShelf(section: section, galleries: galleries, downloads: local, showAll: all, open: read,
+                          shelfRevision: local.isEmpty ? 0 : cache?.shelfRevision ?? 0)
             }
         case .downloads:
             let books = downloads(preview: true)
             if !books.galleries.isEmpty {
-                HomeShelf(section: section, galleries: books.galleries, downloads: books.byID, showAll: all, open: read)
+                HomeShelf(section: section, galleries: books.galleries, downloads: books.byID, showAll: all, open: read,
+                          shelfRevision: cache?.shelfRevision ?? 0)
             }
         case .pinned:
             if !pinned.isEmpty {

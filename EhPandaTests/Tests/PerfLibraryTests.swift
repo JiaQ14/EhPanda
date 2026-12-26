@@ -268,7 +268,7 @@ final class PerfLibraryTests: XCTestCase {
 
     @MainActor private func measureHome(withLocalCovers: Bool) async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let scene = try await performanceWindowScene()
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
         let suite = UUID().uuidString

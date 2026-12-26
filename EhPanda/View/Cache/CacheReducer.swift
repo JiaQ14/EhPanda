@@ -176,10 +176,14 @@ struct CacheReducer {
         var route: Route?
         var items = [GalleryCacheItem]() {
             didSet {
+                // An equal manifest can still point to a replaced cover. Only
+                // shelf observers need this signal in addition to item equality.
+                shelfRevision &+= 1
                 let ids = Set(items.lazy.filter(\.isLibraryBook).map(\.id))
                 if ids != completedIDs { completedIDs = ids }
             }
         }
+        private(set) var shelfRevision = 0
         private(set) var completedIDs = Set<String>()
         var searchText = ""
         var hasStartedObservation = false

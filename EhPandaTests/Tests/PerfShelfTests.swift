@@ -3,6 +3,20 @@ import SwiftUI
 import ComposableArchitecture
 @testable import EhPanda
 
+// A newly launched XCTest host may run tests before its scene has connected.
+// Wait outside the measured interval, and still fail if the host never appears.
+@MainActor func performanceWindowScene() async throws -> UIWindowScene {
+    func scene() -> UIWindowScene? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+    }
+    for _ in 0..<200 {
+        if let active = scene() { return active }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    return try XCTUnwrap(scene())
+}
+
 final class PerfShelfTests: XCTestCase {
     private func makeBooks(_ count: Int) throws -> [GalleryCacheItem] {
         let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
@@ -41,6 +55,185 @@ final class PerfShelfTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testShelfSnapshotBatchIsBoundedAndRechecksChangedPaths() throws {
+        let items = try makeBooks(16)
+        let books = HomeShelf.visibleBooks([items[0].gallery] + items.map(\.gallery))
+        let manager = FileManager.default
+        let alias = try XCTUnwrap(items[1].directoryURL).deletingLastPathComponent()
+            .appendingPathComponent(UUID().uuidString)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: XCTUnwrap(items[1].directoryURL))
+        defer { try? manager.removeItem(at: alias) }
+        var local = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        func resolve() -> [String: GalleryCacheItem.CoverFile.Snapshot] {
+            HomeShelf.coverSnapshots(for: books, downloads: local)
+        }
+        XCTAssertEqual(books.count, 12)
+        XCTAssertTrue(HomeShelf.coverSnapshots(for: [], downloads: local).isEmpty)
+        XCTAssertTrue(HomeShelf.coverSnapshots(for: books, downloads: [:]).isEmpty)
+        let first = resolve()
+        XCTAssertEqual(first.count, 12)
+        XCTAssertNil(first[items[12].id])
+        for item in items.prefix(12) {
+            XCTAssertEqual(first[item.id]?.url, item.coverFileURL)
+            XCTAssertEqual(first[item.id], item.coverFile?.snapshot)
+        }
+
+        let replaced = try XCTUnwrap(items[0].coverFileURL)
+        try Data(contentsOf: replaced).write(to: replaced, options: .atomic)
+        local[items[1].id]?.folderName = alias.lastPathComponent
+        local[items[2].id]?.coverFileName = "../" + items[1].folderName + "/1.png"
+        local[items[3].id]?.coverFileName = nil
+        local[items[4].id] = nil
+        let linked = try XCTUnwrap(items[5].coverFileURL)
+        try manager.removeItem(at: linked)
+        try manager.createSymbolicLink(at: linked, withDestinationURL: replaced)
+        try manager.removeItem(at: XCTUnwrap(items[6].coverFileURL))
+        let second = resolve()
+        XCTAssertEqual(second.count, 6)
+        XCTAssertEqual(second[items[0].id]?.url, replaced)
+        XCTAssertNotEqual(second[items[0].id], first[items[0].id])
+        for book in books {
+            XCTAssertEqual(second[book.id], local[book.id]?.coverFile?.snapshot)
+            let batch = ShelfBook(gallery: book, cover: second[book.id],
+                                  memoryOnly: local[book.id]?.coverFileName != nil, progress: true)
+            XCTAssertEqual(batch, ShelfBook(gallery: book, local: local[book.id], progress: true))
+        }
+        for item in items[7..<12] { XCTAssertEqual(second[item.id], first[item.id]) }
+        try manager.removeItem(at: linked)
+        try manager.copyItem(at: replaced, to: linked)
+        local[items[1].id] = items[1]
+        let third = resolve()
+        XCTAssertEqual(third.count, 8)
+        XCTAssertEqual(third[items[5].id]?.url, linked)
+        XCTAssertEqual(third[items[1].id], first[items[1].id])
+    }
+
+    #if targetEnvironment(simulator)
+    @MainActor func testHomeReplacesRenderedCoverAtTheSameURL() async throws {
+        let scene = try await performanceWindowScene()
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set("downloads,-pinned,-resume,-popular,-frontpage,-toplists", forKey: "home.modules.v1")
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            defaults.removePersistentDomain(forName: suite)
+        }
+
+        let items = try makeBooks(12)
+        let file = try XCTUnwrap(items.last?.coverFileURL)
+        func write(_ color: UIColor) throws {
+            let png = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 120)).pngData { renderer in
+                color.setFill()
+                renderer.fill(CGRect(x: 0, y: 0, width: 80, height: 120))
+            }
+            try png.write(to: file, options: .atomic)
+        }
+        try write(UIColor(red: 1, green: 0, blue: 0, alpha: 1))
+        var state = CacheReducer.State()
+        state.items = items
+        let cache = Store(initialState: state) { CacheReducer() }
+        let home = Store(initialState: HomeReducer.State()) {
+            Reduce<HomeReducer.State, HomeReducer.Action> { _, _ in .none }
+        }
+        let menu = GalleryContextMenuConfiguration.standard(
+            user: .init(), setting: .init(), blurRadius: 0, tagTranslator: .init()
+        )
+        let host = UIHostingController(rootView: HomeView(
+            store: home, cache: cache, user: .init(), setting: .constant(.init()),
+            blurRadius: 0, tagTranslator: .init()
+        ).defaultAppStorage(defaults).environment(\.galleryContextMenuConfiguration, menu))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+
+        // Downsample the visible window to count solid-color regions without
+        // assuming a specific safe area, title height, scale or simulator size.
+        func visible(red: Bool) async throws -> Bool {
+            let size = 96
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(bounds: window.bounds, format: format)
+            var rgba = [UInt8](repeating: 0, count: size * size * 4)
+            for attempt in 0..<40 {
+                try await Task.sleep(for: .milliseconds(50))
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                let image = renderer.image { _ in
+                    window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                }
+                let pixels = try XCTUnwrap(image.cgImage)
+                try rgba.withUnsafeMutableBytes { bytes in
+                    let context = try XCTUnwrap(CGContext(
+                        data: bytes.baseAddress, width: size, height: size, bitsPerComponent: 8,
+                        bytesPerRow: size * 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                    ))
+                    context.draw(pixels, in: CGRect(x: 0, y: 0, width: size, height: size))
+                }
+                var reds = 0
+                var blues = 0
+                for i in stride(from: 0, to: rgba.count, by: 4) {
+                    guard rgba[i + 1] < 140 else { continue }
+                    if rgba[i] > 205, rgba[i + 2] < 90 { reds += 1 }
+                    if rgba[i + 2] > 205, rgba[i] < 90 { blues += 1 }
+                }
+                if attempt == 39 { print("EH_PERF last pixels red=\(reds) blue=\(blues)") }
+                if red ? reds > 60 && blues < 30 : blues > 60 && reds < 30 { return true }
+            }
+            return false
+        }
+        let red = try await visible(red: true)
+        XCTAssertTrue(red)
+        try write(UIColor(red: 0, green: 0, blue: 1, alpha: 1))
+        cache.send(.itemsUpdated(items))
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let blue = try await visible(red: false)
+        XCTAssertTrue(blue)
+    }
+
+    @MainActor func testShelfSnapshotBenchmark() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let items = try makeBooks(12)
+        let books = items.map(\.gallery)
+        let repeats = 24
+        for count in [1, 6, 12] {
+            let local = Dictionary(uniqueKeysWithValues: items.prefix(count).map { ($0.id, $0) })
+            func read(batch: Bool) -> [String: GalleryCacheItem.CoverFile.Snapshot] {
+                if batch { return HomeShelf.coverSnapshots(for: books, downloads: local) }
+                var result = [String: GalleryCacheItem.CoverFile.Snapshot]()
+                for book in books { result[book.id] = local[book.id]?.coverFile?.snapshot }
+                return result
+            }
+            let reference = read(batch: false)
+            XCTAssertEqual(reference.count, count)
+            XCTAssertEqual(read(batch: true), reference)
+            var all = [[Double](), [Double]()]
+            for pass in 0...8 {
+                for slot in pass.isMultiple(of: 2) ? [0, 1] : [1, 0] {
+                    let start = CACurrentMediaTime()
+                    var matched = 0
+                    for _ in 0..<repeats {
+                        if read(batch: slot == 1) == reference { matched += 1 }
+                    }
+                    let elapsed = (CACurrentMediaTime() - start) * 1000
+                    XCTAssertEqual(matched, repeats)
+                    if pass > 0 { all[slot].append(elapsed) }
+                }
+            }
+            for (index, name) in ["oneByOne", "batch"].enumerated() {
+                let times = all[index].sorted()
+                print("EH_PERF ShelfFiles \(name) n=\(count) repeats=\(repeats) "
+                      + "median_ms=\((times[3] + times[4]) / 2) samples_ms=\(all[index])")
+            }
+        }
+    }
+    #endif
+
     @MainActor func testShelfLabelKeepsLiveContentAndFileIdentity() throws {
         let books = try makeBooks(2)
         let item = books[0]
@@ -128,7 +321,7 @@ final class PerfShelfTests: XCTestCase {
     }
 
     @MainActor func testDetailRowsAreLazyAndKeepPagination() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let scene = try await performanceWindowScene()
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
         defer {
@@ -182,7 +375,7 @@ final class PerfShelfTests: XCTestCase {
     @MainActor func testBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         let books = try makeBooks(500)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let scene = try await performanceWindowScene()
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
         let suite = UUID().uuidString

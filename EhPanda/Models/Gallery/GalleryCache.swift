@@ -141,16 +141,33 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
             let revision: String
         }
 
-        // A path alone can't distinguish a cover replaced in Files. Check both
-        // untrusted components without following links, and reuse the file stat.
         var snapshot: Snapshot? {
-            guard GalleryCacheItem.isFileComponent(folder), GalleryCacheItem.isFileComponent(name),
-                  let root = FileUtil.galleryCachesDirectoryURL else { return nil }
-            let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+            Self.withRoot { root, base in snapshot(in: root, relativeTo: base) }
+        }
+
+        // Share only the validated root, and only for this synchronous batch.
+        static func snapshots(_ files: [String: Self]) -> [String: Snapshot] {
+            guard !files.isEmpty else { return [:] }
+            return withRoot { root, base in
+                files.compactMapValues { $0.snapshot(in: root, relativeTo: base) }
+            } ?? [:]
+        }
+
+        private static let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+
+        private static func withRoot<Result>(_ resolve: (URL, Int32) -> Result?) -> Result? {
+            guard let root = FileUtil.galleryCachesDirectoryURL else { return nil }
             let base = open(root.path, flags)
             guard base >= 0 else { return nil }
             defer { close(base) }
-            let directory = openat(base, folder, flags)
+            return resolve(root, base)
+        }
+
+        // A path alone can't distinguish a cover replaced in Files. Check both
+        // untrusted components without following links, and reuse the file stat.
+        private func snapshot(in root: URL, relativeTo base: Int32) -> Snapshot? {
+            guard GalleryCacheItem.isFileComponent(folder), GalleryCacheItem.isFileComponent(name) else { return nil }
+            let directory = openat(base, folder, Self.flags)
             guard directory >= 0 else { return nil }
             defer { close(directory) }
             var info = stat()
