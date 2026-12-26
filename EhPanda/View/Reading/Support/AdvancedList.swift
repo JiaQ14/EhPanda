@@ -879,8 +879,8 @@ final class ReadingImageSlotView: UIView {
     private let activityIndicator = UIActivityIndicatorView(style: .large)
     private let retryButton = UIButton(type: .system)
 
-    private let imageAnalyzer = ImageAnalyzer()
-    private let imageAnalysisInteraction = ImageAnalysisInteraction()
+    private lazy var imageAnalyzer = ImageAnalyzer()
+    private var imageAnalysisInteraction: ImageAnalysisInteraction?
     private weak var translator: ReaderTranslator?
     private var translationOverlay: ReaderTranslationOverlay?
     private var imageAnalysisTask: Task<Void, Never>?
@@ -901,8 +901,6 @@ final class ReadingImageSlotView: UIView {
         imageView.contentMode = .scaleAspectFit
         imageView.clipsToBounds = true
         imageView.isUserInteractionEnabled = true
-        imageAnalysisInteraction.preferredInteractionTypes = .automaticTextOnly
-        imageView.addInteraction(imageAnalysisInteraction)
 
         pageLabel.textAlignment = .center
         pageLabel.textColor = .gray
@@ -1056,7 +1054,6 @@ final class ReadingImageSlotView: UIView {
         loadSucceededHandler = nil
         loadFailedHandler = nil
         imageAspectChangedHandler = nil
-        clearLiveTextAnalysis()
         placeholderView.isHidden = true
         imageView.isHidden = true
         progressView.isHidden = true
@@ -1189,6 +1186,15 @@ final class ReadingImageSlotView: UIView {
 
         guard force || analyzedURL != imageURL else { return }
 
+        // Attaching VisionKit gesture recognizers is expensive, even with no analysis.
+        // Leave ordinary and translated pages alone until Live Text has an image.
+        if imageAnalysisInteraction == nil {
+            let interaction = ImageAnalysisInteraction()
+            interaction.preferredInteractionTypes = .automaticTextOnly
+            imageView.addInteraction(interaction)
+            imageAnalysisInteraction = interaction
+        }
+        guard let imageAnalysisInteraction else { return }
         imageAnalysisTask?.cancel()
         imageAnalysisInteraction.analysis = nil
         imageAnalysisInteraction.selectableItemsHighlighted = false
@@ -1223,6 +1229,7 @@ final class ReadingImageSlotView: UIView {
     }
 
     private func clearLiveTextAnalysis() {
+        guard let imageAnalysisInteraction, analyzedURL != nil else { return }
         imageAnalysisTask?.cancel()
         imageAnalysisTask = nil
         analyzedURL = nil
