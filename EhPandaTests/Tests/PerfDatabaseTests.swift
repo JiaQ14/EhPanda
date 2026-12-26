@@ -38,6 +38,35 @@ final class PerfDatabaseTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    func testGalleryListSnapshotSeparatesContentFromIdentity() throws {
+        let source = gallery("101", pages: 2)
+        let original = GalleryListSnapshot([source])
+        let other = gallery("102", pages: 2)
+        XCTAssertEqual(original, GalleryListSnapshot([source]))
+        XCTAssertNotEqual(original, GalleryListSnapshot([]))
+        XCTAssertNotEqual(original, GalleryListSnapshot([other]))
+        XCTAssertNotEqual(GalleryListSnapshot([source, other]), GalleryListSnapshot([other, source]))
+        var changed = source
+        changed.loadTagsOnDemand(from: try JSONEncoder().encode(source.tags))
+        XCTAssertEqual(original, GalleryListSnapshot([changed]))
+        changed.loadTagsOnDemand(from: try JSONEncoder().encode([GalleryTag(rawNamespace: "language", contents: [])]))
+        XCTAssertEqual(changed, source)
+        XCTAssertNotEqual(original, GalleryListSnapshot([changed]))
+        changed = source
+        changed.title = "Updated"
+        XCTAssertNotEqual(original, GalleryListSnapshot([changed]))
+        XCTAssertEqual(original.first?.id, changed.id)
+        changed = source
+        changed.pageCount += 1
+        XCTAssertNotEqual(original, GalleryListSnapshot([changed]))
+        changed = source
+        changed.rating += 0.5
+        XCTAssertNotEqual(original, GalleryListSnapshot([changed]))
+        changed = source
+        changed.uploader = "River"
+        XCTAssertNotEqual(original, GalleryListSnapshot([changed]))
+    }
+
     @MainActor func testSnapshotDiffAndDeferredSearch() throws {
         var settings = Setting()
         for mode in ListDisplayMode.allCases {
@@ -97,6 +126,7 @@ final class PerfDatabaseTests: XCTestCase {
         XCTAssertEqual(store.filteredGalleries.map(\.id), [fresh.id])
         XCTAssertEqual(store.galleries.map(\.id), [fresh.id])
     }
+    #endif
 
     @MainActor func testHistoryGridReconfiguresSameIDWithNewLanguage() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -121,7 +151,11 @@ final class PerfDatabaseTests: XCTestCase {
             ])
             var book = Gallery(gid: "101", token: "", title: "Grid", rating: 4, tags: [], category: .manga,
                                pageCount: 10, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+            #if PERF_BASELINE
+            book.tags = [tag]
+            #else
             book.loadTagsOnDemand(from: try JSONEncoder().encode([tag]))
+            #endif
             return GenericList(galleries: [book], setting: settings, pageNumber: nil,
                                loadingState: .idle, footerLoadingState: .idle)
         }
@@ -143,6 +177,7 @@ final class PerfDatabaseTests: XCTestCase {
         }
     }
 
+    #if !PERF_BASELINE
     @MainActor func testPendingChangesAndInputOrderSurviveSave() async throws {
         try withDatabase { context, entity in
             func insert(_ id: String) -> GalleryMO {

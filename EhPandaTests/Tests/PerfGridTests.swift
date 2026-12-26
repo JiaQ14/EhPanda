@@ -4,11 +4,130 @@
 //
 
 import CoreFoundation
+import SwiftUI
 import UIKit
 import XCTest
 @testable import EhPanda
 
 final class PerfGridTests: XCTestCase {
+    #if !PERF_BASELINE
+    @MainActor
+    func testGridUpdatesKeepLatestActionsAndSameIDMetadata() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func collection(_ view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView, list.bounds.height > 180 { return list }
+            return view.subviews.lazy.compactMap { collection($0) }.first
+        }
+        var settings = Setting()
+        settings.listDisplayMode = .waterfall
+        let books = (1...80).map {
+            Gallery(gid: String($0), token: "", title: "Item \($0)", rating: 4, tags: [],
+                    category: .manga, pageCount: 1, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+        }
+        var actions = [String]()
+        func root(_ items: [Gallery], state: LoadingState, prefix: String) -> GenericList {
+            GenericList(galleries: items, setting: settings, pageNumber: nil,
+                        loadingState: state, footerLoadingState: .idle,
+                        navigateAction: { actions.append(prefix + $0) })
+        }
+        let host = UIHostingController(rootView: root(books, state: .idle, prefix: "old"))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let list = try XCTUnwrap(collection(host.view))
+        let path = IndexPath(item: 0, section: 0)
+        for _ in 0..<100 where list.cellForItem(at: path) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let first = try XCTUnwrap(list.cellForItem(at: path))
+        let offset = list.contentOffset
+        XCTAssertTrue(first.accessibilityActivate())
+        host.rootView = root(books, state: .loading, prefix: "new")
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(list.cellForItem(at: path) === first)
+        XCTAssertEqual(list.contentOffset, offset)
+        XCTAssertTrue(first.accessibilityActivate())
+        XCTAssertEqual(actions, ["old1", "new1"])
+        var updated = books
+        updated[0].title = "Revised"
+        updated.insert(books[0], at: 1)
+        host.rootView = root(updated, state: .idle, prefix: "updated")
+        for _ in 0..<100 where list.cellForItem(at: path)?.accessibilityLabel != "Revised" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(list.numberOfItems(inSection: 0), books.count)
+        XCTAssertEqual(list.cellForItem(at: path)?.accessibilityLabel, "Revised")
+    }
+    #endif
+
+    @MainActor
+    func testUnchangedGridUpdateBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func collection(_ view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView, list.bounds.height > 180 { return list }
+            return view.subviews.lazy.compactMap { collection($0) }.first
+        }
+        var setting = Setting()
+        setting.listDisplayMode = .covers
+        let galleries = (1...2_048).map {
+            Gallery(gid: String($0), token: "sample", title: "Page \($0)", rating: 0, tags: [],
+                    category: .manga, pageCount: 10, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+        }
+        func root(_ state: LoadingState) -> GenericList {
+            GenericList(galleries: galleries, setting: setting, pageNumber: nil,
+                        loadingState: state, footerLoadingState: .idle)
+        }
+        let host = UIHostingController(rootView: root(.idle))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let list = try XCTUnwrap(collection(host.view))
+        for _ in 0..<100 where list.visibleCells.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(list.numberOfItems(inSection: 0), galleries.count)
+        let initialOffset = list.contentOffset
+        let path = IndexPath(item: 0, section: 0)
+        let first = try XCTUnwrap(list.cellForItem(at: path))
+        var durations = [Double]()
+        var checksum = 0
+        for pass in 0...5 {
+            let start = CACurrentMediaTime()
+            for step in 0..<16 {
+                host.rootView = root(step.isMultiple(of: 2) ? .loading : .idle)
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+            let finish = CACurrentMediaTime()
+            XCTAssertEqual(list.contentOffset, initialOffset)
+            XCTAssertTrue(list.cellForItem(at: path) === first)
+            XCTAssertEqual(first.accessibilityLabel, "Page 1")
+            if pass > 0 {
+                durations.append((finish - start) * 1000)
+                checksum += list.numberOfItems(inSection: 0)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        print("EH_PERF Grid pending n=2048 repeats=16 median_ms=\(durations.sorted()[2]) "
+              + "samples_ms=\(durations) checksum=\(checksum)")
+    }
+
     @MainActor
     func testBenchmark() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")

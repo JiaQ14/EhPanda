@@ -21,7 +21,7 @@ struct WaterfallCollectionView: UIViewControllerRepresentable {
     private var galleryContextMenuConfiguration
 
     @Binding var columnOffset: Int
-    let galleries: [Gallery]
+    let galleries: GalleryListSnapshot
     let setting: Setting
     let translationRevision: TagTranslator.RenderRevision?
     let datasetIdentity: AnyHashable
@@ -109,8 +109,7 @@ extension WaterfallCollectionView {
         private var layout: WaterfallCollectionLayout?
         private var dataSource: UICollectionViewDiffableDataSource<WaterfallSection, WaterfallItemID>!
 
-        private var galleriesByID = [String: Gallery]()
-        private var gallerySignatures = [String: GalleryRenderSignature]()
+        private var galleriesByID = [String: GalleryListSnapshot.Entry]()
         private var presentationsByID = [String: GalleryListPresentation]()
         private var itemIdentifiers = [WaterfallItemID]()
         private var settingSignature: WaterfallSettingSignature
@@ -235,7 +234,7 @@ extension WaterfallCollectionView {
             let oldRefreshRevision = refreshRevision
             let oldItemIdentifiers = itemIdentifiers
             let oldPresentationsByID = presentationsByID
-            let existingSnapshot = dataSource.snapshot()
+            let oldParent = self.parent
 
             self.parent = parent
             settingSignature = .init(setting: parent.setting)
@@ -261,17 +260,35 @@ extension WaterfallCollectionView {
             }
             let datasetChanged = datasetIdentityChanged || completedFullReload
 
-            var newGalleriesByID = [String: Gallery]()
-            var newGallerySignatures = [String: GalleryRenderSignature]()
+            // Do not rebuild all ID maps for loading-only or callback updates.
+            // The coordinator already holds the new parent, including actions.
+            if !itemIdentifiers.isEmpty, !datasetChanged, layout?.needsLayoutUpdate == false,
+               refreshStateMachine.phase == .idle, oldRefreshRevision == refreshRevision,
+               oldSettingSignature == settingSignature, oldEnvironment == environment,
+               oldTranslationRevision == translationRevision, oldFooterLoadingState == footerLoadingState,
+               (oldParent.pageNumber?.hasNextPage() == true) == (parent.pageNumber?.hasNextPage() == true),
+               oldParent.galleries == parent.galleries, oldParent.presentations == parent.presentations {
+                // The provider reads the latest closure through self.parent.
+                layout?.discardEstimates()
+                if beganReload || parent.pageNumber?.hasNextPage() != true {
+                    lastPaginationTrigger = nil
+                }
+                flushMeasuredHeightsIfPossible()
+                fetchMoreIfNeeded(in: collectionView)
+                return
+            }
+
+            let existingSnapshot = dataSource.snapshot()
+            var newGalleriesByID = [String: GalleryListSnapshot.Entry](minimumCapacity: parent.galleries.count)
             var newPresentationsByID = [String: GalleryListPresentation]()
             var newItemIdentifiers = [WaterfallItemID]()
-            var seenIDs = Set<String>()
-
-            for gallery in parent.galleries where seenIDs.insert(gallery.id).inserted {
-                newGalleriesByID[gallery.id] = gallery
-                newGallerySignatures[gallery.id] = .init(gallery: gallery)
-                newPresentationsByID[gallery.id] = parent.presentations[gallery.id]
-                newItemIdentifiers.append(.gallery(gallery.id))
+            newItemIdentifiers.reserveCapacity(parent.galleries.count + 1)
+            for entry in parent.galleries where newGalleriesByID[entry.id] == nil {
+                newGalleriesByID[entry.id] = entry
+                if let presentation = parent.presentations[entry.id] {
+                    newPresentationsByID[entry.id] = presentation
+                }
+                newItemIdentifiers.append(.gallery(entry.id))
             }
             if parent.pageNumber?.hasNextPage() == true {
                 newItemIdentifiers.append(.footer)
@@ -283,8 +300,8 @@ extension WaterfallCollectionView {
                 || oldEnvironment.locale != environment.locale
             let environmentChanged = oldEnvironment != environment
             let translationChanged = oldTranslationRevision != translationRevision
-            let changedGalleryIDs = newGallerySignatures.compactMap { id, signature in
-                gallerySignatures[id] == signature ? nil : id
+            let changedGalleryIDs = newGalleriesByID.compactMap { id, entry in
+                galleriesByID[id] == entry ? nil : id
             }
             let presentationIDs = Set(oldPresentationsByID.keys)
                 .union(newPresentationsByID.keys)
@@ -321,7 +338,6 @@ extension WaterfallCollectionView {
                 )
             let anchor = shouldPreserveAnchor ? captureAnchor(in: collectionView) : nil
             galleriesByID = newGalleriesByID
-            gallerySignatures = newGallerySignatures
             presentationsByID = newPresentationsByID
             itemIdentifiers = newItemIdentifiers
 
@@ -397,7 +413,7 @@ extension WaterfallCollectionView {
                 estimatedGalleryExtraHeightProvider: { [weak self] identifier, itemWidth in
                     guard let self,
                           case .gallery(let id) = identifier,
-                          let gallery = self.galleriesByID[id]
+                          let gallery = self.galleriesByID[id]?.gallery
                     else { return galleryExtraHeight }
                     return GalleryThumbnailCell.informationHeight(
                         gallery: gallery,
@@ -579,7 +595,7 @@ private extension WaterfallCollectionView.Coordinator {
 
         switch itemIdentifier {
         case .gallery(let id):
-            guard let gallery = galleriesByID[id] else {
+            guard let gallery = galleriesByID[id]?.gallery else {
                 cell.contentConfiguration = nil
                 return
             }
@@ -749,23 +765,12 @@ private extension WaterfallCollectionView.Coordinator {
         {
             contentChanged = true
         } else {
-            var identifiers = [WaterfallItemID]()
-            var signatures = [String: GalleryRenderSignature]()
-            var presentations = [String: GalleryListPresentation]()
-            var seenIDs = Set<String>()
-            for gallery in parent.galleries where seenIDs.insert(gallery.id).inserted {
-                identifiers.append(.gallery(gallery.id))
-                signatures[gallery.id] = .init(gallery: gallery)
-                presentations[gallery.id] = parent.presentations[gallery.id]
-            }
-            if parent.pageNumber?.hasNextPage() == true {
-                identifiers.append(.footer)
-            }
-
-            contentChanged =
-                identifiers != itemIdentifiers
-                || signatures != gallerySignatures
-                || presentations != presentationsByID
+            // A pending commit is always deferred; avoid building and throwing
+            // away a second snapshot while diffable data source is busy.
+            contentChanged = hasPendingCommit
+                || parent.galleries != self.parent.galleries
+                || parent.presentations != self.parent.presentations
+                || (parent.pageNumber?.hasNextPage() == true) != (self.parent.pageNumber?.hasNextPage() == true)
         }
 
         return WaterfallContentCommitGate.shouldDefer(
@@ -1146,7 +1151,7 @@ extension WaterfallCollectionView.Coordinator:
             guard let itemIdentifier = dataSource.itemIdentifier(for: indexPath),
                   case .gallery(let id) = itemIdentifier,
                   let url = presentationsByID[id]?.coverURL
-                    ?? galleriesByID[id]?.coverURL
+                    ?? galleriesByID[id]?.gallery.coverURL
             else { continue }
             startPrefetching(galleryID: id, url: url, targetSize: targetSize)
         }
@@ -1333,28 +1338,6 @@ private struct WaterfallSettingSignature: Equatable {
         listTagsNumberMaximum = setting.listTagsNumberMaximum
         showsImagesInTags = setting.showsImagesInTags
         translatesTags = setting.translatesTags
-    }
-}
-
-private struct GalleryRenderSignature: Equatable {
-    let title: String
-    let rating: Float
-    let tags: GalleryTags
-    let category: Category
-    let uploader: String?
-    let pageCount: Int
-    let postedDate: Date
-    let coverURL: URL?
-
-    init(gallery: Gallery) {
-        title = gallery.title
-        rating = gallery.rating
-        tags = gallery.tagSnapshot
-        category = gallery.category
-        uploader = gallery.uploader
-        pageCount = gallery.pageCount
-        postedDate = gallery.postedDate
-        coverURL = gallery.coverURL
     }
 }
 
@@ -1694,6 +1677,11 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         true
     }
 
+    func discardEstimates() {
+        estimatedHeights.removeAll()
+        estimatedWidth = nil
+    }
+
     func setItems(
         _ newItemIdentifiers: [WaterfallItemID],
         estimatedGalleryExtraHeight newGalleryExtraHeight: CGFloat,
@@ -1702,8 +1690,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         estimatedFooterHeight newFooterHeight: CGFloat
     ) {
         estimatedGalleryExtraHeightProvider = newGalleryExtraHeightProvider
-        estimatedHeights.removeAll()
-        estimatedWidth = nil
+        discardEstimates()
         if itemIdentifiers != newItemIdentifiers {
             let commonPrefixCount = zip(itemIdentifiers, newItemIdentifiers)
                 .prefix { $0.0 == $0.1 }

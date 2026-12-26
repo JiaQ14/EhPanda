@@ -573,7 +573,8 @@ struct GalleryDetailCell: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
-    private let gallery: Gallery
+    private let entry: GalleryListSnapshot.Entry
+    private var gallery: Gallery { entry.gallery }
     private let setting: Setting
     private let presentation: GalleryListPresentation?
     private let actions: [GalleryListAction]
@@ -586,7 +587,7 @@ struct GalleryDetailCell: View {
         actions: [GalleryListAction] = [],
         translateAction: ((String) -> (String, TagTranslation?))? = nil
     ) {
-        self.gallery = gallery
+        entry = .init(gallery: gallery)
         self.setting = setting
         self.presentation = presentation
         self.actions = actions
