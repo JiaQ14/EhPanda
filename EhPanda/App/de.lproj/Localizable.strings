@@ -113,7 +113,7 @@
 "home_view.section.title.other" = "Other";
 // HomeMiscGridType
 "enum.home_misc_grid_type.title.popular" = "Beliebt";
-"enum.home_misc_grid_type.title.watched" = "Meine Tags";
+"enum.home_misc_grid_type.title.watched" = "Gefolgt";
 "enum.home_misc_grid_type.title.history" = "Verlauf";
 
 // MARK: FrontpageView
@@ -126,7 +126,7 @@
 "popular_view.title.popular" = "Beliebt";
 
 // MARK: WatchedView
-"watched_view.title.watched" = "Meine Tags";
+"watched_view.title.watched" = "Gefolgt";
 
 // MARK: HistoryView
 "history_view.title.history" = "Verlauf";
@@ -170,7 +170,6 @@
 "account_setting_view.button.login" = "Einloggen";
 "account_setting_view.button.logout" = "Ausloggen";
 "account_setting_view.button.account_configuration" = "Kontoeinstellungen";
-"account_setting_view.button.tags_management" = "Meine Tags bearbeiten";
 "account_setting_view.button.copy_cookies" = "Cookies kopieren";
 // CookieValue
 "struct.cookie_value.localized_string.expired" = "Abgelaufen";
@@ -382,29 +381,34 @@
 
 // MARK: FiltersView
 "filters_view.title.filters" = "Filters";
-"filters_view.title.advanced_settings" = "Erweiterte Einstellungen";
-"filters_view.title.search_gallery_name" = "Galerienamen durchsuchen";
-"filters_view.title.search_gallery_tags" = "Galerietags durchsuchen";
-"filters_view.title.search_gallery_description" = "Galeriebeschreibung durchsuchen";
-"filters_view.title.search_torrent_filenames" = "Torrents durchsuchen";
 "filters_view.title.only_show_galleries_with_torrents" = "Nur Galerien mit Torrents zeigen";
-"filters_view.title.search_low_power_tags" = "Low-Power Tags miteinbeziehen";
-"filters_view.title.search_downvoted_tags" = "Negativ bewertete Tags miteinbeziehen";
-"filters_view.title.search_expunged_galleries" = "Gelöschte Galerien zeigen";
-"filters_view.title.set_minimum_rating" = "Minimaleste Bewertung festlegen";
+"filters_view.title.search_expunged_galleries" = "Nur entfernte Galerien";
 "filters_view.title.minimum_rating" = "Minimale Bewertung";
-"filters_view.title.set_pages_range" = "Seitenzahl-Bereich festlegen";
 "filters_view.title.pages_range" = "Seitenzahl-Bereich";
-"filters_view.title.disable_language_filter" = "Gefilterte Sprachen miteinbeziehen";
-"filters_view.title.disable_uploader_filter" = "Gefilterte Uploader miteinbeziehen";
-"filters_view.title.disable_tags_filter" = "Gefilterte Tags miteinbeziehen";
+"filters_view.title.disable_language_filter" = "Sprachfilter der Website ignorieren";
+"filters_view.title.disable_uploader_filter" = "Uploader-Filter der Website ignorieren";
+"filters_view.title.disable_tags_filter" = "Tag-Filter der Website ignorieren";
 "filters_view.button.reset_filters" = "Filter zurücksetzen";
-"filters_view.section.title.advanced" = "Erweitert";
-"filters_view.section.title.default_filter" = "Standardfilter";
-// FilterRange
-"enum.filter_range.value.search" = "Suche";
-"enum.filter_range.value.global" = "Global";
-"enum.filter_range.value.watched" = "Meine Tags";
+
+"refine.defaults" = "Standardfilter";
+"refine.apply" = "Anwenden";
+"refine.remember" = "Als Standard für „%@“ verwenden";
+"refine.any" = "Alle";
+"refine.invert" = "Umkehren";
+"refine.invalid_pages" = "Positive ganze Seitenzahlen eingeben. Das Minimum darf das Maximum nicht überschreiten.";
+"refine.narrow" = "Ein enger Bereich oder ein hohes Minimum kann zu einer leeren Ergebnisliste führen.";
+"refine.popular_hint" = "Bewertung und Seitenzahl gelten nur für die aktuelle Liste beliebter Galerien.";
+"refine.more" = "Weitere Optionen";
+"refine.custom" = "Eigene Werte";
+"refine.min" = "Min.";
+"refine.max" = "Max.";
+"refine.only" = "Nur %@";
+"refine.exclude" = "%@ ausschließen";
+"refine.remove" = "%@ entfernen";
+"refine.manage" = "Gefolgte Tags verwalten";
+"refine.no_updates" = "Keine Neuigkeiten";
+"refine.follow_hint" = "Neue Galerien mit Tags, denen du folgst, erscheinen hier.";
+"refine.clear_query" = "Suche und Filter löschen";
 
 // MARK: EhSettingView
 "eh_setting_view.title.host_settings" = "%@ settings";
@@ -1145,7 +1149,7 @@
 "beta.exact" = "Exakte Übereinstimmung";
 "beta.syntax" = "Suchsyntax";
 "beta.favorites" = "Favoriten online durchsuchen";
-"beta.watched" = "Abos online durchsuchen";
+"beta.watched" = "Gefolgte Tags online durchsuchen";
 "beta.library" = "Lokale Bibliothek durchsuchen";
 "beta.manage" = "Suchen verwalten";
 "beta.pinned" = "Angeheftete Suchen";

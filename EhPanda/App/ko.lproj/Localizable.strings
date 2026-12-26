@@ -113,7 +113,7 @@
 "home_view.section.title.other" = "Other";
 // HomeMiscGridType
 "enum.home_misc_grid_type.title.popular" = "인기 작품";
-"enum.home_misc_grid_type.title.watched" = "주시 태그";
+"enum.home_misc_grid_type.title.watched" = "팔로우";
 "enum.home_misc_grid_type.title.history" = "읽은 목록";
 
 // MARK: FrontpageView
@@ -126,7 +126,7 @@
 "popular_view.title.popular" = "인기 작품";
 
 // MARK: WatchedView
-"watched_view.title.watched" = "주시 태그";
+"watched_view.title.watched" = "팔로우";
 
 // MARK: HistoryView
 "history_view.title.history" = "읽은 목록";
@@ -170,7 +170,6 @@
 "account_setting_view.button.login" = "로그인";
 "account_setting_view.button.logout" = "로그아웃";
 "account_setting_view.button.account_configuration" = "계정 설정";
-"account_setting_view.button.tags_management" = "태그 구독 관리";
 "account_setting_view.button.copy_cookies" = "쿠키 복사하기";
 // CookieValue
 "struct.cookie_value.localized_string.expired" = "만료됨";
@@ -382,29 +381,34 @@
 
 // MARK: FiltersView
 "filters_view.title.filters" = "필터";
-"filters_view.title.advanced_settings" = "고급 설정";
-"filters_view.title.search_gallery_name" = "갤러리 이름을 찾아보기";
-"filters_view.title.search_gallery_tags" = "갤러리 태그를 찾아보기";
-"filters_view.title.search_gallery_description" = "갤러리 설명을 찾아보기";
-"filters_view.title.search_torrent_filenames" = "토렌트 파일 이름을 찾아보기";
 "filters_view.title.only_show_galleries_with_torrents" = "토렌트 있는 갤러리만 보이기";
-"filters_view.title.search_low_power_tags" = "인기가 없는 태그를 찾아보기";
-"filters_view.title.search_downvoted_tags" = "낮은 평가의 태그를 찾아보기";
-"filters_view.title.search_expunged_galleries" = "삭제된 갤러리를 보여주기";
-"filters_view.title.set_minimum_rating" = "최소 별점 설정하기";
+"filters_view.title.search_expunged_galleries" = "삭제된 갤러리만 보기";
 "filters_view.title.minimum_rating" = "최소 별점";
-"filters_view.title.set_pages_range" = "페이지 범위 설정";
 "filters_view.title.pages_range" = "페이지 범위";
-"filters_view.title.disable_language_filter" = "언어 필터 끄기";
-"filters_view.title.disable_uploader_filter" = "업로더 필터 끄기";
-"filters_view.title.disable_tags_filter" = "태그 필터 끄기";
-"filters_view.button.reset_filters" = "모든 필터 초기화";
-"filters_view.section.title.advanced" = "고급";
-"filters_view.section.title.default_filter" = "기본 옵션";
-// FilterRange
-"enum.filter_range.value.search" = "검색";
-"enum.filter_range.value.global" = "전체";
-"enum.filter_range.value.watched" = "주시 태그";
+"filters_view.title.disable_language_filter" = "사이트 언어 필터 무시";
+"filters_view.title.disable_uploader_filter" = "사이트 업로더 필터 무시";
+"filters_view.title.disable_tags_filter" = "사이트 태그 필터 무시";
+"filters_view.button.reset_filters" = "필터 초기화";
+
+"refine.defaults" = "기본 필터";
+"refine.apply" = "적용";
+"refine.remember" = "‘%@’의 기본 필터로 설정";
+"refine.any" = "전체";
+"refine.invert" = "선택 반전";
+"refine.invalid_pages" = "양의 정수를 입력하세요. 최솟값은 최댓값을 초과할 수 없습니다.";
+"refine.narrow" = "범위가 너무 좁거나 최솟값이 너무 높으면 검색 결과가 없을 수 있습니다.";
+"refine.popular_hint" = "평점과 페이지 수는 현재 인기 목록에만 적용됩니다.";
+"refine.more" = "추가 옵션";
+"refine.custom" = "직접 입력";
+"refine.min" = "최소";
+"refine.max" = "최대";
+"refine.only" = "%@만 보기";
+"refine.exclude" = "%@ 제외";
+"refine.remove" = "%@ 삭제";
+"refine.manage" = "팔로우한 태그 관리";
+"refine.no_updates" = "새 소식 없음";
+"refine.follow_hint" = "팔로우한 태그의 새 작품이 여기에 표시됩니다.";
+"refine.clear_query" = "검색 및 필터 지우기";
 
 // MARK: EhSettingView
 "eh_setting_view.title.host_settings" = "%@ 설정";
@@ -1145,7 +1149,7 @@
 "beta.exact" = "정확히 일치";
 "beta.syntax" = "원본 구문";
 "beta.favorites" = "즐겨찾기 온라인 검색";
-"beta.watched" = "관심 항목 온라인 검색";
+"beta.watched" = "팔로우 온라인 검색";
 "beta.library" = "로컬 서재 검색";
 "beta.manage" = "검색 관리";
 "beta.pinned" = "고정 검색";

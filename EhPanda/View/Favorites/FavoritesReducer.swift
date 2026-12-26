@@ -65,6 +65,7 @@ struct FavoritesReducer {
         mutating func beginSearch(keyword: String?, sortOrder: FavoritesSortOrder?) -> Int {
             let query = (keyword ?? self.keyword).trimmingCharacters(in: .whitespacesAndNewlines)
             let order = sortOrder ?? self.sortOrder
+            // A pull to refresh keeps the visible page and footer until the replacement succeeds.
             if query != submittedKeyword || order != self.sortOrder {
                 rawGalleries.removeAll()
                 rawPageNumber.removeAll()
@@ -78,9 +79,13 @@ struct FavoritesReducer {
             self.sortOrder = order
             rawLoadingState[index] = .loading
             rawFooterLoadingState[index] = .idle
-            rawPageNumber[index] = PageNumber()
-            cursors[index] = nil
             return beginRequest(index: index)
+        }
+
+        mutating func replaceGalleries(index: Int, page: PageNumber, galleries: [Gallery]) {
+            cursors[index] = nil
+            rawPageNumber[index] = page
+            rawGalleries[index] = galleries.removeDuplicates(by: \.id)
         }
 
         mutating func beginRequest(index: Int) -> Int {
@@ -173,9 +178,7 @@ struct FavoritesReducer {
                 state.rawLoadingState[targetFavIndex] = .idle
                 switch result {
                 case .success(let (pageNumber, sortOrder, galleries)):
-                    // An empty response must replace the previous query's visible results too.
-                    state.rawPageNumber[targetFavIndex] = pageNumber
-                    state.rawGalleries[targetFavIndex] = galleries.removeDuplicates(by: \.id)
+                    state.replaceGalleries(index: targetFavIndex, page: pageNumber, galleries: galleries)
                     state.sortOrder = sortOrder ?? state.sortOrder
                     guard !galleries.isEmpty else {
                         state.rawLoadingState[targetFavIndex] = .failed(.notFound)
@@ -184,7 +187,9 @@ struct FavoritesReducer {
                     }
                     return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
                 case .failure(let error):
-                    state.rawLoadingState[targetFavIndex] = .failed(error)
+                    if state.rawGalleries[targetFavIndex]?.isEmpty != false {
+                        state.rawLoadingState[targetFavIndex] = .failed(error)
+                    }
                 }
                 return .none
 

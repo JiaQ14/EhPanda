@@ -22,6 +22,7 @@ struct WatchedReducer {
     struct State: Equatable {
         var route: Route?
         var keyword = ""
+        var hasCriteria: Bool { !pagination.keyword.isEmpty || pagination.filter.isActive }
 
         var galleries = [Gallery]()
         var pagination = GalleryCursorPagination()
@@ -29,7 +30,7 @@ struct WatchedReducer {
         var loadingState: LoadingState = .idle
         var footerLoadingState: LoadingState = .idle
 
-        var filtersState = FiltersReducer.State()
+        var filterOverride: Filter?
         var quickSearchState = QuickSearchReducer.State()
 
         mutating func insertGalleries(_ galleries: [Gallery]) {
@@ -43,6 +44,7 @@ struct WatchedReducer {
         case clearSubStates
         case resetSubStates
         case onNotLoginViewButtonTapped
+        case resetCriteria
 
         case teardown
         case fetchGalleries(String? = nil)
@@ -50,7 +52,7 @@ struct WatchedReducer {
         case fetchMoreGalleries
         case fetchMoreGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int)
 
-        case filters(FiltersReducer.Action)
+        case applyFilter(Filter)
         case quickSearch(QuickSearchReducer.Action)
     }
 
@@ -79,7 +81,6 @@ struct WatchedReducer {
                 )
 
             case .resetSubStates:
-                state.filtersState = .init()
                 state.quickSearchState = .init()
                 return .none
 
@@ -93,10 +94,10 @@ struct WatchedReducer {
                 return .merge(CancelID.allCases.map(Effect.cancel(id:)))
 
             case .fetchGalleries(let keyword):
-                let filter = databaseClient.fetchFilterSynchronously(range: .watched)
+                let filter = state.filterOverride ?? databaseClient.fetchFilterSynchronously(range: .watched)
                 let query = keyword.map(TagSuggestionEngine.submittedText) ?? state.pagination.keyword
                 if let keyword { state.keyword = keyword }
-                if query != state.pagination.keyword { state.galleries = [] }
+                if query != state.pagination.keyword || filter != state.pagination.filter { state.galleries = [] }
                 state.pagination.reset(filter: filter, keyword: query)
                 state.loadingState = .loading
                 state.footerLoadingState = .idle
@@ -166,9 +167,14 @@ struct WatchedReducer {
             case .quickSearch:
                 return .none
 
-            case .filters:
-                return .none
+            case .resetCriteria:
+                state.filterOverride = Filter()
+                return .send(.fetchGalleries(""))
 
+            case .applyFilter(let filter):
+                guard filter.isValid, filter != state.pagination.filter else { return .none }
+                state.filterOverride = filter
+                return .send(.fetchGalleries())
             }
         }
         .haptics(
@@ -182,7 +188,6 @@ struct WatchedReducer {
             hapticsClient: hapticsClient
         )
 
-        Scope(state: \.filtersState, action: \.filters, child: FiltersReducer.init)
         Scope(state: \.quickSearchState, action: \.quickSearch, child: QuickSearchReducer.init)
     }
 }

@@ -3,97 +3,122 @@
 //  EhPanda
 //
 
-import SwiftUI
+import Foundation
 
-struct Filter: Codable, Equatable {
-    var doujinshi = false
-    var manga = false
-    var artistCG = false
-    var gameCG = false
-    var western = false
-    var nonH = false
-    var imageSet = false
-    var cosplay = false
-    var asianPorn = false
-    var misc = false
+struct Filter: Codable, Hashable {
+    static let categories = Set(Category.allFiltersCases)
 
-    var advanced = false
-    var galleryName = true
-    var galleryTags = true
-    var galleryDesc = false
-    var torrentFilenames = false
-    var onlyWithTorrents = false
-    var lowPowerTags = false {
-        didSet {
-            if lowPowerTags {
-                downvotedTags = false
-            }
+    var included = categories
+    var minimumRating: Int?
+    var lower = ""
+    var upper = ""
+    var options = Set<Option>()
+
+    enum Option: String, CaseIterable, Hashable, Codable {
+        case onlyWithTorrents, expungedGalleries, disableLanguage, disableUploader, disableTags
+    }
+
+    var excludedMask: Int {
+        Self.categories.subtracting(included).reduce(0) { $0 | $1.filterValue }
+    }
+
+    var hasPages: Bool { !lower.isEmpty || !upper.isEmpty }
+    var isActive: Bool { included != Self.categories || hasAdvanced }
+    var hasAdvanced: Bool { minimumRating != nil || hasPages || !options.isEmpty }
+
+    var validPages: Bool {
+        let minPages = Int(lower) ?? 0
+        let maxPages = Int(upper) ?? 0
+        return (lower.isEmpty || minPages > 0) && (upper.isEmpty || maxPages > 0)
+            && (upper.isEmpty || minPages <= maxPages)
+    }
+
+    // Narrow ranges are valid for a local list but can produce no results online.
+    var narrowRange: Bool {
+        let minPages = Int(lower) ?? 0
+        if minPages > 1000 { return true }
+        guard let maxPages = Int(upper) else { return false }
+        return maxPages < 10 || (minPages > 0 && (maxPages - minPages < 20 || Double(minPages) > Double(maxPages) * 0.8))
+    }
+
+    var isValid: Bool {
+        !included.isEmpty && validPages && (minimumRating.map { (2...5).contains($0) } ?? true)
+    }
+
+    var forPopular: Self {
+        var copy = self
+        copy.options = []
+        return copy
+    }
+
+    func includes(_ gallery: Gallery) -> Bool {
+        (included == Self.categories || included.contains(gallery.category))
+            && gallery.rating >= Float(minimumRating ?? 0)
+            && gallery.pageCount >= (Int(lower) ?? 0)
+            && gallery.pageCount <= (Int(upper) ?? Int.max)
+    }
+
+    // Keep the pre-3.0 keys so defaults and saved searches can be shared with older builds.
+    private enum Key: String, CodingKey {
+        case doujinshi, manga, artistCG, gameCG, western, nonH, imageSet, cosplay, asianPorn, misc
+        case advanced, galleryName, galleryTags, minRatingActivated, minRating
+        case pageRangeActivated, pageLowerBound, pageUpperBound
+        case onlyWithTorrents, expungedGalleries, disableLanguage, disableUploader, disableTags
+    }
+
+    private static let categoryKeys: [Category: Key] = [
+        .doujinshi: .doujinshi, .manga: .manga, .artistCG: .artistCG, .gameCG: .gameCG, .western: .western,
+        .nonH: .nonH, .imageSet: .imageSet, .cosplay: .cosplay, .asianPorn: .asianPorn, .misc: .misc
+    ]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        guard let data = try? decoder.container(keyedBy: Key.self) else { return }
+        func enabled(_ key: Key) -> Bool { (try? data.decode(Bool.self, forKey: key)) == true }
+        for (category, key) in Self.categoryKeys where enabled(key) { included.remove(category) }
+        // Previously both 0 and 1023 meant no category constraint.
+        if included.isEmpty { included = Self.categories }
+        guard enabled(.advanced) else { return }
+        if enabled(.minRatingActivated), let value = try? data.decode(Int.self, forKey: .minRating),
+           (2...5).contains(value) {
+            minimumRating = value
+        }
+        if enabled(.pageRangeActivated) {
+            lower = (try? data.decode(String.self, forKey: .pageLowerBound)) ?? ""
+            upper = (try? data.decode(String.self, forKey: .pageUpperBound)) ?? ""
+            if Int(lower) == nil { lower = "" }
+            if Int(upper) == nil { upper = "" }
+            if !validPages { lower = ""; upper = "" }
+        }
+        for option in Option.allCases {
+            if let key = Key(rawValue: option.rawValue), enabled(key) { options.insert(option) }
         }
     }
-    var downvotedTags = false {
-        didSet {
-            if downvotedTags {
-                lowPowerTags = false
+
+    func encode(to encoder: Encoder) throws {
+        var data = encoder.container(keyedBy: Key.self)
+        for (category, key) in Self.categoryKeys {
+            try data.encode(!included.contains(category), forKey: key)
+        }
+        try data.encode(hasAdvanced, forKey: .advanced)
+        try data.encode(true, forKey: .galleryName)
+        try data.encode(true, forKey: .galleryTags)
+        try data.encode(minimumRating != nil, forKey: .minRatingActivated)
+        try data.encodeIfPresent(minimumRating, forKey: .minRating)
+        try data.encode(hasPages, forKey: .pageRangeActivated)
+        try data.encode(lower, forKey: .pageLowerBound)
+        try data.encode(upper, forKey: .pageUpperBound)
+        for option in Option.allCases {
+            if let key = Key(rawValue: option.rawValue) {
+                try data.encode(options.contains(option), forKey: key)
             }
-        }
-    }
-    var expungedGalleries = false
-
-    var minRatingActivated = false
-    var minRating = 2
-
-    var pageRangeActivated = false
-    var pageLowerBound = ""
-    var pageUpperBound = ""
-
-    var disableLanguage = false
-    var disableUploader = false
-    var disableTags = false
-
-    mutating func fixInvalidData() {
-        if !pageLowerBound.isEmpty && Int(pageLowerBound) == nil {
-            pageLowerBound = ""
-        }
-        if !pageUpperBound.isEmpty && Int(pageUpperBound) == nil {
-            pageUpperBound = ""
         }
     }
 }
 
-// MARK: Manually decode
-extension Filter {
-    init(from decoder: Decoder) {
-        let container = try? decoder.container(keyedBy: CodingKeys.self)
-        doujinshi = (try? container?.decodeIfPresent(Bool.self, forKey: .doujinshi)) ?? false
-        manga = (try? container?.decodeIfPresent(Bool.self, forKey: .manga)) ?? false
-        artistCG = (try? container?.decodeIfPresent(Bool.self, forKey: .artistCG)) ?? false
-        gameCG = (try? container?.decodeIfPresent(Bool.self, forKey: .gameCG)) ?? false
-        western = (try? container?.decodeIfPresent(Bool.self, forKey: .western)) ?? false
-        nonH = (try? container?.decodeIfPresent(Bool.self, forKey: .nonH)) ?? false
-        imageSet = (try? container?.decodeIfPresent(Bool.self, forKey: .imageSet)) ?? false
-        cosplay = (try? container?.decodeIfPresent(Bool.self, forKey: .cosplay)) ?? false
-        asianPorn = (try? container?.decodeIfPresent(Bool.self, forKey: .asianPorn)) ?? false
-        misc = (try? container?.decodeIfPresent(Bool.self, forKey: .misc)) ?? false
-
-        advanced = (try? container?.decodeIfPresent(Bool.self, forKey: .advanced)) ?? false
-        galleryName = (try? container?.decodeIfPresent(Bool.self, forKey: .galleryName)) ?? false
-        galleryTags = (try? container?.decodeIfPresent(Bool.self, forKey: .galleryTags)) ?? false
-        galleryDesc = (try? container?.decodeIfPresent(Bool.self, forKey: .galleryDesc)) ?? false
-        torrentFilenames = (try? container?.decodeIfPresent(Bool.self, forKey: .torrentFilenames)) ?? false
-        onlyWithTorrents = (try? container?.decodeIfPresent(Bool.self, forKey: .onlyWithTorrents)) ?? false
-        lowPowerTags = (try? container?.decodeIfPresent(Bool.self, forKey: .lowPowerTags)) ?? false
-        downvotedTags = (try? container?.decodeIfPresent(Bool.self, forKey: .downvotedTags)) ?? false
-        expungedGalleries = (try? container?.decodeIfPresent(Bool.self, forKey: .expungedGalleries)) ?? false
-
-        minRatingActivated = (try? container?.decodeIfPresent(Bool.self, forKey: .minRatingActivated)) ?? false
-        minRating = (try? container?.decodeIfPresent(Int.self, forKey: .minRating)) ?? 2
-
-        pageRangeActivated = (try? container?.decodeIfPresent(Bool.self, forKey: .pageRangeActivated)) ?? false
-        pageLowerBound = (try? container?.decodeIfPresent(String.self, forKey: .pageLowerBound)) ?? ""
-        pageUpperBound = (try? container?.decodeIfPresent(String.self, forKey: .pageUpperBound)) ?? ""
-
-        disableLanguage = (try? container?.decodeIfPresent(Bool.self, forKey: .disableLanguage)) ?? false
-        disableUploader = (try? container?.decodeIfPresent(Bool.self, forKey: .disableUploader)) ?? false
-        disableTags = (try? container?.decodeIfPresent(Bool.self, forKey: .disableTags)) ?? false
-    }
+struct GalleryQueryID: Hashable {
+    let keyword: String
+    let filter: Filter
+    var sort: GallerySearchOrder = .site
 }

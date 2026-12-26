@@ -233,12 +233,28 @@ struct WatchedGalleriesRequest: Request {
     let keyword: String
 
     var publisher: AnyPublisher<(PageNumber, [Gallery]), AppError> {
-        URLSession.shared.dataTaskPublisher(for: URLUtil.watchedList(filter: filter, keyword: keyword))
-            .genericRetry()
-            .tryMap { try Kanna.HTML(html: $0.data, encoding: .utf8) }
-            .tryMap { (Parser.parsePageNum(doc: $0), try Parser.parseGalleries(doc: $0)) }
+        Self.page(URLUtil.watchedList(filter: filter, keyword: keyword))
             .mapError(mapAppError)
             .eraseToAnyPublisher()
+    }
+
+    static func page(_ url: URL) -> AnyPublisher<(PageNumber, [Gallery]), Error> {
+        URLSession.shared.dataTaskPublisher(for: url)
+            .genericRetry()
+            .tryMap { try parsePage(data: $0.data, response: $0.response) }
+            .eraseToAnyPublisher()
+    }
+
+    static func parsePage(data: Data, response: URLResponse) throws -> (PageNumber, [Gallery]) {
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw AppError.networkingFailed
+        }
+        let doc = try Kanna.HTML(html: data, encoding: .utf8)
+        let galleries = try Parser.parseGalleries(doc: doc)
+        guard http.url?.lastPathComponent == Defaults.URL.watched.lastPathComponent else {
+            throw AppError.parseFailed
+        }
+        return (Parser.parsePageNum(doc: doc), galleries)
     }
 }
 
@@ -248,12 +264,9 @@ struct MoreWatchedGalleriesRequest: Request {
     let keyword: String
 
     var publisher: AnyPublisher<(PageNumber, [Gallery]), AppError> {
-        URLSession.shared.dataTaskPublisher(
-            for: URLUtil.moreWatchedList(filter: filter, lastID: lastID, keyword: keyword)
+        WatchedGalleriesRequest.page(
+            URLUtil.moreWatchedList(filter: filter, lastID: lastID, keyword: keyword)
         )
-        .genericRetry()
-        .tryMap { try Kanna.HTML(html: $0.data, encoding: .utf8) }
-        .tryMap { (Parser.parsePageNum(doc: $0), try Parser.parseGalleries(doc: $0)) }
         .mapError(mapAppError)
         .eraseToAnyPublisher()
     }

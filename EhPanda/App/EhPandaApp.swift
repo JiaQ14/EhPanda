@@ -324,6 +324,14 @@ private struct AppSceneRoot: View {
                         .onReceive(NotificationCenter.default.publisher(for: DatabaseClient.historyCleared)) { _ in
                             store.send(.historyCleared)
                         }
+                        .onReceive(NotificationCenter.default.publisher(for: FilterRange.didChange)) { note in
+                            guard let change = note.object as? DefaultFilterChange else { return }
+                            if change.range == .search {
+                                store.send(.searchRoot(.fetchDatabaseInfos))
+                            } else {
+                                store.send(.home(.defaultFilterChanged(change)))
+                            }
+                        }
                         .onReceive(NotificationCenter.default.publisher(for: SearchHistoryChange.didChange)) { note in
                             if let history = note.object as? [String] {
                                 store.send(.searchRoot(.historyChanged(history)))

@@ -113,7 +113,7 @@
 "home_view.section.title.other" = "其它";
 // HomeMiscGridType
 "enum.home_misc_grid_type.title.popular" = "热门";
-"enum.home_misc_grid_type.title.watched" = "标签";
+"enum.home_misc_grid_type.title.watched" = "关注";
 "enum.home_misc_grid_type.title.history" = "历史";
 
 // MARK: FrontpageView
@@ -126,7 +126,7 @@
 "popular_view.title.popular" = "热门";
 
 // MARK: WatchedView
-"watched_view.title.watched" = "标签";
+"watched_view.title.watched" = "关注";
 
 // MARK: HistoryView
 "history_view.title.history" = "历史";
@@ -170,7 +170,6 @@
 "account_setting_view.button.login" = "登录";
 "account_setting_view.button.logout" = "退出登录";
 "account_setting_view.button.account_configuration" = "账户设置";
-"account_setting_view.button.tags_management" = "管理标签订阅";
 "account_setting_view.button.copy_cookies" = "复制 Cookies";
 // CookieValue
 "struct.cookie_value.localized_string.expired" = "已过期";
@@ -382,29 +381,34 @@
 
 // MARK: FiltersView
 "filters_view.title.filters" = "筛选";
-"filters_view.title.advanced_settings" = "高级选项";
-"filters_view.title.search_gallery_name" = "搜索画廊名称";
-"filters_view.title.search_gallery_tags" = "搜索画廊标签";
-"filters_view.title.search_gallery_description" = "搜索画廊描述";
-"filters_view.title.search_torrent_filenames" = "搜索种子文件名";
 "filters_view.title.only_show_galleries_with_torrents" = "只显示带有种子的画廊";
-"filters_view.title.search_low_power_tags" = "搜索低期望标签";
-"filters_view.title.search_downvoted_tags" = "搜索低评价标签";
-"filters_view.title.search_expunged_galleries" = "显示已被删除的画廊";
-"filters_view.title.set_minimum_rating" = "设置评分下限";
+"filters_view.title.search_expunged_galleries" = "仅显示已除名的画廊";
 "filters_view.title.minimum_rating" = "评分下限";
-"filters_view.title.set_pages_range" = "设置页数范围";
 "filters_view.title.pages_range" = "页数范围";
-"filters_view.title.disable_language_filter" = "禁用语言筛选";
-"filters_view.title.disable_uploader_filter" = "禁用上传者筛选";
-"filters_view.title.disable_tags_filter" = "禁用标签筛选";
-"filters_view.button.reset_filters" = "重置所有选项";
-"filters_view.section.title.advanced" = "高级";
-"filters_view.section.title.default_filter" = "默认筛选";
-// FilterRange
-"enum.filter_range.value.search" = "搜索";
-"enum.filter_range.value.global" = "全局";
-"enum.filter_range.value.watched" = "标签";
+"filters_view.title.disable_language_filter" = "忽略站点的语言筛选";
+"filters_view.title.disable_uploader_filter" = "忽略站点的上传者筛选";
+"filters_view.title.disable_tags_filter" = "忽略站点的标签筛选";
+"filters_view.button.reset_filters" = "重置筛选";
+
+"refine.defaults" = "默认筛选";
+"refine.apply" = "应用";
+"refine.remember" = "设为「%@」的默认筛选";
+"refine.any" = "不限";
+"refine.invert" = "反选";
+"refine.invalid_pages" = "页数应为正整数，且下限不能大于上限。";
+"refine.narrow" = "页数范围过窄或下限过高时，站点可能不返回结果。";
+"refine.popular_hint" = "评分和页数仅筛选当前热门列表。";
+"refine.more" = "更多选项";
+"refine.custom" = "自定义";
+"refine.min" = "最少页数";
+"refine.max" = "最多页数";
+"refine.only" = "只看%@";
+"refine.exclude" = "排除%@";
+"refine.remove" = "移除%@";
+"refine.manage" = "管理关注标签";
+"refine.no_updates" = "暂无关注更新";
+"refine.follow_hint" = "关注的标签有新作品时会在这里显示。";
+"refine.clear_query" = "清除搜索和筛选";
 
 // MARK: EhSettingView
 "eh_setting_view.title.host_settings" = "%@ 设置";

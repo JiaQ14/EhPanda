@@ -280,9 +280,6 @@ extension DatabaseClient {
     @MainActor func fetchSetting() -> Setting {
         fetchOrCreate(entityType: AppEnvMO.self).setting?.toObject() ?? Setting()
     }
-    func fetchAppEnvSynchronously() -> AppEnv {
-        fetchOrCreate(entityType: AppEnvMO.self).toEntity()
-    }
     @MainActor func fetchGalleryState(gid: String) async -> GalleryState? {
         guard gid.isValidGID else { return nil }
         return fetchOrCreate(entityType: GalleryStateMO.self, gid: gid).toEntity()
@@ -314,14 +311,18 @@ extension DatabaseClient {
 // MARK: FetchAccessor
 extension DatabaseClient {
     func fetchFilterSynchronously(range: FilterRange) -> Filter {
-        switch range {
-        case .search:
-            return fetchAppEnvSynchronously().searchFilter
-        case .global:
-            return fetchAppEnvSynchronously().globalFilter
-        case .watched:
-            return fetchAppEnvSynchronously().watchedFilter
+        if range == .popular, let filter = FilterRange.popularDefault() { return filter }
+        var data: Data?
+        AppUtil.dispatchMainSync {
+            let stored = fetch(entityType: AppEnvMO.self)
+            data = switch range {
+            case .search: stored?.searchFilter
+            case .frontpage, .popular: stored?.globalFilter
+            case .watched: stored?.watchedFilter
+            }
         }
+        let filter: Filter = data?.toObject() ?? Filter()
+        return range == .popular ? filter.forPopular : filter
     }
     @MainActor func fetchHistoryKeywords() -> [String] {
         fetchAppEnv().historyKeywords
@@ -604,12 +605,22 @@ extension DatabaseClient {
         }
     }
     @MainActor func updateFilter(_ filter: Filter, range: FilterRange) {
+        let previous = fetchFilterSynchronously(range: range)
+        guard filter.isValid, filter != previous else { return }
+        defer {
+            let change = DefaultFilterChange(range: range, filter: filter)
+            NotificationCenter.default.post(name: FilterRange.didChange, object: change)
+        }
         let key: String
         switch range {
         case .search:
             key = "searchFilter"
-        case .global:
+        case .frontpage:
+            FilterRange.preservePopular(previous)
             key = "globalFilter"
+        case .popular:
+            FilterRange.savePopular(filter)
+            return
         case .watched:
             key = "watchedFilter"
         }

@@ -8,6 +8,7 @@ import ComposableArchitecture
 
 struct SearchRootView: View {
     @Bindable private var store: StoreOf<SearchRootReducer>
+    @State private var pendingFilter: Filter?
     @State private var isSearchPresented = false
     @State private var pendingQuickSearch: String?
     @State private var pendingPreset: SavedGallerySearch?
@@ -63,8 +64,7 @@ struct SearchRootView: View {
     }
 
     private var navigationContent: some View {
-        let needsSubtitle = store.historyKeywords.isEmpty && store.historyGalleries.isEmpty
-        return ScrollView(showsIndicators: false) {
+        ScrollView(showsIndicators: false) {
             SavedSearches(
                 open: { store.send(.restore($0)) },
                 search: submitSearch
@@ -79,9 +79,17 @@ struct SearchRootView: View {
                 removeKeywordAction: { store.send(.removeHistoryKeyword($0)) }
             )
         }
-        .sheet(item: $store.route.sending(\.setNavigation).filters) { _ in
-            FiltersView(store: store.scope(state: \.filtersState, action: \.filters))
-                .autoBlur(radius: blurRadius).environment(\.inSheet, true)
+        .sheet(item: $store.route.sending(\.setNavigation).filters, onDismiss: {
+            guard let filter = pendingFilter else { return }
+            pendingFilter = nil
+            store.send(.applyFilter(filter))
+            isSearchPresented = false
+        }) { _ in
+            FiltersView(store.defaultFilter, range: .search,
+                        needsCondition: TagSuggestionEngine.submittedText(store.keyword).isEmpty) {
+                pendingFilter = $0
+            }
+            .autoBlur(radius: blurRadius).environment(\.inSheet, true)
         }
         .sheet(item: $store.route.sending(\.setNavigation).quickSearch, onDismiss: submitQuickSearch) { _ in
             QuickSearchView(
@@ -116,8 +124,6 @@ struct SearchRootView: View {
         }
         .toolbar(content: toolbar)
         .appNavigationTitle(L10n.Localizable.SearchView.Title.search, isRoot: embedsInNavigationStack)
-        // Keep the compact title workaround without replacing the search field on the first search.
-        .navigationSubtitle(Text(needsSubtitle && !DeviceUtil.isPad ? " " : ""))
     }
 
     private func submitQuickSearch() {
@@ -138,7 +144,7 @@ struct SearchRootView: View {
 
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem(tint: .primary) {
-            FiltersButton {
+            FiltersButton(count: store.defaultFilter.criteria.count) {
                 store.send(.setNavigation(.filters()))
             }
             QuickSearchButton {
@@ -454,8 +460,7 @@ private struct SavedSearches: View {
                                 Label {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(preset.title).lineLimit(2)
-                                        Text([preset.name.isEmpty ? nil : preset.query, preset.sort.label]
-                                            .compactMap { $0 }.joined(separator: " · "))
+                                        Text(preset.subtitle)
                                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 } icon: { Image(systemName: "bookmark.fill") }
@@ -498,7 +503,9 @@ private struct SaveSearch: ViewModifier {
                 name = ""
             }
             Button(role: .cancel) { name = "" }
-        } message: { Text(verbatim: query) }
+        } message: {
+            Text(verbatim: [query, filter.summary].filter { !$0.isEmpty }.joined(separator: " · "))
+        }
     }
 }
 

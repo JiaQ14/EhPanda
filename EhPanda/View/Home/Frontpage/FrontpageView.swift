@@ -32,6 +32,7 @@ struct FrontpageView: View {
             galleries: store.filteredGalleries,
             setting: setting,
             translationRevision: tagTranslator.renderRevision,
+            datasetIdentity: GalleryQueryID(keyword: "", filter: store.pagination.filter),
             pageNumber: store.pageNumber,
             loadingState: store.loadingState,
             footerLoadingState: store.footerLoadingState,
@@ -42,8 +43,9 @@ struct FrontpageView: View {
                 tagTranslator.lookup(word: $0, returnOriginal: !setting.translatesTags)
             }
         )
+        .galleryFilters(store.pagination.filter) { store.send(.applyFilter($0)) }
         .sheet(item: $store.route.sending(\.setNavigation).filters) { _ in
-            FiltersView(store: store.scope(state: \.filtersState, action: \.filters))
+            FiltersView(store.pagination.filter, range: .frontpage) { store.send(.applyFilter($0)) }
                 .autoBlur(radius: blurRadius).environment(\.inSheet, true)
         }
         .gallerySearch(
@@ -77,7 +79,7 @@ struct FrontpageView: View {
         CustomToolbarItem {
             GalleryDisplayPicker(mode: $setting.listDisplayMode)
                 .pickerStyle(.menu)
-            FiltersButton {
+            FiltersButton(count: store.pagination.filter.criteria.count) {
                 store.send(.setNavigation(.filters()))
             }
         }

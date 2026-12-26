@@ -33,7 +33,9 @@ struct DetailSearchView: View {
             galleries: store.results.displayed,
             setting: setting,
             translationRevision: tagTranslator.renderRevision,
-            datasetIdentity: AnyHashable([store.lastKeyword, store.results.sort.rawValue]),
+            datasetIdentity: GalleryQueryID(
+                keyword: store.lastKeyword, filter: store.committedFilter, sort: store.results.sort
+            ),
             pageNumber: store.results.pageNumber,
             loadingState: store.loadingState,
             footerLoadingState: store.footerLoadingState,
@@ -44,6 +46,7 @@ struct DetailSearchView: View {
                 tagTranslator.lookup(word: $0, returnOriginal: !setting.translatesTags)
             }
         )
+        .galleryFilters(store.committedFilter) { store.send(.applyFilter($0)) }
         .sheet(item: $store.route.sending(\.setNavigation).quickSearch) { _ in
             QuickSearchView(
                 store: store.scope(state: \.quickDetailSearchState, action: \.quickSearch),
@@ -56,7 +59,7 @@ struct DetailSearchView: View {
             .autoBlur(radius: blurRadius)
         }
         .sheet(item: $store.route.sending(\.setNavigation).filters) { _ in
-            FiltersView(store: store.scope(state: \.filtersState, action: \.filters))
+            FiltersView(store.committedFilter, range: .search) { store.send(.applyFilter($0)) }
                 .accentColor(setting.accentColor).autoBlur(radius: blurRadius)
         }
         .gallerySearch(
@@ -69,7 +72,7 @@ struct DetailSearchView: View {
             store.send(.fetchGalleries(store.keyword))
         }
         .onAppear {
-            if store.lastKeyword.isEmpty {
+            if store.requestRevision == 0 {
                 DispatchQueue.main.async {
                     store.send(.fetchGalleries(keyword))
                 }
@@ -79,7 +82,7 @@ struct DetailSearchView: View {
         .saveGallerySearch(
             query: store.lastKeyword, filter: store.committedFilter, sort: store.results.sort, presented: $savingSearch
         )
-        .appNavigationTitle(store.lastKeyword)
+        .appNavigationTitle(store.lastKeyword.isEmpty ? L10n.Localizable.SearchView.Title.search : store.lastKeyword)
         .adaptiveGalleryDetail(
             selection: $store.route.sending(\.setNavigation).detail,
             blurRadius: blurRadius
@@ -94,6 +97,9 @@ struct DetailSearchView: View {
 
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem {
+            FiltersButton(count: store.committedFilter.criteria.count) {
+                store.send(.setNavigation(.filters()))
+            }
             ToolbarFeaturesMenu {
                 GalleryDisplayPicker(mode: $setting.listDisplayMode)
                     .pickerStyle(.inline)
@@ -101,10 +107,7 @@ struct DetailSearchView: View {
                 GallerySearchOrderPicker(selection: $store.results.sort)
                     .pickerStyle(.menu)
                 Button(L10n.Localizable.Beta.save, systemImage: "bookmark") { savingSearch = true }
-                    .disabled(store.lastKeyword.isEmpty)
-                FiltersButton {
-                    store.send(.setNavigation(.filters()))
-                }
+                    .disabled(store.lastKeyword.isEmpty && !store.committedFilter.isActive)
                 QuickSearchButton {
                     store.send(.setNavigation(.quickSearch()))
                 }

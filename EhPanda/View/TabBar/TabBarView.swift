@@ -80,6 +80,7 @@ struct TabBarView: View {
                 store: store.scope(state: \.settingState, action: \.setting),
                 blurRadius: store.appLockState.blurRadius
             )
+            .environment(\.inSheet, true)
             .accentColor(store.settingState.setting.accentColor)
             .autoBlur(radius: store.appLockState.blurRadius)
         }

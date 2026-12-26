@@ -663,10 +663,8 @@ final class ReadingLibraryTests: XCTestCase {
 
     func testSavedSearchAndHistoryRoundTrip() throws {
         var filter = Filter()
-        filter.manga = true
-        filter.advanced = true
-        filter.minRatingActivated = true
-        filter.minRating = 4
+        filter.included.remove(.manga)
+        filter.minimumRating = 4
         var saved = SearchFavorites()
         let entry = SavedGallerySearch(query: "l:japanese$", filter: filter, sort: .rating, name: "Rated")
         saved.save(entry)
@@ -820,6 +818,299 @@ final class ReadingLibraryTests: XCTestCase {
         }
     }
 
+    @Observable fileprivate final class LibraryTabs { var selected = 0 }
+
+    @MainActor func testLibraryResizingOnIPad() async throws {
+        guard DeviceUtil.isPad else { throw XCTSkip("iPad window resizing") }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let container = UIViewController()
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        func find<T: UIView>(_ type: T.Type, in root: UIView, matching: (T) -> Bool) -> T? {
+            guard !root.isHidden, root.alpha > 0, root.window === window else { return nil }
+            if let view = root as? T, matching(view) { return view }
+            for child in root.subviews {
+                if let view = find(type, in: child, matching: matching) { return view }
+            }
+            return nil
+        }
+
+        for mode in [ListDisplayMode.waterfall, .covers, .detail] {
+            let label = String(describing: mode)
+            var state = AppReducer.State()
+            state.tabBarState.tabBarItemType = .cache
+            state.settingState.setting.listDisplayMode = mode
+            state.cacheState.items = (1...45).map { item(String($0)) }
+            try state.cacheState.groups.apply(.create(UUID(), "Shelf"))
+            let store = Store(initialState: state) {
+                Reduce<AppReducer.State, AppReducer.Action> { _, _ in .none }
+            }
+            let host = UIHostingController(rootView: GeometryReader { proxy in
+                TabBarView(store: store).environment(\.windowSize, proxy.size).defaultAppStorage(defaults)
+            })
+            container.addChild(host)
+            host.view.frame = container.view.bounds
+            container.view.addSubview(host.view)
+            host.didMove(toParent: container)
+            defer {
+                host.willMove(toParent: nil)
+                host.view.removeFromSuperview()
+                host.removeFromParent()
+            }
+            try await Task.sleep(for: .milliseconds(600))
+            host.view.frame.size.width = 406
+            host.traitOverrides.horizontalSizeClass = .compact
+            try await Task.sleep(for: .milliseconds(800))
+            let bar = try XCTUnwrap(find(UINavigationBar.self, in: host.view) {
+                $0.topItem?.title == AppNavigationItem.cache.title
+            }, label)
+            let list = try XCTUnwrap(find(UIScrollView.self, in: host.view) {
+                $0.bounds.height > 180 && $0.contentSize.height > $0.bounds.height
+            }, label)
+            let selector = try XCTUnwrap(find(UISegmentedControl.self, in: host.view) { $0.numberOfSegments == 2 })
+            func checkNavigationInset() {
+                let edge = list.convert(list.bounds, to: window).minY + list.adjustedContentInset.top
+                let segment = selector.convert(selector.bounds, to: window)
+                XCTAssertLessThanOrEqual(edge, segment.minY + 1, label)
+                XCTAssertGreaterThanOrEqual(segment.minY, bar.convert(bar.bounds, to: window).maxY - 1, label)
+            }
+
+            // Start at the expanded scroll edge even if the wide window used an inline title.
+            list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top - 20), animated: false)
+            try await Task.sleep(for: .milliseconds(200))
+            list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top), animated: false)
+            try await Task.sleep(for: .milliseconds(650))
+            let expanded = bar.bounds.height
+            checkNavigationInset()
+            let grid = try XCTUnwrap(list as? UICollectionView, label)
+            let first = try XCTUnwrap(grid.cellForItem(at: IndexPath(item: 0, section: 0)), label)
+            let initialY = first.convert(first.bounds, to: window).minY
+            // The title must finish collapsing on a short swipe without shifting the list a second time.
+            list.setContentOffset(CGPoint(x: 0, y: 70 - list.adjustedContentInset.top), animated: true)
+            try await Task.sleep(for: .milliseconds(600))
+            let collapsed = bar.bounds.height
+            let rowY = first.convert(first.bounds, to: window).minY
+            XCTAssertEqual(rowY, initialY - 70, accuracy: 1, label)
+            XCTAssertLessThan(collapsed, expanded, label)
+            checkNavigationInset()
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(bar.bounds.height, collapsed, accuracy: 1, label)
+            XCTAssertTrue(first.window === window, label)
+            XCTAssertEqual(first.convert(first.bounds, to: window).minY, rowY, accuracy: 1, label)
+        }
+    }
+
+    @MainActor func testLibraryTitleFollowsScrolling() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+            defaults.removePersistentDomain(forName: suite)
+        }
+        var downloads = CacheReducer.State()
+        defaults.set(1, forKey: "gallery.columnOffset")
+        downloads.items = (1...(DeviceUtil.isPhone ? 17 : 45)).map { item(String($0)) }
+        // A Max-size phone fits three group columns; provide enough rows for a full swipe.
+        for index in 1...(DeviceUtil.isPhone ? 10 : 32) {
+            try downloads.groups.apply(.create(UUID(), "Shelf \(index)"))
+        }
+        func find<T: UIView>(_ type: T.Type, in root: UIView, matching: (T) -> Bool = { _ in true }) -> T? {
+            if let match = root as? T, matching(match) { return match }
+            for child in root.subviews {
+                if let match = find(type, in: child, matching: matching) { return match }
+            }
+            return nil
+        }
+        let cases: [(ListDisplayMode, Bool, Bool)] = [
+            (.waterfall, false, false), (.covers, false, false), (.detail, false, false),
+            (.covers, true, false), (.covers, false, true)
+        ]
+        for (mode, groups, pushed) in cases {
+            // On a cold launch, the book index and group metadata arrive separately.
+            let coldStart = mode == .waterfall
+            let cache = Store(initialState: coldStart ? CacheReducer.State() : downloads) {
+                Reduce<CacheReducer.State, CacheReducer.Action> { state, action in
+                    if case .itemsUpdated(let items) = action { state.items = items }
+                    if case .groupsUpdated(.success(let groups)) = action { state.groups = groups }
+                    return .none
+                }
+            }
+            defaults.set(groups, forKey: "library.groupsView")
+            var setting = Setting()
+            setting.listDisplayMode = mode
+            let library = CacheView(store: cache, user: .init(), setting: .constant(setting),
+                                    blurRadius: 0, tagTranslator: .init(), embedsInNavigationStack: !pushed)
+            let searchStore = Store(initialState: SearchRootReducer.State()) {
+                Reduce<SearchRootReducer.State, SearchRootReducer.Action> { _, _ in .none }
+            }
+            @Bindable var tabs = LibraryTabs()
+            let host = UIHostingController(rootView: TabView(selection: $tabs.selected) {
+                Tab("Home", systemImage: "house", value: 0) {
+                    NavigationStack { ScrollView { Text("Home") }.navigationTitle("Home") }
+                }
+                Tab("Favorites", systemImage: "heart", value: 1) { Color.clear }
+                Tab("Library", systemImage: "books.vertical", value: 2) {
+                    if pushed {
+                        NavigationStack(path: .constant([1])) {
+                            Text("All").navigationDestination(for: Int.self) { _ in library }
+                        }
+                    } else {
+                        library
+                    }
+                }
+                Tab("Search", systemImage: "magnifyingglass", value: 3) {
+                    SearchRootView(store: searchStore, user: .init(), setting: .constant(setting),
+                                   blurRadius: 0, tagTranslator: .init())
+                }
+                Tab("All", systemImage: "square.grid.2x2", value: 4) { Color.clear }
+            }.defaultAppStorage(defaults))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            try await Task.sleep(for: .milliseconds(250))
+            tabs.selected = 2
+            if coldStart {
+                try await Task.sleep(for: .milliseconds(200))
+                cache.send(.itemsUpdated(downloads.items))
+                try await Task.sleep(for: .milliseconds(140))
+                cache.send(.groupsUpdated(.success(downloads.groups)))
+            }
+            try await Task.sleep(for: .milliseconds(800))
+            let bar = try XCTUnwrap(find(UINavigationBar.self, in: host.view) {
+                $0.topItem?.title == L10n.Localizable.CacheView.Title.cache
+            })
+            let label = pushed ? "pushed" : groups ? "groups" : String(describing: mode)
+            let list = try XCTUnwrap(find(UIScrollView.self, in: host.view) {
+                $0.bounds.height > 180 && $0.contentSize.height > $0.bounds.height
+            }, label)
+            let collapses = !pushed && (DeviceUtil.isPhone || host.traitCollection.horizontalSizeClass == .compact)
+            func visibleTitle(_ text: String = L10n.Localizable.CacheView.Title.cache) throws -> UILabel {
+                try XCTUnwrap(find(UILabel.self, in: host.view) { view in
+                    guard view.text == text, view.window === window else { return false }
+                    var current: UIView? = view
+                    while let ancestor = current {
+                        if ancestor.isHidden || ancestor.alpha < 0.5 { return false }
+                        current = ancestor.superview
+                    }
+                    return view.convert(view.bounds, to: window).midY > 0
+                }, label)
+            }
+            let expanded = bar.bounds.height
+            let titleSize = try visibleTitle().font.pointSize
+            let initialOffset = list.contentOffset
+            let selector = try XCTUnwrap(find(UISegmentedControl.self, in: host.view) { $0.numberOfSegments == 2 })
+            let selectorTop = selector.convert(selector.bounds, to: window).minY
+            func contentTop() -> CGFloat {
+                list.convert(list.bounds, to: window).minY + list.adjustedContentInset.top
+            }
+            let listTop = contentTop()
+            let search = try XCTUnwrap(find(UISearchTextField.self, in: host.view))
+            func checkHeader() {
+                let segment = selector.convert(selector.bounds, to: window)
+                XCTAssertGreaterThanOrEqual(contentTop(), segment.maxY - 1, label)
+                XCTAssertLessThanOrEqual(search.convert(search.bounds, to: window).maxY, segment.minY + 1, label)
+            }
+            checkHeader()
+            XCTAssertNil(list.refreshControl, label)
+            if coldStart {
+                tabs.selected = 0
+                try await Task.sleep(for: .milliseconds(500))
+                tabs.selected = 2
+                try await Task.sleep(for: .milliseconds(650))
+                XCTAssertEqual(bar.bounds.height, expanded, accuracy: 1, label)
+                XCTAssertEqual(contentTop(), listTop, accuracy: 1, label)
+                XCTAssertEqual(try visibleTitle().font.pointSize, titleSize, accuracy: 1, label)
+            }
+            XCTAssertGreaterThanOrEqual(selectorTop, bar.convert(bar.bounds, to: window).maxY - 1, label)
+            XCTAssertGreaterThanOrEqual(list.convert(list.bounds, to: window).maxY, window.bounds.maxY - 1, label)
+            if !groups, let grid = list as? UICollectionView {
+                let first = try XCTUnwrap(grid.cellForItem(at: IndexPath(item: 0, section: 0)))
+                let status = try XCTUnwrap(find(UISegmentedControl.self, in: host.view) { $0.numberOfSegments == 4 })
+                XCTAssertGreaterThan(first.convert(first.bounds, to: window).minY,
+                                     status.convert(status.bounds, to: window).maxY, label)
+            }
+            if collapses {
+                // Check the motion before the title collapses, not just the two resting sizes.
+                let title = try visibleTitle()
+                let start = title.convert(title.bounds, to: window).minY
+                for delta: CGFloat in [10, 20, 10] {
+                    list.setContentOffset(CGPoint(x: 0, y: initialOffset.y + delta), animated: false)
+                    try await Task.sleep(for: .milliseconds(90))
+                    XCTAssertEqual(title.convert(title.bounds, to: window).minY, start - delta, accuracy: 1, label)
+                }
+            }
+            list.setContentOffset(CGPoint(x: 0, y: 330 - list.adjustedContentInset.top), animated: true)
+            try await Task.sleep(for: .milliseconds(850))
+            checkHeader()
+            XCTAssertEqual(bar.topItem?.title, L10n.Localizable.CacheView.Title.cache)
+            if collapses {
+                XCTAssertLessThan(bar.bounds.height, expanded, label)
+                XCTAssertLessThan(try visibleTitle().font.pointSize, titleSize, label)
+            } else {
+                XCTAssertEqual(try visibleTitle().font.pointSize, titleSize, accuracy: 1, label)
+            }
+            XCTAssertEqual(selector.convert(selector.bounds, to: window).minY, selectorTop - expanded + bar.bounds.height,
+                           accuracy: 1, label)
+            if coldStart {
+                let position = list.contentOffset.y
+                func selectTab(_ index: Int) async throws {
+                    tabs.selected = index
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+                let searchTitle = L10n.Localizable.SearchView.Title.search
+                try await selectTab(3)
+                let fromLibrary = try visibleTitle(searchTitle).font.pointSize
+                XCTAssertEqual(fromLibrary, titleSize, accuracy: 1)
+                try await selectTab(0)
+                try await selectTab(3)
+                XCTAssertEqual(try visibleTitle(searchTitle).font.pointSize, fromLibrary, accuracy: 1)
+                try await selectTab(2)
+                XCTAssertEqual(list.contentOffset.y, position, accuracy: 1)
+            }
+            list.setContentOffset(initialOffset, animated: true)
+            try await Task.sleep(for: .milliseconds(850))
+            XCTAssertEqual(bar.bounds.height, expanded, accuracy: 1, label)
+            list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top - 178), animated: false)
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(try visibleTitle().font.pointSize, titleSize, accuracy: 1, label)
+            let pull = max(0, -list.contentOffset.y - list.adjustedContentInset.top)
+            if !groups { XCTAssertGreaterThan(pull, 0, label) }
+            XCTAssertEqual(selector.convert(selector.bounds, to: window).minY, selectorTop + pull, accuracy: 1, label)
+
+            list.setContentOffset(initialOffset, animated: true)
+            try await Task.sleep(for: .milliseconds(450))
+            XCTAssertEqual(list.contentOffset.y + list.adjustedContentInset.top, 0, accuracy: 1, label)
+            XCTAssertEqual(bar.bounds.height, expanded, accuracy: 1, label)
+            XCTAssertEqual(try visibleTitle().font.pointSize, titleSize, accuracy: 1, label)
+            if coldStart {
+                list.setContentOffset(CGPoint(x: 0, y: 200 - list.adjustedContentInset.top), animated: false)
+                try await Task.sleep(for: .milliseconds(350))
+                selector.selectedSegmentIndex = 1
+                selector.sendActions(for: .valueChanged)
+                try await Task.sleep(for: .milliseconds(500))
+                XCTAssertTrue(defaults.bool(forKey: "library.groupsView"))
+                let groupBar = try XCTUnwrap(find(UINavigationBar.self, in: host.view) {
+                    $0.window != nil && $0.topItem?.title == L10n.Localizable.CacheView.Title.cache
+                })
+                XCTAssertEqual(groupBar.bounds.height, expanded, accuracy: 1, label)
+                XCTAssertEqual(try visibleTitle().font.pointSize, titleSize, accuracy: 1, label)
+            }
+        }
+    }
     @MainActor func testLibraryScreensAtDeviceWidth() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let previous = scene.keyWindow
@@ -832,11 +1123,11 @@ final class ReadingLibraryTests: XCTestCase {
             previous?.makeKey()
             try? FileManager.default.removeItem(at: directory)
         }
-        let items = try (1...12).map { index -> GalleryCacheItem in
+        let items = try (1...24).map { index -> GalleryCacheItem in
             let url = directory.appendingPathComponent("\(index).png")
             let renderer = UIGraphicsImageRenderer(size: CGSize(width: 144, height: 204))
             try renderer.pngData { context in
-                UIColor(hue: CGFloat(index) / 12, saturation: 0.35, brightness: 0.65, alpha: 1).setFill()
+                UIColor(hue: CGFloat(index % 12) / 12, saturation: 0.35, brightness: 0.65, alpha: 1).setFill()
                 context.fill(CGRect(x: 0, y: 0, width: 144, height: 204))
                 "\(index)".draw(at: CGPoint(x: 14, y: 36), withAttributes: [
                     .font: UIFont.boldSystemFont(ofSize: 64), .foregroundColor: UIColor.white
@@ -884,7 +1175,42 @@ final class ReadingLibraryTests: XCTestCase {
         let search = Store(initialState: searchState) {
             Reduce<SearchRootReducer.State, SearchRootReducer.Action> { _, _ in .none }
         }
+        var active = Filter()
+        active.toggle(.manga)
+        active.minimumRating = 4
+        active.lower = "50"
+        var results = SearchReducer.State()
+        results.committedFilter = active
+        results.results.replace(items.map(\.gallery))
+        let resultStore = Store(initialState: results) {
+            Reduce<SearchReducer.State, SearchReducer.Action> { _, _ in .none }
+        }
+        var covers = Setting()
+        covers.listDisplayMode = .covers
+        let library = TabView(selection: .constant(3)) {
+            Tab("Home", systemImage: "house", value: 0) { Color.clear }
+            Tab("Favorites", systemImage: "heart", value: 1) { Color.clear }
+            Tab("Library", systemImage: "books.vertical", value: 3) {
+                CacheView(store: cache, user: .init(), setting: .constant(covers),
+                          blurRadius: 0, tagTranslator: .init())
+            }
+            Tab("Search", systemImage: "magnifyingglass", value: 2) { Color.clear }
+            Tab("Settings", systemImage: "gear", value: 4) { Color.clear }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .defaultAdaptableTabBarPlacement(.tabBar)
+        .environment(\.colorScheme, .dark)
         var views: [(String, AnyView)] = [
+            ("LibraryTab", AnyView(library)),
+            ("Filters", AnyView(FiltersView(active, range: .search) { _ in })),
+            ("Filtered", AnyView(NavigationStack {
+                SearchView(store: resultStore, user: .init(), setting: .constant(covers),
+                           blurRadius: 0, tagTranslator: .init())
+            })),
+            ("Following", AnyView(NavigationStack {
+                WatchedEmptyView(narrowed: false, manage: {}, reset: {}, retry: {})
+                    .navigationTitle(L10n.Localizable.WatchedView.Title.watched)
+            })),
             ("Search", AnyView(SearchRootView(store: search, user: .init(), setting: .constant(.init()),
                                               blurRadius: 0, tagTranslator: .init()))),
             ("Home", AnyView(HomeView(store: homeStore, cache: cache, user: .init(), setting: .constant(.init()),
@@ -971,19 +1297,40 @@ final class ReadingLibraryTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(800))
             XCTAssertEqual(host.view.bounds.size, size)
-            if name.hasPrefix("History") {
+            if !DeviceUtil.isPad && name == "LibraryTab" {
+                func grid(_ root: UIView) -> UICollectionView? {
+                    if let list = root as? UICollectionView, list.bounds.height > 180 { return list }
+                    return root.subviews.lazy.compactMap(grid).first
+                }
+                let list = try XCTUnwrap(grid(host.view))
+                XCTAssertGreaterThanOrEqual(list.convert(list.bounds, to: host.view).maxY, size.height - 1)
+                XCTAssertGreaterThan(list.adjustedContentInset.bottom, 0)
+                let initialOffset = list.contentOffset
+                let count = list.numberOfItems(inSection: 0)
+                let last = IndexPath(item: try XCTUnwrap((0..<count).last), section: 0)
+                list.scrollToItem(at: last, at: .bottom, animated: false)
+                list.layoutIfNeeded()
+                let cell = try XCTUnwrap(list.cellForItem(at: last))
+                XCTAssertLessThanOrEqual(cell.convert(cell.bounds, to: host.view).maxY,
+                                         size.height - list.adjustedContentInset.bottom + 1)
+                list.setContentOffset(initialOffset, animated: false)
+                list.layoutIfNeeded()
+            }
+            if name.hasPrefix("History") || name == "Filtered" {
                 func find<T: UIView>(_ type: T.Type, in root: UIView) -> T? {
                     if let match = root as? T { return match }
                     return root.subviews.lazy.compactMap { find(type, in: $0) }.first
                 }
                 let nav = try XCTUnwrap(find(UINavigationBar.self, in: host.view))
-                XCTAssertEqual(nav.topItem?.title, L10n.Localizable.HistoryView.Title.history)
+                if name.hasPrefix("History") {
+                    XCTAssertEqual(nav.topItem?.title, L10n.Localizable.HistoryView.Title.history)
+                }
                 if let field = find(UISearchTextField.self, in: host.view), field.window != nil,
                    let list = find(UICollectionView.self, in: host.view),
                    let first = list.cellForItem(at: IndexPath(item: 0, section: 0)) {
                     let searchBottom = field.convert(field.bounds, to: host.view).maxY
                     let firstTop = first.convert(first.bounds, to: host.view).minY
-                    XCTAssertGreaterThanOrEqual(firstTop, searchBottom - 1, name)
+                    XCTAssertGreaterThanOrEqual(firstTop, searchBottom + (name == "Filtered" ? 40 : -1), name)
                 }
             }
             let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in

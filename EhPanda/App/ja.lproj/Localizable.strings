@@ -113,7 +113,7 @@
 "home_view.section.title.other" = "その他";
 // HomeMiscGridType
 "enum.home_misc_grid_type.title.popular" = "人気";
-"enum.home_misc_grid_type.title.watched" = "タグの購読";
+"enum.home_misc_grid_type.title.watched" = "フォロー";
 "enum.home_misc_grid_type.title.history" = "閲覧履歴";
 
 // MARK: FrontpageView
@@ -126,7 +126,7 @@
 "popular_view.title.popular" = "人気";
 
 // MARK: WatchedView
-"watched_view.title.watched" = "タグの購読";
+"watched_view.title.watched" = "フォロー";
 
 // MARK: HistoryView
 "history_view.title.history" = "閲覧履歴";
@@ -170,7 +170,6 @@
 "account_setting_view.button.login" = "ログイン";
 "account_setting_view.button.logout" = "ログアウト";
 "account_setting_view.button.account_configuration" = "アカウント設定";
-"account_setting_view.button.tags_management" = "タグの購読を管理";
 "account_setting_view.button.copy_cookies" = "クッキーをコピー";
 // CookieValue
 "struct.cookie_value.localized_string.expired" = "期限切れ";
@@ -382,29 +381,34 @@
 
 // MARK: FiltersView
 "filters_view.title.filters" = "フィルター";
-"filters_view.title.advanced_settings" = "高度な設定";
-"filters_view.title.search_gallery_name" = "ギャラリー名を検索";
-"filters_view.title.search_gallery_tags" = "ギャラリータグを検索";
-"filters_view.title.search_gallery_description" = "ギャラリー説明を検索";
-"filters_view.title.search_torrent_filenames" = "トレントファイル名を検索";
 "filters_view.title.only_show_galleries_with_torrents" = "トレントを含むもののみを表示";
-"filters_view.title.search_low_power_tags" = "低希望タグを検索";
-"filters_view.title.search_downvoted_tags" = "低評価タグを検索";
-"filters_view.title.search_expunged_galleries" = "削除済みのギャラリーを表示";
-"filters_view.title.set_minimum_rating" = "評価の下限を指定";
+"filters_view.title.search_expunged_galleries" = "削除済みのギャラリーのみ";
 "filters_view.title.minimum_rating" = "評価の下限";
-"filters_view.title.set_pages_range" = "ページ数範囲を指定";
 "filters_view.title.pages_range" = "ページ数範囲";
-"filters_view.title.disable_language_filter" = "言語フィルターを無効化";
-"filters_view.title.disable_uploader_filter" = "アップローダフィルターを無効化";
-"filters_view.title.disable_tags_filter" = "タグフィルターを無効化";
-"filters_view.button.reset_filters" = "既定値に戻す";
-"filters_view.section.title.advanced" = "高度";
-"filters_view.section.title.default_filter" = "既定フィルター";
-// FilterRange
-"enum.filter_range.value.search" = "検索";
-"enum.filter_range.value.global" = "全般";
-"enum.filter_range.value.watched" = "タグの購読";
+"filters_view.title.disable_language_filter" = "サイトの言語フィルターを無視";
+"filters_view.title.disable_uploader_filter" = "サイトの投稿者フィルターを無視";
+"filters_view.title.disable_tags_filter" = "サイトのタグフィルターを無視";
+"filters_view.button.reset_filters" = "条件をリセット";
+
+"refine.defaults" = "デフォルトの絞り込み";
+"refine.apply" = "適用";
+"refine.remember" = "「%@」のデフォルトに設定";
+"refine.any" = "指定なし";
+"refine.invert" = "反転";
+"refine.invalid_pages" = "正の整数を入力してください。下限は上限以下にしてください。";
+"refine.narrow" = "範囲が狭すぎるか下限が高すぎると、検索結果がない場合があります。";
+"refine.popular_hint" = "評価とページ数は現在の人気リストにのみ適用されます。";
+"refine.more" = "その他の条件";
+"refine.custom" = "カスタム";
+"refine.min" = "最小";
+"refine.max" = "最大";
+"refine.only" = "%@のみ";
+"refine.exclude" = "%@を除外";
+"refine.remove" = "%@を解除";
+"refine.manage" = "フォロー中のタグを管理";
+"refine.no_updates" = "新着はありません";
+"refine.follow_hint" = "フォロー中のタグに新しい作品が追加されると、ここに表示されます。";
+"refine.clear_query" = "検索と条件をクリア";
 
 // MARK: EhSettingView
 "eh_setting_view.title.host_settings" = "%@ 設定";
@@ -1145,7 +1149,7 @@
 "beta.exact" = "完全一致";
 "beta.syntax" = "検索構文";
 "beta.favorites" = "お気に入りをオンライン検索";
-"beta.watched" = "ウォッチをオンライン検索";
+"beta.watched" = "フォロー内をオンライン検索";
 "beta.library" = "端末のライブラリを検索";
 "beta.manage" = "検索を管理";
 "beta.pinned" = "固定した検索";

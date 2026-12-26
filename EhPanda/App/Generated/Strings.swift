@@ -135,8 +135,6 @@ internal enum L10n {
         internal static let login = L10n.tr("Localizable", "account_setting_view.button.login", fallback: "Login")
         /// Logout
         internal static let logout = L10n.tr("Localizable", "account_setting_view.button.logout", fallback: "Logout")
-        /// Manage tags subscription
-        internal static let tagsManagement = L10n.tr("Localizable", "account_setting_view.button.tags_management", fallback: "Manage tags subscription")
       }
       internal enum Title {
         /// Account
@@ -360,8 +358,8 @@ internal enum L10n {
       internal static let unpin = L10n.tr("Localizable", "beta.unpin", fallback: "Unpin")
       /// Waiting for Network
       internal static let waiting = L10n.tr("Localizable", "beta.waiting", fallback: "Waiting for Network")
-      /// Search Watched Online
-      internal static let watched = L10n.tr("Localizable", "beta.watched", fallback: "Search Watched Online")
+      /// Search Following Online
+      internal static let watched = L10n.tr("Localizable", "beta.watched", fallback: "Search Following Online")
       /// Wi-Fi Only
       internal static let wifi = L10n.tr("Localizable", "beta.wifi", fallback: "Wi-Fi Only")
     }
@@ -1706,16 +1704,6 @@ internal enum L10n {
           }
         }
       }
-      internal enum FilterRange {
-        internal enum Value {
-          /// Global
-          internal static let global = L10n.tr("Localizable", "enum.filter_range.value.global", fallback: "Global")
-          /// Search
-          internal static let search = L10n.tr("Localizable", "enum.filter_range.value.search", fallback: "Search")
-          /// Watched
-          internal static let watched = L10n.tr("Localizable", "enum.filter_range.value.watched", fallback: "Watched")
-        }
-      }
       internal enum GalleryVisibility {
         internal enum Value {
           /// No (%@)
@@ -1738,8 +1726,8 @@ internal enum L10n {
           internal static let history = L10n.tr("Localizable", "enum.home_misc_grid_type.title.history", fallback: "History")
           /// Popular
           internal static let popular = L10n.tr("Localizable", "enum.home_misc_grid_type.title.popular", fallback: "Popular")
-          /// Watched
-          internal static let watched = L10n.tr("Localizable", "enum.home_misc_grid_type.title.watched", fallback: "Watched")
+          /// Following
+          internal static let watched = L10n.tr("Localizable", "enum.home_misc_grid_type.title.watched", fallback: "Following")
         }
       }
       internal enum Language {
@@ -2009,23 +1997,13 @@ internal enum L10n {
         /// Reset filters
         internal static let resetFilters = L10n.tr("Localizable", "filters_view.button.reset_filters", fallback: "Reset filters")
       }
-      internal enum Section {
-        internal enum Title {
-          /// Advanced
-          internal static let advanced = L10n.tr("Localizable", "filters_view.section.title.advanced", fallback: "Advanced")
-          /// Default filter
-          internal static let defaultFilter = L10n.tr("Localizable", "filters_view.section.title.default_filter", fallback: "Default filter")
-        }
-      }
       internal enum Title {
-        /// Advanced settings
-        internal static let advancedSettings = L10n.tr("Localizable", "filters_view.title.advanced_settings", fallback: "Advanced settings")
-        /// Disable language filter
-        internal static let disableLanguageFilter = L10n.tr("Localizable", "filters_view.title.disable_language_filter", fallback: "Disable language filter")
-        /// Disable tags filter
-        internal static let disableTagsFilter = L10n.tr("Localizable", "filters_view.title.disable_tags_filter", fallback: "Disable tags filter")
-        /// Disable uploader filter
-        internal static let disableUploaderFilter = L10n.tr("Localizable", "filters_view.title.disable_uploader_filter", fallback: "Disable uploader filter")
+        /// Ignore site language filter
+        internal static let disableLanguageFilter = L10n.tr("Localizable", "filters_view.title.disable_language_filter", fallback: "Ignore site language filter")
+        /// Ignore site tag filter
+        internal static let disableTagsFilter = L10n.tr("Localizable", "filters_view.title.disable_tags_filter", fallback: "Ignore site tag filter")
+        /// Ignore site uploader filter
+        internal static let disableUploaderFilter = L10n.tr("Localizable", "filters_view.title.disable_uploader_filter", fallback: "Ignore site uploader filter")
         /// Filters
         internal static let filters = L10n.tr("Localizable", "filters_view.title.filters", fallback: "Filters")
         /// Minimum rating
@@ -2034,24 +2012,8 @@ internal enum L10n {
         internal static let onlyShowGalleriesWithTorrents = L10n.tr("Localizable", "filters_view.title.only_show_galleries_with_torrents", fallback: "Only show galleries with torrents")
         /// Pages range
         internal static let pagesRange = L10n.tr("Localizable", "filters_view.title.pages_range", fallback: "Pages range")
-        /// Search downvoted tags
-        internal static let searchDownvotedTags = L10n.tr("Localizable", "filters_view.title.search_downvoted_tags", fallback: "Search downvoted tags")
-        /// Search expunged galleries
-        internal static let searchExpungedGalleries = L10n.tr("Localizable", "filters_view.title.search_expunged_galleries", fallback: "Search expunged galleries")
-        /// Search gallery description
-        internal static let searchGalleryDescription = L10n.tr("Localizable", "filters_view.title.search_gallery_description", fallback: "Search gallery description")
-        /// Search gallery name
-        internal static let searchGalleryName = L10n.tr("Localizable", "filters_view.title.search_gallery_name", fallback: "Search gallery name")
-        /// Search gallery tags
-        internal static let searchGalleryTags = L10n.tr("Localizable", "filters_view.title.search_gallery_tags", fallback: "Search gallery tags")
-        /// Search Low-Power tags
-        internal static let searchLowPowerTags = L10n.tr("Localizable", "filters_view.title.search_low_power_tags", fallback: "Search Low-Power tags")
-        /// Search torrent filenames
-        internal static let searchTorrentFilenames = L10n.tr("Localizable", "filters_view.title.search_torrent_filenames", fallback: "Search torrent filenames")
-        /// Set minimum rating
-        internal static let setMinimumRating = L10n.tr("Localizable", "filters_view.title.set_minimum_rating", fallback: "Set minimum rating")
-        /// Set pages range
-        internal static let setPagesRange = L10n.tr("Localizable", "filters_view.title.set_pages_range", fallback: "Set pages range")
+        /// Only expunged galleries
+        internal static let searchExpungedGalleries = L10n.tr("Localizable", "filters_view.title.search_expunged_galleries", fallback: "Only expunged galleries")
       }
     }
     internal enum FrontpageView {
@@ -2436,6 +2398,54 @@ internal enum L10n {
         }
       }
     }
+    internal enum Refine {
+      /// Any
+      internal static let any = L10n.tr("Localizable", "refine.any", fallback: "Any")
+      /// Apply
+      internal static let apply = L10n.tr("Localizable", "refine.apply", fallback: "Apply")
+      /// Clear search and filters
+      internal static let clearQuery = L10n.tr("Localizable", "refine.clear_query", fallback: "Clear search and filters")
+      /// Custom
+      internal static let custom = L10n.tr("Localizable", "refine.custom", fallback: "Custom")
+      /// Default Filters
+      internal static let defaults = L10n.tr("Localizable", "refine.defaults", fallback: "Default Filters")
+      /// Exclude %@
+      internal static func exclude(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "refine.exclude", String(describing: p1), fallback: "Exclude %@")
+      }
+      /// New galleries with tags you follow will appear here.
+      internal static let followHint = L10n.tr("Localizable", "refine.follow_hint", fallback: "New galleries with tags you follow will appear here.")
+      /// Enter positive page counts. The minimum cannot exceed the maximum.
+      internal static let invalidPages = L10n.tr("Localizable", "refine.invalid_pages", fallback: "Enter positive page counts. The minimum cannot exceed the maximum.")
+      /// Invert
+      internal static let invert = L10n.tr("Localizable", "refine.invert", fallback: "Invert")
+      /// Manage Followed Tags
+      internal static let manage = L10n.tr("Localizable", "refine.manage", fallback: "Manage Followed Tags")
+      /// Max
+      internal static let max = L10n.tr("Localizable", "refine.max", fallback: "Max")
+      /// Min
+      internal static let min = L10n.tr("Localizable", "refine.min", fallback: "Min")
+      /// More options
+      internal static let more = L10n.tr("Localizable", "refine.more", fallback: "More options")
+      /// The site may return no results for a narrow range or a very high minimum.
+      internal static let narrow = L10n.tr("Localizable", "refine.narrow", fallback: "The site may return no results for a narrow range or a very high minimum.")
+      /// No new updates
+      internal static let noUpdates = L10n.tr("Localizable", "refine.no_updates", fallback: "No new updates")
+      /// Only %@
+      internal static func only(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "refine.only", String(describing: p1), fallback: "Only %@")
+      }
+      /// Rating and page count apply only to the current popular list.
+      internal static let popularHint = L10n.tr("Localizable", "refine.popular_hint", fallback: "Rating and page count apply only to the current popular list.")
+      /// Use as default for %@
+      internal static func remember(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "refine.remember", String(describing: p1), fallback: "Use as default for %@")
+      }
+      /// Remove %@
+      internal static func remove(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "refine.remove", String(describing: p1), fallback: "Remove %@")
+      }
+    }
     internal enum SearchView {
       internal enum Section {
         internal enum Title {
@@ -2624,8 +2634,8 @@ internal enum L10n {
     }
     internal enum WatchedView {
       internal enum Title {
-        /// Watched
-        internal static let watched = L10n.tr("Localizable", "watched_view.title.watched", fallback: "Watched")
+        /// Following
+        internal static let watched = L10n.tr("Localizable", "watched_view.title.watched", fallback: "Following")
       }
     }
     internal enum Website {

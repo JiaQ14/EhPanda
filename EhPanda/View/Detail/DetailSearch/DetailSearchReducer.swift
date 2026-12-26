@@ -28,7 +28,7 @@ struct DetailSearchReducer {
         var keyword = ""
         var lastKeyword = ""
         var committedFilter = Filter()
-        var presetFilter: Filter?
+        var filterOverride: Filter?
         var results = GallerySearchResults()
         var requestRevision = 0
 
@@ -36,7 +36,6 @@ struct DetailSearchReducer {
         var footerLoadingState: LoadingState = .idle
 
         var detailState: Heap<DetailReducer.State?>
-        var filtersState = FiltersReducer.State()
         var quickDetailSearchState = QuickSearchReducer.State()
 
         init() {
@@ -58,7 +57,7 @@ struct DetailSearchReducer {
         case fetchMoreGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int = 0)
 
         case detail(DetailReducer.Action)
-        case filters(FiltersReducer.Action)
+        case applyFilter(Filter)
         case quickSearch(QuickSearchReducer.Action)
     }
 
@@ -77,7 +76,6 @@ struct DetailSearchReducer {
                 return .none
 
             case .setNavigation(let route):
-                if case .filters = route { state.filtersState.localSearch = state.presetFilter }
                 state.route = route
                 return route == nil ? .send(.clearSubStates) : .none
 
@@ -92,7 +90,6 @@ struct DetailSearchReducer {
 
             case .resetSubStates:
                 state.detailState.wrappedValue = .init()
-                state.filtersState = .init()
                 state.quickDetailSearchState = .init()
                 return .none
 
@@ -107,15 +104,16 @@ struct DetailSearchReducer {
                 return .merge(effects)
 
             case .loadPreset(let preset):
-                state.presetFilter = preset.filter
+                state.filterOverride = preset.filter
                 state.results.sort = preset.sort
                 state.route = nil
                 return .send(.fetchGalleries(preset.query))
 
             case .fetchGalleries(let keyword):
                 let submittedKeyword = TagSuggestionEngine.submittedText(keyword ?? state.lastKeyword)
-                guard !submittedKeyword.isEmpty else { return .none }
-                let filter = state.presetFilter ?? databaseClient.fetchFilterSynchronously(range: .search)
+                guard !submittedKeyword.isEmpty || state.filterOverride?.isActive == true ||
+                        (keyword == nil && state.requestRevision > 0) else { return .none }
+                let filter = state.filterOverride ?? databaseClient.fetchFilterSynchronously(range: .search)
                 guard state.loadingState != .loading || submittedKeyword != state.lastKeyword
                     || filter != state.committedFilter else { return .none }
                 if let keyword = keyword {
@@ -133,7 +131,7 @@ struct DetailSearchReducer {
                 state.committedFilter = filter
                 return .merge(
                     .run { [change = SearchHistoryChange.insert(submittedKeyword)] _ in
-                        if keyword != nil { await databaseClient.changeSearchHistory(change) }
+                        if keyword != nil && !submittedKeyword.isEmpty { await databaseClient.changeSearchHistory(change) }
                     },
                     .cancel(id: cancelID(.fetchMoreGalleries, state: state)),
                     .run { [lastKeyword = state.lastKeyword, revision = state.requestRevision] send in
@@ -206,11 +204,10 @@ struct DetailSearchReducer {
             case .detail:
                 return .none
 
-            case .filters(.syncFilter(.search)):
-                if state.presetFilter != nil { state.presetFilter = state.filtersState.searchFilter }
-                return .none
-            case .filters:
-                return .none
+            case .applyFilter(let filter):
+                guard filter.isValid, filter != state.committedFilter else { return .none }
+                state.filterOverride = filter
+                return .send(.fetchGalleries())
 
             case .quickSearch:
                 return .none
@@ -227,7 +224,6 @@ struct DetailSearchReducer {
             hapticsClient: hapticsClient
         )
 
-        Scope(state: \.filtersState, action: \.filters, child: FiltersReducer.init)
         Scope(state: \.quickDetailSearchState, action: \.quickSearch, child: QuickSearchReducer.init)
     }
 

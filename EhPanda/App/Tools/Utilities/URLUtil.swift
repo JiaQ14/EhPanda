@@ -8,11 +8,13 @@ import Foundation
 struct URLUtil {
     // Fetch
     static func searchList(keyword: String, filter: Filter) -> URL {
-        Defaults.URL.host.appending(queryItems: [.fSearch: keyword]).applyingFilter(filter)
+        if keyword.isEmpty { return frontpageList(filter: filter) }
+        return Defaults.URL.host.appending(queryItems: [.fSearch: keyword]).applyingFilter(filter)
     }
 
     static func moreSearchList(keyword: String, filter: Filter, lastID: String) -> URL {
-        Defaults.URL.host.appending(queryItems: [.fSearch: keyword, .next: lastID]).applyingFilter(filter)
+        if keyword.isEmpty { return moreFrontpageList(filter: filter, lastID: lastID) }
+        return Defaults.URL.host.appending(queryItems: [.fSearch: keyword, .next: lastID]).applyingFilter(filter)
     }
 
     static func frontpageList(filter: Filter) -> URL {
@@ -24,7 +26,7 @@ struct URLUtil {
     }
 
     static func popularList(filter: Filter) -> URL {
-        Defaults.URL.popular.applyingFilter(filter)
+        Defaults.URL.popular.applyingFilter(filter, categoriesOnly: true)
     }
 
     static func watchedList(filter: Filter, keyword: String = "") -> URL {
@@ -138,72 +140,28 @@ struct URLUtil {
 
 // MARK: Combining (Filter)
 private extension URL {
-    func applyingFilter(_ filter: Filter) -> URL {
-        var queryItems1 = [Defaults.URL.Component.Key: String]()
-        var queryItems2 = [Defaults.URL.Component.Key: Defaults.URL.Component.Value]()
+    func applyingFilter(_ filter: Filter, categoriesOnly: Bool = false) -> URL {
+        var items = [Defaults.URL.Component.Key: String]()
+        let mask = filter.excludedMask
+        if mask != 0, mask != 1023 { items[.fCats] = String(mask) }
+        guard !categoriesOnly, filter.hasAdvanced else { return appending(queryItems: items) }
 
-        var categoryValue = 0
-        categoryValue += filter.doujinshi ? Category.doujinshi.filterValue : 0
-        categoryValue += filter.manga ? Category.manga.filterValue : 0
-        categoryValue += filter.artistCG ? Category.artistCG.filterValue : 0
-        categoryValue += filter.gameCG ? Category.gameCG.filterValue : 0
-        categoryValue += filter.western ? Category.western.filterValue : 0
-        categoryValue += filter.nonH ? Category.nonH.filterValue : 0
-        categoryValue += filter.imageSet ? Category.imageSet.filterValue : 0
-        categoryValue += filter.cosplay ? Category.cosplay.filterValue : 0
-        categoryValue += filter.asianPorn ? Category.asianPorn.filterValue : 0
-        categoryValue += filter.misc ? Category.misc.filterValue : 0
-
-        if ![0, 1023].contains(categoryValue) {
-            queryItems1[.fCats] = String(categoryValue)
+        items[.advSearch] = "1"
+        if let rating = filter.minimumRating, (2...5).contains(rating) { items[.fSrdd] = String(rating) }
+        if filter.validPages {
+            if !filter.lower.isEmpty { items[.fSpf] = filter.lower }
+            if !filter.upper.isEmpty { items[.fSpt] = filter.upper }
         }
-
-        if !filter.advanced { return appending(queryItems: queryItems1).appending(queryItems: queryItems2) }
-        queryItems2[.advSearch] = .one
-
-        if filter.galleryName { queryItems2[.fSname] = .filterOn }
-        if filter.galleryTags { queryItems2[.fStags] = .filterOn }
-        if filter.galleryDesc { queryItems2[.fSdesc] = .filterOn }
-        if filter.torrentFilenames { queryItems2[.fStorr] = .filterOn }
-        if filter.onlyWithTorrents { queryItems2[.fSto] = .filterOn }
-        if filter.lowPowerTags { queryItems2[.fSdt1] = .filterOn }
-        if filter.downvotedTags { queryItems2[.fSdt2] = .filterOn }
-        if filter.expungedGalleries { queryItems2[.fSh] = .filterOn }
-
-        if filter.minRatingActivated, [2, 3, 4, 5].contains(filter.minRating) {
-            queryItems2[.fSr] = .filterOn
-            queryItems1[.fSrdd] = String(filter.minRating)
-        }
-
-        if filter.pageRangeActivated {
-            queryItems2[.fSp] = .filterOn
-
-            switch (Int(filter.pageLowerBound), Int(filter.pageUpperBound)) {
-            case let (.some(minPages), .some(maxPages)):
-                if minPages > 0 && maxPages > 0 && minPages <= maxPages {
-                    queryItems1[.fSpf] = String(minPages)
-                    queryItems1[.fSpt] = String(maxPages)
-                }
-
-            case let (.some(minPages), _):
-                if minPages > 0 {
-                    queryItems1[.fSpf] = String(minPages)
-                }
-
-            case let (_, .some(maxPages)):
-                if maxPages > 0 {
-                    queryItems1[.fSpt] = String(maxPages)
-                }
-
-            case (.none, .none):
-                break
+        for option in filter.options {
+            let key: Defaults.URL.Component.Key = switch option {
+            case .onlyWithTorrents: .fSto
+            case .expungedGalleries: .fSh
+            case .disableLanguage: .fSfl
+            case .disableUploader: .fSfu
+            case .disableTags: .fSft
             }
+            items[key] = Defaults.URL.Component.Value.filterOn.rawValue
         }
-
-        if filter.disableLanguage { queryItems2[.fSfl] = .filterOn }
-        if filter.disableUploader { queryItems2[.fSfu] = .filterOn }
-        if filter.disableTags { queryItems2[.fSft] = .filterOn }
-
-        return appending(queryItems: queryItems1).appending(queryItems: queryItems2)
+        return appending(queryItems: items)
     }
 }

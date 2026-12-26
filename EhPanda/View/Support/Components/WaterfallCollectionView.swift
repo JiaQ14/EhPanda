@@ -8,6 +8,8 @@ import SwiftUI
 import Kingfisher
 
 struct WaterfallCollectionView: UIViewControllerRepresentable {
+    @Environment(\.galleryHeader) private var galleryHeader
+    @Environment(\.galleryContentHeaderHeight) private var contentHeaderHeight
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.inSheet) private var inSheet
@@ -73,6 +75,18 @@ struct WaterfallCollectionView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UICollectionViewController, context: Context) {
+        // The full-bleed collection ignores SwiftUI's top inset. Reserve the
+        // header once, either in the safe area or in the collection layout.
+        let safeAreaHeight = contentHeaderHeight > 0 ? 0 : (galleryHeader?.height ?? 0)
+        if controller.additionalSafeAreaInsets.top != safeAreaHeight {
+            controller.additionalSafeAreaInsets.top = safeAreaHeight
+        }
+        if let layout = controller.collectionView.collectionViewLayout as? WaterfallCollectionLayout,
+           layout.contentHeaderHeight != contentHeaderHeight {
+            layout.contentHeaderHeight = contentHeaderHeight
+            controller.collectionView.verticalScrollIndicatorInsets.top = contentHeaderHeight
+            layout.invalidateLayout()
+        }
         context.coordinator.update(parent: self, collectionView: controller.collectionView)
     }
 
@@ -188,6 +202,7 @@ extension WaterfallCollectionView {
                 }
             }
 
+            guard parent.fetchAction != nil else { return }
             let refreshControl = UIRefreshControl()
             refreshControl.addTarget(self, action: #selector(refresh), for: .valueChanged)
             collectionView.refreshControl = refreshControl
@@ -232,12 +247,9 @@ extension WaterfallCollectionView {
             refreshRevision = parent.refreshRevision
 
             let datasetIdentityChanged = oldDatasetIdentity != datasetIdentity
-            let beganFullReload =
-                oldLoadingState != .loading && loadingState == .loading
-                && oldItemIdentifiers.isEmpty
-            if beganFullReload {
+            let beganReload = oldLoadingState != .loading && loadingState == .loading
+            if beganReload, oldItemIdentifiers.isEmpty {
                 awaitsFullReloadCompletion = true
-                lastPaginationTrigger = nil
                 cancelScheduledScrollRestore()
             }
             let completedFullReload =
@@ -418,7 +430,7 @@ extension WaterfallCollectionView {
                 || !identifiersToReconfigure.isEmpty
             let requiresContentCommit = requiresSnapshotCommit || needsLayoutUpdate
             if refreshStateMachine.phase != .idle {
-                if oldLoadingState != .loading, loadingState == .loading {
+                if beganReload {
                     refreshHasPendingTerminalContent = false
                     refreshContentDidCommit(loadingState: loadingState)
                 }
@@ -427,7 +439,7 @@ extension WaterfallCollectionView {
                 }
             }
 
-            if replacesDataset || parent.pageNumber?.hasNextPage() != true {
+            if beganReload || replacesDataset || parent.pageNumber?.hasNextPage() != true {
                 lastPaginationTrigger = nil
             }
             guard requiresContentCommit else {
@@ -814,7 +826,16 @@ private extension WaterfallCollectionView.Coordinator {
 
     func endRefreshing() {
         refreshHasPendingTerminalContent = false
-        collectionView?.refreshControl?.endRefreshing()
+        // UIKit reads the scroll view's frame when ending the pull. Let SwiftUI
+        // finish placing the controller behind the navigation bar first.
+        let generation = lifecycleGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.lifecycleGeneration == generation,
+                  self.refreshStateMachine.phase == .idle,
+                  let control = self.collectionView?.refreshControl, control.isRefreshing
+            else { return }
+            control.endRefreshing()
+        }
     }
 
     func completeRefreshTerminalContentIfPossible() {
@@ -1082,6 +1103,7 @@ extension WaterfallCollectionView.Coordinator:
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard let collectionView = scrollView as? UICollectionView else { return }
+        parent.galleryHeader?.update(offset: scrollView.contentOffset.y + scrollView.adjustedContentInset.top)
         fetchMoreIfNeeded(in: collectionView)
     }
 
@@ -1587,6 +1609,7 @@ struct WaterfallPinchAnchor {
 
 final class WaterfallCollectionLayout: UICollectionViewLayout {
     var columnOffset = 0
+    var contentHeaderHeight: CGFloat = 0
 
     func pinchAnchor(at point: CGPoint) -> WaterfallPinchAnchor? {
         guard let collectionView else { return nil }
@@ -1789,7 +1812,8 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
 
         let bounds = collectionView.bounds
         let columnCount = WaterfallDensity(width: bounds.width).count(offset: columnOffset)
-        let sectionInsets = Self.sectionInsets(for: bounds)
+        var sectionInsets = Self.sectionInsets(for: bounds)
+        sectionInsets.top += contentHeaderHeight
         let displayScale = max(collectionView.traitCollection.displayScale, 1)
         let geometryChanged =
             abs(lastBoundsWidth - bounds.width) > 0.5

@@ -19,7 +19,6 @@ struct GeneralSettingView: View {
     @Binding private var redirectsLinksToSelectedHost: Bool
     @Binding private var detectsLinksFromClipboard: Bool
     @State private var showFilters = false
-    @State private var filters = Store(initialState: FiltersReducer.State()) { FiltersReducer() }
 
     init(
         store: StoreOf<GeneralSettingReducer>,
@@ -57,7 +56,7 @@ struct GeneralSettingView: View {
                     }
                     .foregroundStyle(.tint)
                 }
-                Button(L10n.Localizable.FiltersView.Title.filters) { showFilters = true }
+                Button(L10n.Localizable.Refine.defaults) { showFilters = true }
                     .foregroundStyle(.primary).withArrow()
             }
             Section(L10n.Localizable.GeneralSettingView.Section.Title.tags) {
@@ -130,7 +129,7 @@ struct GeneralSettingView: View {
         .animation(.default, value: tagTranslatorLoadingState)
         .animation(.default, value: enablesTagsExtension)
         .animation(.default, value: tagTranslatorEmpty)
-        .sheet(isPresented: $showFilters) { FiltersView(store: filters) }
+        .sheet(isPresented: $showFilters) { DefaultFiltersView() }
         .appNavigationTitle(L10n.Localizable.Beta.browse)
     }
 

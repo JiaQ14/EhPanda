@@ -33,7 +33,7 @@ struct FrontpageReducer {
         var loadingState: LoadingState = .idle
         var footerLoadingState: LoadingState = .idle
 
-        var filtersState = FiltersReducer.State()
+        var filterOverride: Filter?
 
         mutating func insertGalleries(_ galleries: [Gallery]) {
             self.galleries.appendUniqueGalleries(galleries)
@@ -43,7 +43,6 @@ struct FrontpageReducer {
     enum Action: BindableAction {
         case binding(BindingAction<State>)
         case setNavigation(Route?)
-        case clearSubStates
 
         case teardown
         case fetchGalleries
@@ -51,7 +50,7 @@ struct FrontpageReducer {
         case fetchMoreGalleries
         case fetchMoreGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int)
 
-        case filters(FiltersReducer.Action)
+        case applyFilter(Filter)
     }
 
     @Dependency(\.databaseClient) private var databaseClient
@@ -59,9 +58,6 @@ struct FrontpageReducer {
 
     var body: some Reducer<State, Action> {
         BindingReducer()
-            .onChange(of: \.route) { _, newValue in
-                Reduce({ _, _ in newValue == nil ? .send(.clearSubStates) : .none })
-            }
 
         Reduce { state, action in
             switch action {
@@ -70,10 +66,6 @@ struct FrontpageReducer {
 
             case .setNavigation(let route):
                 state.route = route
-                return route == nil ? .send(.clearSubStates) : .none
-
-            case .clearSubStates:
-                state.filtersState = .init()
                 return .none
 
             case .teardown:
@@ -83,7 +75,8 @@ struct FrontpageReducer {
                 return .merge(CancelID.allCases.map(Effect.cancel(id:)))
 
             case .fetchGalleries:
-                let filter = databaseClient.fetchFilterSynchronously(range: .global)
+                let filter = state.filterOverride ?? databaseClient.fetchFilterSynchronously(range: .frontpage)
+                if filter != state.pagination.filter { state.galleries = [] }
                 state.pagination.reset(filter: filter)
                 state.loadingState = .loading
                 state.footerLoadingState = .idle
@@ -150,9 +143,10 @@ struct FrontpageReducer {
                     return .none
                 }
 
-            case .filters:
-                return .none
-
+            case .applyFilter(let filter):
+                guard filter.isValid, filter != state.pagination.filter else { return .none }
+                state.filterOverride = filter
+                return .send(.fetchGalleries)
             }
         }
         .haptics(
@@ -160,7 +154,5 @@ struct FrontpageReducer {
             case: \.filters,
             hapticsClient: hapticsClient
         )
-
-        Scope(state: \.filtersState, action: \.filters, child: FiltersReducer.init)
     }
 }

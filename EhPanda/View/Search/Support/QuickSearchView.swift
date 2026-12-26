@@ -15,7 +15,7 @@ struct QuickSearchView: View {
     @State private var edit: SearchEdit?
 
     private var hasPresets: Bool {
-        !favorites.pinned.isEmpty || !favorites.searches.isEmpty
+        !favorites.pinned.isEmpty || (openSaved != nil && !favorites.searches.isEmpty)
     }
 
     @FocusState private var focusedField: QuickSearchReducer.FocusField?
@@ -140,15 +140,15 @@ struct QuickSearchView: View {
                 .onMove { favorites.pinned.move(fromOffsets: $0, toOffset: $1) }
             }
         }
-        if !snapshot.searches.isEmpty {
+        if let openSaved, !snapshot.searches.isEmpty {
             Section(L10n.Localizable.Beta.saved) {
                 ForEach(snapshot.searches) { preset in
                     Button {
-                        if let openSaved { openSaved(preset) } else { searchAction(preset.query) }
+                        openSaved(preset)
                     } label: {
                         VStack(alignment: .leading) {
                             Label(preset.title, systemImage: "bookmark")
-                            Text(preset.query + " · " + preset.sort.label).font(.caption).foregroundStyle(.secondary)
+                            Text(preset.subtitle).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .swipeActions {

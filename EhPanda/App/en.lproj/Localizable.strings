@@ -113,7 +113,7 @@
 "home_view.section.title.other" = "Other";
 // HomeMiscGridType
 "enum.home_misc_grid_type.title.popular" = "Popular";
-"enum.home_misc_grid_type.title.watched" = "Watched";
+"enum.home_misc_grid_type.title.watched" = "Following";
 "enum.home_misc_grid_type.title.history" = "History";
 
 // MARK: FrontpageView
@@ -126,7 +126,7 @@
 "popular_view.title.popular" = "Popular";
 
 // MARK: WatchedView
-"watched_view.title.watched" = "Watched";
+"watched_view.title.watched" = "Following";
 
 // MARK: HistoryView
 "history_view.title.history" = "History";
@@ -170,7 +170,6 @@
 "account_setting_view.button.login" = "Login";
 "account_setting_view.button.logout" = "Logout";
 "account_setting_view.button.account_configuration" = "Account configuration";
-"account_setting_view.button.tags_management" = "Manage tags subscription";
 "account_setting_view.button.copy_cookies" = "Copy cookies";
 // CookieValue
 "struct.cookie_value.localized_string.expired" = "Expired";
@@ -382,29 +381,34 @@
 
 // MARK: FiltersView
 "filters_view.title.filters" = "Filters";
-"filters_view.title.advanced_settings" = "Advanced settings";
-"filters_view.title.search_gallery_name" = "Search gallery name";
-"filters_view.title.search_gallery_tags" = "Search gallery tags";
-"filters_view.title.search_gallery_description" = "Search gallery description";
-"filters_view.title.search_torrent_filenames" = "Search torrent filenames";
 "filters_view.title.only_show_galleries_with_torrents" = "Only show galleries with torrents";
-"filters_view.title.search_low_power_tags" = "Search Low-Power tags";
-"filters_view.title.search_downvoted_tags" = "Search downvoted tags";
-"filters_view.title.search_expunged_galleries" = "Search expunged galleries";
-"filters_view.title.set_minimum_rating" = "Set minimum rating";
+"filters_view.title.search_expunged_galleries" = "Only expunged galleries";
 "filters_view.title.minimum_rating" = "Minimum rating";
-"filters_view.title.set_pages_range" = "Set pages range";
 "filters_view.title.pages_range" = "Pages range";
-"filters_view.title.disable_language_filter" = "Disable language filter";
-"filters_view.title.disable_uploader_filter" = "Disable uploader filter";
-"filters_view.title.disable_tags_filter" = "Disable tags filter";
+"filters_view.title.disable_language_filter" = "Ignore site language filter";
+"filters_view.title.disable_uploader_filter" = "Ignore site uploader filter";
+"filters_view.title.disable_tags_filter" = "Ignore site tag filter";
 "filters_view.button.reset_filters" = "Reset filters";
-"filters_view.section.title.advanced" = "Advanced";
-"filters_view.section.title.default_filter" = "Default filter";
-// FilterRange
-"enum.filter_range.value.search" = "Search";
-"enum.filter_range.value.global" = "Global";
-"enum.filter_range.value.watched" = "Watched";
+
+"refine.defaults" = "Default Filters";
+"refine.apply" = "Apply";
+"refine.remember" = "Use as default for %@";
+"refine.any" = "Any";
+"refine.invert" = "Invert";
+"refine.invalid_pages" = "Enter positive page counts. The minimum cannot exceed the maximum.";
+"refine.narrow" = "The site may return no results for a narrow range or a very high minimum.";
+"refine.popular_hint" = "Rating and page count apply only to the current popular list.";
+"refine.more" = "More options";
+"refine.custom" = "Custom";
+"refine.min" = "Min";
+"refine.max" = "Max";
+"refine.only" = "Only %@";
+"refine.exclude" = "Exclude %@";
+"refine.remove" = "Remove %@";
+"refine.manage" = "Manage Followed Tags";
+"refine.no_updates" = "No new updates";
+"refine.follow_hint" = "New galleries with tags you follow will appear here.";
+"refine.clear_query" = "Clear search and filters";
 
 // MARK: EhSettingView
 "eh_setting_view.title.host_settings" = "%@ settings";
@@ -1145,7 +1149,7 @@
 "beta.exact" = "Exact Match";
 "beta.syntax" = "Raw Query";
 "beta.favorites" = "Search Favorites Online";
-"beta.watched" = "Search Watched Online";
+"beta.watched" = "Search Following Online";
 "beta.library" = "Search Local Library";
 "beta.manage" = "Manage Searches";
 "beta.pinned" = "Pinned Searches";

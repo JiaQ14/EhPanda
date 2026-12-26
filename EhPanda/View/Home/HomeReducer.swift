@@ -57,6 +57,7 @@ struct HomeReducer {
         case clearSubStates
 
         case loadModules([HomeSectionType])
+        case defaultFilterChanged(DefaultFilterChange)
         case fetchAllGalleries
         case fetchAllToplistsGalleries
         case fetchPopularGalleries
@@ -101,6 +102,45 @@ struct HomeReducer {
                     .send(.popularSection(.teardown))
                 )
 
+            case .defaultFilterChanged(let change):
+                var effects = [Effect<Action>]()
+                switch change.range {
+                case .popular:
+                    if state.popularState.filterOverride == change.filter { state.popularState.filterOverride = nil }
+                    if state.popularSectionState.filterOverride == change.filter {
+                        state.popularSectionState.filterOverride = nil
+                    }
+                    if state.popularState.filterOverride == nil, state.popularState.revision > 0,
+                       state.popularState.filter != change.filter {
+                        effects.append(.send(.popular(.fetchGalleries)))
+                    }
+                    if state.route == .section(.popular), state.popularSectionState.filterOverride == nil,
+                       state.popularSectionState.filter != change.filter {
+                        effects.append(.send(.popularSection(.fetchGalleries)))
+                    }
+                    state.popularGalleries = []
+                    state.popularLoadingState = .idle
+                    if state.visibleSections.contains(.popular) { effects.append(.send(.fetchPopularGalleries)) }
+                case .frontpage:
+                    if state.frontpageState.filterOverride == change.filter { state.frontpageState.filterOverride = nil }
+                    if state.route == .section(.frontpage), state.frontpageState.filterOverride == nil,
+                       state.frontpageState.pagination.filter != change.filter {
+                        effects.append(.send(.frontpage(.fetchGalleries)))
+                    }
+                    state.frontpageGalleries = []
+                    state.frontpageLoadingState = .idle
+                    if state.visibleSections.contains(.frontpage) { effects.append(.send(.fetchFrontpageGalleries)) }
+                case .watched:
+                    if state.watchedState.filterOverride == change.filter { state.watchedState.filterOverride = nil }
+                    if state.watchedState.filterOverride == nil, state.watchedState.pagination.revision > 0,
+                       state.watchedState.pagination.filter != change.filter, CookieUtil.didLogin {
+                        effects.append(.send(.watched(.fetchGalleries())))
+                    }
+                case .search:
+                    break
+                }
+                return .merge(effects)
+
             case .loadModules(let sections):
                 state.visibleSections = sections
                 return fetchModules(state, refresh: false)
@@ -118,11 +158,12 @@ struct HomeReducer {
             case .fetchPopularGalleries:
                 guard state.popularLoadingState != .loading else { return .none }
                 state.popularLoadingState = .loading
-                let filter = databaseClient.fetchFilterSynchronously(range: .global)
+                let filter = databaseClient.fetchFilterSynchronously(range: .popular)
                 return .run { send in
                     let response = await PopularGalleriesRequest(filter: filter).response()
-                    await send(.fetchPopularGalleriesDone(response))
+                    await send(.fetchPopularGalleriesDone(response.map { $0.filter(filter.includes) }))
                 }
+                .cancellable(id: FilterRange.popular, cancelInFlight: true)
 
             case .fetchPopularGalleriesDone(let result):
                 state.popularLoadingState = .idle
@@ -142,11 +183,12 @@ struct HomeReducer {
             case .fetchFrontpageGalleries:
                 guard state.frontpageLoadingState != .loading else { return .none }
                 state.frontpageLoadingState = .loading
-                let filter = databaseClient.fetchFilterSynchronously(range: .global)
+                let filter = databaseClient.fetchFilterSynchronously(range: .frontpage)
                 return .run { send in
                     let response = await FrontpageGalleriesRequest(filter: filter).response()
                     await send(.fetchFrontpageGalleriesDone(response))
                 }
+                .cancellable(id: FilterRange.frontpage, cancelInFlight: true)
 
             case .fetchFrontpageGalleriesDone(let result):
                 state.frontpageLoadingState = .idle

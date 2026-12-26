@@ -29,6 +29,120 @@ final class WaterfallLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testRootTitlesAfterScrollingAndSwitchingTabs() async throws {
+        let window = try await activeWindow()
+        let previous = window.rootViewController
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            window.rootViewController = previous
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let books = (1...64).map { index in
+            Gallery(gid: "layout-\(index)", token: "test", title: "Gallery \(index)", rating: 4,
+                    tags: [], category: .manga, pageCount: 20, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+        }
+        let layouts: [([AppNavigationItem], ListDisplayMode)] = [
+            ([.home, .popular, .history, .search], .waterfall),
+            ([.popular, .favorites, .watched, .search], .covers),
+            ([.popular, .history, .cache, .search], .detail)
+        ]
+        for (tabs, mode) in layouts {
+            var state = AppReducer.State()
+            state.settingState.setting.tabBarItems = tabs
+            state.settingState.setting.listDisplayMode = mode
+            state.tabBarState.tabBarItemType = tabs[0]
+            state.homeState.popularState.galleries = books
+            state.homeState.historyState.galleries = books
+            state.homeState.watchedState.galleries = books
+            state.homeState.popularState.filter.minimumRating = 3
+            state.homeState.frontpageGalleries = Array(books.prefix(20))
+            state.homeState.popularGalleries = Array(books.prefix(10))
+            state.favoritesState.replaceGalleries(index: -1, page: .init(), galleries: books)
+            let store = Store(initialState: state) {
+                Reduce<AppReducer.State, AppReducer.Action> { state, action in
+                    if case .tabBar(.setTabBarItemType(let tab)) = action {
+                        state.tabBarState.tabBarItemType = tab
+                    }
+                    if case .more(.setNavigation(let route)) = action {
+                        state.moreState.route = route
+                    }
+                    return .none
+                }
+            }
+            let host = UIHostingController(rootView: TabBarView(store: store)
+                .defaultAppStorage(defaults).environment(\.windowSize, window.bounds.size))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            try await Task.sleep(for: .milliseconds(750))
+            let regular = DeviceUtil.isPad && host.traitCollection.horizontalSizeClass == .regular
+            func visible<T: UIView>(_ type: T.Type, in root: UIView, where matches: (T) -> Bool) -> T? {
+                guard !root.isHidden, root.alpha > 0.01, root.window === window else { return nil }
+                if let view = root as? T, matches(view) { return view }
+                for child in root.subviews.reversed() {
+                    if let found = visible(type, in: child, where: matches) { return found }
+                }
+                return nil
+            }
+            func checkTitle(_ item: AppNavigationItem, large: Bool) throws -> UINavigationBar {
+                let bar = try XCTUnwrap(visible(UINavigationBar.self, in: host.view) {
+                    $0.topItem?.title == item.title
+                }, "\(item) \(mode)")
+                let title = visible(UILabel.self, in: host.view) { view in
+                    view.text == item.title && view.font.pointSize > 14
+                        && view.convert(view.bounds, to: window).midY < bar.convert(bar.bounds, to: window).maxY
+                        && view.convert(view.bounds, to: window).midY > 0
+                }
+                let fontSize = try XCTUnwrap(title, "\(item) \(mode)").font.pointSize
+                XCTAssertEqual(fontSize > 24, large, "\(item) \(mode)")
+                XCTAssertEqual(bar.topItem?.largeTitleDisplayMode, large ? .always : .never, "\(item) \(mode)")
+                return bar
+            }
+            let destinations = tabs + (DeviceUtil.isPad ? [.setting] : [.more])
+            for item in destinations {
+                store.send(.tabBar(.setTabBarItemType(item)))
+                try await Task.sleep(for: .milliseconds(600))
+                let bar = try checkTitle(item, large: !regular)
+                let expanded = bar.bounds.height
+                if item == .popular || item == .history {
+                    let list = try XCTUnwrap(visible(UICollectionView.self, in: host.view) {
+                        $0.bounds.height > 180 && $0.contentSize.height > $0.bounds.height
+                    })
+                    let first = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: 0)))
+                    let field = visible(UISearchTextField.self, in: host.view) { _ in true }
+                    if let field {
+                        let gap = first.convert(first.bounds, to: window).minY - field.convert(field.bounds, to: window).maxY
+                        XCTAssertGreaterThanOrEqual(gap, item == .popular ? 40 : -1, "\(item) \(mode)")
+                    }
+                    let initial = list.contentOffset
+                    list.setContentOffset(CGPoint(x: 0, y: initial.y + 330), animated: true)
+                    try await Task.sleep(for: .milliseconds(700))
+                    if regular {
+                        XCTAssertEqual(bar.bounds.height, expanded, accuracy: 1, "\(item) \(mode)")
+                    } else {
+                        XCTAssertLessThan(bar.bounds.height, expanded, "\(item) \(mode)")
+                    }
+                    let position = list.contentOffset
+                    store.send(.tabBar(.setTabBarItemType(.search)))
+                    try await Task.sleep(for: .milliseconds(550))
+                    _ = try checkTitle(.search, large: !regular)
+                    store.send(.tabBar(.setTabBarItemType(item)))
+                    try await Task.sleep(for: .milliseconds(550))
+                    XCTAssertEqual(position.y, list.contentOffset.y, accuracy: 1, "\(item) \(mode)")
+                    list.setContentOffset(initial, animated: true)
+                    try await Task.sleep(for: .milliseconds(700))
+                    XCTAssertEqual(bar.bounds.height, expanded, accuracy: 1, "\(item) \(mode)")
+                }
+            }
+            if !DeviceUtil.isPad {
+                store.send(.more(.setNavigation(.setting)))
+                try await Task.sleep(for: .milliseconds(700))
+                _ = try checkTitle(.setting, large: false)
+            }
+        }
+    }
+
+    @MainActor
     func testFavoritesToolbarProvidesTitlesForOverflow() async throws {
         let window = try await activeWindow()
         let previous = window.rootViewController
@@ -195,6 +309,115 @@ final class WaterfallLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testFavoritesPullToRefreshKeepsFirstRow() async throws {
+        for mode in [ListDisplayMode.covers, .waterfall] {
+            try await checkFavoritesRefresh(mode)
+        }
+    }
+
+    @MainActor
+    private func checkFavoritesRefresh(_ mode: ListDisplayMode) async throws {
+        let window = try await activeWindow()
+        let previous = window.rootViewController
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.set(1, forKey: "gallery.columnOffset")
+        defer {
+            window.rootViewController = previous
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let books = (1...50).map { index in
+            Gallery(
+                gid: "favorite-\(index)", token: "token", title: "Gallery \(index)", rating: 4,
+                tags: [], category: .manga, pageCount: 20, postedDate: .distantPast, coverURL: nil, galleryURL: nil
+            )
+        }
+        let page = PageNumber(lastItemTimestamp: "123", nextGalleryID: "50", isNextButtonEnabled: true)
+        var initial = FavoritesReducer.State()
+        initial.replaceGalleries(index: -1, page: page, galleries: books)
+        initial.sortOrder = .favoritedTime
+        let reducer = FavoritesReducer()
+        let store = Store(initialState: initial) {
+            Reduce<FavoritesReducer.State, FavoritesReducer.Action> { state, action in
+                // Drive responses manually without network or database side effects.
+                _ = reducer._reduce(into: &state, action: action)
+                return .none
+            }
+        }
+        let host = UIHostingController(rootView: TabView(selection: .constant(1)) {
+            Tab("Home", systemImage: "house", value: 0) { Color.clear }
+            Tab("Favorites", systemImage: "heart", value: 1) {
+                RefreshFixture(store: store, mode: mode)
+            }
+            Tab("Search", systemImage: "magnifyingglass", value: 2) { Color.clear }
+        }
+        .defaultAppStorage(defaults))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        try await Task.sleep(for: .milliseconds(750))
+        let list = try XCTUnwrap(findSubview(UICollectionView.self, in: host.view))
+        let refresh = try XCTUnwrap(list.refreshControl)
+        let path = IndexPath(item: 0, section: 0)
+        // A slight pull fully expands the title before recording the resting position.
+        list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top - 8), animated: false)
+        try await Task.sleep(for: .milliseconds(350))
+        list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top), animated: false)
+        try await Task.sleep(for: .milliseconds(300))
+        let initialY = try XCTUnwrap(list.cellForItem(at: path)).convert(.zero, to: window).y
+        for cycle in 1...3 {
+            refresh.beginRefreshing()
+            list.setContentOffset(CGPoint(x: 0, y: -list.adjustedContentInset.top - 60), animated: false)
+            refresh.sendActions(for: .valueChanged)
+            try await Task.sleep(for: .milliseconds(180))
+            XCTAssertEqual(store.loadingState, .loading)
+            XCTAssertEqual(list.numberOfItems(inSection: 0), books.count + 1, "Refresh removed the page footer")
+            var anchor = path
+            var expectedY = initialY
+            if cycle == 3 {
+                // Scroll away before the response arrives and let the navigation bar collapse.
+                list.setContentOffset(CGPoint(x: 0, y: 800), animated: false)
+                try await Task.sleep(for: .milliseconds(350))
+                let visible = list.indexPathsForVisibleItems.sorted()
+                anchor = try XCTUnwrap(visible.dropFirst(visible.count / 2).first)
+                expectedY = try XCTUnwrap(list.cellForItem(at: anchor)).convert(.zero, to: window).y
+            }
+            let results = cycle == 1 ? books : Array(books.reversed())
+            store.send(.fetchGalleriesDone(-1, cycle, .success((page, .favoritedTime, results))))
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertEqual(store.requestRevision, cycle)
+            XCTAssertFalse(refresh.isRefreshing)
+            let finalY = try XCTUnwrap(list.cellForItem(at: anchor)).convert(.zero, to: window).y
+            XCTAssertEqual(finalY, expectedY, accuracy: 1, "\(mode) \(cycle)")
+            if cycle < 3 {
+                XCTAssertEqual(list.contentOffset.y, -list.adjustedContentInset.top, accuracy: 1)
+            }
+        }
+    }
+
+    private struct RefreshFixture: View {
+        @Bindable var store: StoreOf<FavoritesReducer>
+        let mode: ListDisplayMode
+        @State private var searching = false
+
+        var body: some View {
+            var setting = Setting()
+            setting.listDisplayMode = mode
+            return NavigationStack {
+                ZStack {
+                    GenericList(
+                        galleries: store.galleries ?? [], setting: setting, datasetIdentity: store.index,
+                        pageNumber: store.pageNumber, loadingState: store.loadingState ?? .idle,
+                        footerLoadingState: store.footerLoadingState ?? .idle,
+                        fetchAction: { await store.send(.fetchGalleries()).finish() }
+                    )
+                }
+                .gallerySearch(text: $store.keyword, isPresented: $searching, tagTranslator: .init(), setting: setting)
+                .appNavigationTitle(L10n.Localizable.FavoritesView.Title.favorites, isRoot: true)
+            }
+        }
+    }
+
+    @MainActor
     func testSearchActivationDoesNotJumpWaterfallToTop() async throws {
         try await checkSearchTransition(startingAtTop: false)
     }
@@ -229,12 +452,17 @@ final class WaterfallLayoutTests: XCTestCase {
         try await checkSearchTransition(startingAtTop: false, route: .popular)
     }
 
+    @MainActor
+    func testFilteredPopularSearchPreservesVisibleGallery() async throws {
+        try await checkSearchTransition(startingAtTop: false, displayMode: .covers, route: .popular, filtered: true)
+    }
+
     private enum SearchTestRoute { case toplists, frontpage, popular }
 
     @MainActor
     private func checkSearchTransition(
         startingAtTop: Bool, displayMode: ListDisplayMode = .waterfall,
-        route: SearchTestRoute = .toplists
+        route: SearchTestRoute = .toplists, filtered: Bool = false
     ) async throws {
         let window = try await activeWindow()
         let previousController = window.rootViewController
@@ -256,6 +484,7 @@ final class WaterfallLayoutTests: XCTestCase {
         appState.homeState.toplistsState.rawGalleries[.yesterday] = galleries
         appState.homeState.frontpageState.galleries = galleries
         appState.homeState.popularState.galleries = galleries
+        if filtered { appState.homeState.popularState.filter.minimumRating = 3 }
         let store = StoreOf<AppReducer>(initialState: appState) {
             Scope(state: \AppReducer.State.homeState, action: \Case<AppReducer.Action>.home) {
                 Scope(state: \HomeReducer.State.toplistsState, action: \Case<HomeReducer.Action>.toplists) {
@@ -337,7 +566,7 @@ final class WaterfallLayoutTests: XCTestCase {
         defer { observation.invalidate() }
         let search = try XCTUnwrap(findSearchController(in: host))
         XCTAssertTrue(search.hidesNavigationBarDuringPresentation)
-        let initialSearchY = search.searchBar.convert(.zero, to: window).y
+        let initialSearch = search.searchBar.convert(search.searchBar.bounds, to: window)
         let navigationBar = try XCTUnwrap(findSubview(UINavigationBar.self, in: host.view))
         let initialNavigationBottom = navigationBar.convert(navigationBar.bounds, to: window).maxY
         var maximumNavigationTransition: CGFloat = 0
@@ -358,7 +587,11 @@ final class WaterfallLayoutTests: XCTestCase {
                 let renderedCollectionFrame = renderedFrame(of: collection)
                 minimumRenderedBottom = min(minimumRenderedBottom, renderedCollectionFrame.maxY)
                 let searchFrame = renderedFrame(of: search.searchBar)
-                maximumSearchMovement = max(maximumSearchMovement, abs(searchFrame.minY - initialSearchY))
+                // The iPad search bar can also change height. Content follows its bottom edge.
+                maximumSearchMovement = max(
+                    maximumSearchMovement, abs(searchFrame.minY - initialSearch.minY),
+                    abs(searchFrame.maxY - initialSearch.maxY)
+                )
                 let navigationBottom = renderedFrame(of: navigationBar).maxY
                 maximumNavigationMovement = max(
                     maximumNavigationMovement, abs(navigationBottom - initialNavigationBottom)
@@ -411,7 +644,7 @@ final class WaterfallLayoutTests: XCTestCase {
             XCTAssertTrue(search.isActive)
             XCTAssertLessThan(window.keyboardLayoutGuide.layoutFrame.minY, window.bounds.maxY - 100)
             if !DeviceUtil.isPad {
-                XCTAssertLessThan(search.searchBar.convert(.zero, to: window).y, initialSearchY - 1)
+                XCTAssertLessThan(search.searchBar.convert(.zero, to: window).y, initialSearch.minY - 1)
             }
             snapshot("focused-\(cycle)")
             XCTAssertTrue(collection === findSubview(UICollectionView.self, in: host.view))
@@ -2835,8 +3068,29 @@ final class FavoritesSearchTests: XCTestCase {
         await store.send(.fetchGalleriesDone(-1, revision, .success((PageNumber(), nil, [])))) {
             $0.activeRequests[-1] = nil
             $0.rawGalleries[-1] = []
+            $0.rawPageNumber[-1] = PageNumber()
             $0.rawLoadingState[-1] = .failed(.notFound)
         }
+    }
+
+    @MainActor
+    func testRefreshKeepsPaginationOnFailureAndRestartsItOnSuccess() {
+        let first = PageNumber(lastItemTimestamp: "100", nextGalleryID: "20", isNextButtonEnabled: true)
+        let next = PageNumber(lastItemTimestamp: "90", nextGalleryID: "40", isNextButtonEnabled: true)
+        var state = FavoritesReducer.State()
+        state.replaceGalleries(index: -1, page: first, galleries: [gallery()])
+        XCTAssertTrue(state.advance(index: -1, page: next, galleries: []))
+        let reducer = FavoritesReducer()
+        let revision = state.beginSearch(keyword: nil, sortOrder: nil)
+        XCTAssertEqual(state.pageNumber, next)
+        XCTAssertNil(state.paginationRequest(index: -1))
+        _ = reducer._reduce(into: &state, action: .fetchGalleriesDone(-1, revision, .failure(.networkingFailed)))
+        XCTAssertEqual(state.loadingState, .idle)
+        XCTAssertEqual(state.paginationRequest(index: -1)?.lastID, "40")
+
+        let retry = state.beginSearch(keyword: nil, sortOrder: nil)
+        _ = reducer._reduce(into: &state, action: .fetchGalleriesDone(-1, retry, .success((next, nil, [gallery()]))))
+        XCTAssertTrue(state.advance(index: -1, page: first, galleries: []))
     }
 
     func testNewSearchInvalidatesEveryCachedCategoryAndPendingRequest() {

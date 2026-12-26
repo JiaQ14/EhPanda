@@ -29,11 +29,13 @@ struct PopularView: View {
     }
 
     var body: some View {
+        let galleries = store.filteredGalleries
         let content =
         GenericList(
-            galleries: store.filteredGalleries,
+            galleries: galleries,
             setting: setting,
             translationRevision: tagTranslator.renderRevision,
+            datasetIdentity: GalleryQueryID(keyword: "", filter: store.filter),
             pageNumber: nil,
             loadingState: store.loadingState,
             footerLoadingState: .idle,
@@ -43,8 +45,15 @@ struct PopularView: View {
                 tagTranslator.lookup(word: $0, returnOriginal: !setting.translatesTags)
             }
         )
+        .overlay {
+            if !store.galleries.isEmpty && galleries.isEmpty {
+                ContentUnavailableView(L10n.Localizable.Books.empty, systemImage: "magnifyingglass")
+                    .allowsHitTesting(false)
+            }
+        }
+        .galleryFilters(store.filter) { store.send(.applyFilter($0)) }
         .sheet(item: $store.route.sending(\.setNavigation).filters) { _ in
-            FiltersView(store: store.scope(state: \.filtersState, action: \.filters))
+            FiltersView(store.filter, range: .popular) { store.send(.applyFilter($0)) }
                 .autoBlur(radius: blurRadius).environment(\.inSheet, true)
         }
         .gallerySearch(
@@ -80,7 +89,7 @@ struct PopularView: View {
         CustomToolbarItem {
             GalleryDisplayPicker(mode: $setting.listDisplayMode)
                 .pickerStyle(.menu)
-            FiltersButton {
+            FiltersButton(count: store.filter.criteria.count) {
                 store.send(.setNavigation(.filters()))
             }
         }

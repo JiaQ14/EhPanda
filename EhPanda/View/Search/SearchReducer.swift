@@ -79,7 +79,11 @@ struct SavedGallerySearch: Codable, Equatable, Identifiable {
     var filter: Filter
     var sort: GallerySearchOrder
     var name = ""
-    var title: String { name.isEmpty ? query : name }
+    var title: String { name.isEmpty ? (query.isEmpty ? filter.summary : query) : name }
+    var subtitle: String {
+        [!name.isEmpty ? query : "", !name.isEmpty || !query.isEmpty ? filter.summary : "", sort.label]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 struct SearchFavorites: Codable, Equatable {
@@ -134,14 +138,13 @@ struct SearchReducer {
         var keyword = ""
         var lastKeyword = ""
         var results = GallerySearchResults()
-        var presetFilter: Filter?
+        var filterOverride: Filter?
         var committedFilter = Filter()
         var requestRevision = 0
 
         var loadingState: LoadingState = .idle
         var footerLoadingState: LoadingState = .idle
 
-        var filtersState = FiltersReducer.State()
         var quickSearchState = QuickSearchReducer.State()
     }
 
@@ -158,7 +161,7 @@ struct SearchReducer {
         case fetchMoreGalleries
         case fetchMoreGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int = 0)
 
-        case filters(FiltersReducer.Action)
+        case applyFilter(Filter)
         case quickSearch(QuickSearchReducer.Action)
     }
 
@@ -177,7 +180,6 @@ struct SearchReducer {
                 return .none
 
             case .setNavigation(let route):
-                if case .filters = route { state.filtersState.localSearch = state.presetFilter }
                 state.route = route
                 return route == nil ? .send(.clearSubStates) : .none
 
@@ -188,7 +190,6 @@ struct SearchReducer {
                 )
 
             case .resetSubStates:
-                state.filtersState = .init()
                 state.quickSearchState = .init()
                 return .none
 
@@ -196,15 +197,16 @@ struct SearchReducer {
                 return .merge(CancelID.allCases.map(Effect.cancel(id:)))
 
             case .loadPreset(let preset):
-                state.presetFilter = preset.filter
+                state.filterOverride = preset.filter
                 state.results.sort = preset.sort
                 state.route = nil
                 return .send(.fetchGalleries(preset.query))
 
             case .fetchGalleries(let keyword):
                 let submittedKeyword = TagSuggestionEngine.submittedText(keyword ?? state.lastKeyword)
-                guard !submittedKeyword.isEmpty else { return .none }
-                let filter = state.presetFilter ?? databaseClient.fetchFilterSynchronously(range: .search)
+                guard !submittedKeyword.isEmpty || state.filterOverride?.isActive == true ||
+                        (keyword == nil && state.requestRevision > 0) else { return .none }
+                let filter = state.filterOverride ?? databaseClient.fetchFilterSynchronously(range: .search)
                 guard state.loadingState != .loading || submittedKeyword != state.lastKeyword
                     || filter != state.committedFilter else { return .none }
                 if let keyword = keyword {
@@ -289,11 +291,10 @@ struct SearchReducer {
                 }
                 return .none
 
-            case .filters(.syncFilter(.search)):
-                if state.presetFilter != nil { state.presetFilter = state.filtersState.searchFilter }
-                return .none
-            case .filters:
-                return .none
+            case .applyFilter(let filter):
+                guard filter.isValid, filter != state.committedFilter else { return .none }
+                state.filterOverride = filter
+                return .send(.fetchGalleries())
 
             case .quickSearch:
                 return .none
@@ -310,7 +311,6 @@ struct SearchReducer {
             hapticsClient: hapticsClient
         )
 
-        Scope(state: \.filtersState, action: \.filters, child: FiltersReducer.init)
         Scope(state: \.quickSearchState, action: \.quickSearch, child: QuickSearchReducer.init)
     }
 }

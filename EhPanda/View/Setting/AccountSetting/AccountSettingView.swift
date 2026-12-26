@@ -137,7 +137,7 @@ private struct AccountSection: View {
                 .withArrow()
                 if !bypassesSNIFiltering {
                     Button(
-                        L10n.Localizable.AccountSettingView.Button.tagsManagement,
+                        L10n.Localizable.Refine.manage,
                         action: manageTagsAction
                     )
                     .withArrow()

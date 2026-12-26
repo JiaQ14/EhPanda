@@ -45,9 +45,8 @@ struct SearchRootReducer {
 
         var searchState = SearchReducer.State()
         var historyState = HistoryReducer.State()
-        var filtersState = FiltersReducer.State()
+        var defaultFilter = Filter()
         var quickSearchState = QuickSearchReducer.State()
-
     }
 
     enum Action: BindableAction {
@@ -67,7 +66,7 @@ struct SearchRootReducer {
 
         case search(SearchReducer.Action)
         case history(HistoryReducer.Action)
-        case filters(FiltersReducer.Action)
+        case applyFilter(Filter)
         case quickSearch(QuickSearchReducer.Action)
     }
 
@@ -104,7 +103,8 @@ struct SearchRootReducer {
                 : .none
 
             case .restore(let saved):
-                state.searchState.presetFilter = saved.filter
+                guard !saved.query.isEmpty || saved.filter.isActive else { return .none }
+                state.searchState.filterOverride = saved.filter
                 state.searchState.results.sort = saved.sort
                 state.keyword = saved.query
                 state.route = .search
@@ -114,6 +114,7 @@ struct SearchRootReducer {
                 let query = TagSuggestionEngine.submittedText(keyword)
                 guard !query.isEmpty else { return .none }
                 state.keyword = query
+                state.searchState.filterOverride = nil
                 state.route = .search
                 return .send(.search(.fetchGalleries(query)))
 
@@ -129,7 +130,6 @@ struct SearchRootReducer {
             case .resetSubStates:
                 state.searchState = .init()
                 state.historyState = .init()
-                state.filtersState = .init()
                 state.quickSearchState = .init()
                 return .none
 
@@ -143,6 +143,7 @@ struct SearchRootReducer {
                 }
 
             case .fetchDatabaseInfosDone(let appEnv):
+                state.defaultFilter = appEnv.searchFilter
                 state.historyKeywords = appEnv.historyKeywords
                 state.quickSearchWords = appEnv.quickSearchWords
                 return .none
@@ -173,12 +174,15 @@ struct SearchRootReducer {
             case .history:
                 return .none
 
-            case .filters:
-                return .none
+            case .applyFilter(let filter):
+                let query = TagSuggestionEngine.submittedText(state.keyword)
+                guard filter.isValid, !query.isEmpty || filter.isActive else { return .none }
+                state.searchState.filterOverride = filter
+                state.route = .search
+                return .send(.search(.fetchGalleries(query)))
 
             case .quickSearch:
                 return .none
-
             }
         }
         .haptics(
@@ -194,7 +198,6 @@ struct SearchRootReducer {
 
         Scope(state: \.searchState, action: \.search, child: SearchReducer.init)
         Scope(state: \.historyState, action: \.history, child: HistoryReducer.init)
-        Scope(state: \.filtersState, action: \.filters, child: FiltersReducer.init)
         Scope(state: \.quickSearchState, action: \.quickSearch, child: QuickSearchReducer.init)
     }
 }

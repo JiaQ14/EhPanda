@@ -170,7 +170,6 @@
 "account_setting_view.button.login" = "登入";
 "account_setting_view.button.logout" = "登出";
 "account_setting_view.button.account_configuration" = "帳號設定";
-"account_setting_view.button.tags_management" = "管理訂閱標籤";
 "account_setting_view.button.copy_cookies" = "複製 Cookies";
 // CookieValue
 "struct.cookie_value.localized_string.expired" = "已過期";
@@ -381,29 +380,34 @@
 
 // MARK: FiltersView
 "filters_view.title.filters" = "過濾";
-"filters_view.title.advanced_settings" = "進階選項";
-"filters_view.title.search_gallery_name" = "搜尋畫廊名稱";
-"filters_view.title.search_gallery_tags" = "搜尋畫廊標籤";
-"filters_view.title.search_gallery_description" = "搜尋畫廊描述";
-"filters_view.title.search_torrent_filenames" = "搜尋種子檔案名";
 "filters_view.title.only_show_galleries_with_torrents" = "只顯示有種子的畫廊";
-"filters_view.title.search_low_power_tags" = "搜尋低期望標籤";
-"filters_view.title.search_downvoted_tags" = "搜尋低評價標籤";
-"filters_view.title.search_expunged_galleries" = "顯示被刪除的畫廊";
-"filters_view.title.set_minimum_rating" = "設定評分下限";
+"filters_view.title.search_expunged_galleries" = "僅顯示已除名的畫廊";
 "filters_view.title.minimum_rating" = "評分下限";
-"filters_view.title.set_pages_range" = "設定頁數範圍";
 "filters_view.title.pages_range" = "頁數範圍";
-"filters_view.title.disable_language_filter" = "停用語言篩選";
-"filters_view.title.disable_uploader_filter" = "停用上傳者篩選";
-"filters_view.title.disable_tags_filter" = "停用標籤篩選";
-"filters_view.button.reset_filters" = "重設所有選項";
-"filters_view.section.title.advanced" = "進階";
-"filters_view.section.title.default_filter" = "預設篩選";
-// FilterRange
-"enum.filter_range.value.search" = "搜尋";
-"enum.filter_range.value.global" = "全域";
-"enum.filter_range.value.watched" = "標籤";
+"filters_view.title.disable_language_filter" = "忽略網站的語言篩選";
+"filters_view.title.disable_uploader_filter" = "忽略網站的上傳者篩選";
+"filters_view.title.disable_tags_filter" = "忽略網站的標籤篩選";
+"filters_view.button.reset_filters" = "重設篩選";
+
+"refine.defaults" = "預設篩選";
+"refine.apply" = "套用";
+"refine.remember" = "設為「%@」的預設篩選";
+"refine.any" = "不限";
+"refine.invert" = "反選";
+"refine.invalid_pages" = "頁數須為正整數，且下限不能大於上限。";
+"refine.narrow" = "頁數範圍過窄或下限過高時，網站可能不會傳回結果。";
+"refine.popular_hint" = "評分和頁數僅篩選目前的熱門清單。";
+"refine.more" = "更多選項";
+"refine.custom" = "自訂";
+"refine.min" = "最少頁數";
+"refine.max" = "最多頁數";
+"refine.only" = "只看%@";
+"refine.exclude" = "排除%@";
+"refine.remove" = "移除%@";
+"refine.manage" = "管理關注標籤";
+"refine.no_updates" = "暫無關注更新";
+"refine.follow_hint" = "關注的標籤有新作品時會在這裡顯示。";
+"refine.clear_query" = "清除搜尋與篩選";
 
 // MARK: EhSettingView
 "eh_setting_view.title.host_settings" = "%@ 設定";

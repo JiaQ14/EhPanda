@@ -32,27 +32,29 @@ struct PopularReducer {
         var route: Route?
         var keyword = ""
 
+        var filter = Filter()
+        var revision = 0
+
         var filteredGalleries: [Gallery] {
-            guard !keyword.isEmpty else { return galleries }
+            guard !keyword.isEmpty || filter.isActive else { return galleries }
             let matcher = GalleryLocalSearchMatcher(keyword)
-            return galleries.filter { matcher.matches($0) }
+            return galleries.filter { filter.includes($0) && matcher.matches($0) }
         }
         var galleries = [Gallery]()
         var loadingState: LoadingState = .idle
 
-        var filtersState = FiltersReducer.State()
+        var filterOverride: Filter?
     }
 
     enum Action: BindableAction {
         case binding(BindingAction<State>)
         case setNavigation(Route?)
-        case clearSubStates
 
         case teardown
         case fetchGalleries
-        case fetchGalleriesDone(Result<[Gallery], AppError>)
+        case fetchGalleriesDone(Result<[Gallery], AppError>, revision: Int)
 
-        case filters(FiltersReducer.Action)
+        case applyFilter(Filter)
     }
 
     @Dependency(\.databaseClient) private var databaseClient
@@ -60,9 +62,6 @@ struct PopularReducer {
 
     var body: some Reducer<State, Action> {
         BindingReducer()
-            .onChange(of: \.route) { _, newValue in
-                Reduce({ _, _ in newValue == nil ? .send(.clearSubStates) : .none })
-            }
 
         Reduce { state, action in
             switch action {
@@ -71,26 +70,31 @@ struct PopularReducer {
 
             case .setNavigation(let route):
                 state.route = route
-                return route == nil ? .send(.clearSubStates) : .none
-
-            case .clearSubStates:
-                state.filtersState = .init()
                 return .none
 
             case .teardown:
+                state.revision &+= 1
+                state.loadingState = .idle
                 return .cancel(id: requestID)
 
             case .fetchGalleries:
-                guard state.loadingState != .loading else { return .none }
-                state.loadingState = .loading
-                let filter = databaseClient.fetchFilterSynchronously(range: .global)
-                return .run { send in
-                    let response = await PopularGalleriesRequest(filter: filter).response()
-                    await send(.fetchGalleriesDone(response))
+                let filter = state.filterOverride ?? databaseClient.fetchFilterSynchronously(range: .popular)
+                if state.loadingState == .loading, state.filter.included == filter.included {
+                    state.filter = filter
+                    return .none
                 }
-                .cancellable(id: requestID)
+                if state.filter.included != filter.included { state.galleries = [] }
+                state.filter = filter
+                state.loadingState = .loading
+                state.revision &+= 1
+                return .run { [revision = state.revision] send in
+                    let response = await PopularGalleriesRequest(filter: filter).response()
+                    await send(.fetchGalleriesDone(response, revision: revision))
+                }
+                .cancellable(id: requestID, cancelInFlight: true)
 
-            case .fetchGalleriesDone(let result):
+            case .fetchGalleriesDone(let result, let revision):
+                guard revision == state.revision else { return .none }
                 state.loadingState = .idle
                 switch result {
                 case .success(let galleries):
@@ -105,9 +109,13 @@ struct PopularReducer {
                 }
                 return .none
 
-            case .filters:
+            case .applyFilter(let draft):
+                let filter = draft.forPopular
+                guard filter.isValid, filter != state.filter else { return .none }
+                state.filterOverride = filter
+                if filter.included != state.filter.included { return .send(.fetchGalleries) }
+                state.filter = filter
                 return .none
-
             }
         }
         .haptics(
@@ -115,7 +123,5 @@ struct PopularReducer {
             case: \.filters,
             hapticsClient: hapticsClient
         )
-
-        Scope(state: \.filtersState, action: \.filters, child: FiltersReducer.init)
     }
 }

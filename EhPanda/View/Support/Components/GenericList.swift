@@ -18,6 +18,72 @@ enum GalleryListRefresh {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var galleryHeader: GalleryHeaderMetrics?
+    @Entry var galleryContentHeaderHeight: CGFloat = 0
+}
+
+@Observable final class GalleryHeaderMetrics {
+    var height: CGFloat = 0 {
+        didSet { update(offset: lastOffset) }
+    }
+    @ObservationIgnored private var lastOffset: CGFloat = 0
+    private(set) var pullDistance: CGFloat = 0
+    private(set) var coversNavigationArea = false
+
+    func update(offset: CGFloat) {
+        // The system large title lives inside the scroll view. Extend the header
+        // background only when the first row can reach the navigation area.
+        lastOffset = offset
+        let distance = height > 0 ? max(0, -offset) : 0
+        let covers = height > 0 && offset >= height
+        if pullDistance != distance { pullDistance = distance }
+        if coversNavigationArea != covers { coversNavigationArea = covers }
+    }
+}
+
+extension View {
+    func galleryListHeader<Header: View>(
+        reservesContentSpace: Bool = false, @ViewBuilder _ header: () -> Header
+    ) -> some View {
+        modifier(GalleryListHeader(reservesContentSpace: reservesContentSpace, header: header()))
+    }
+}
+
+private struct GalleryListHeader<Header: View>: ViewModifier {
+    @State private var metrics = GalleryHeaderMetrics()
+    let reservesContentSpace: Bool
+    let header: Header
+
+    func body(content: Content) -> some View {
+        // Keep the vertical list attached to the navigation bar, even when the header scrolls horizontally.
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, offset in
+                metrics.update(offset: offset)
+            }
+            .environment(\.galleryHeader, metrics)
+            .environment(\.galleryContentHeaderHeight, reservesContentSpace ? metrics.height : 0)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !reservesContentSpace { controls }
+            }
+            .overlay(alignment: .top) {
+                if reservesContentSpace { controls }
+            }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 0) { header }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { metrics.height = $0 }
+            .background(
+                Color(uiColor: .systemBackground),
+                ignoresSafeAreaEdges: metrics.coversNavigationArea ? .top : []
+            )
+            .offset(y: metrics.pullDistance)
+    }
+}
+
 struct GenericList: View {
     private let galleries: [Gallery]
     private let setting: Setting
@@ -65,17 +131,17 @@ struct GenericList: View {
         Group {
             switch setting.listDisplayMode {
             case .detail:
-                DetailList(
+                let list = DetailList(
                     galleries: galleries, setting: setting, pageNumber: pageNumber,
                     presentations: presentations,
                     actionsProvider: actionsProvider,
                     footerLoadingState: footerLoadingState, fetchMoreAction: fetchMoreAction,
                     navigateAction: navigateAction, translateAction: translateAction
                 )
-                .refreshable {
-                    if let fetchAction {
-                        await GalleryListRefresh.perform(fetchAction)
-                    }
+                if let fetchAction {
+                    list.refreshable { await GalleryListRefresh.perform(fetchAction) }
+                } else {
+                    list
                 }
             case .waterfall, .covers:
                 WaterfallList(
@@ -113,6 +179,7 @@ struct GenericList: View {
 
 // MARK: DetailList
 private struct DetailList: View {
+    @Environment(\.galleryContentHeaderHeight) private var contentHeaderHeight
     private let galleries: [Gallery]
     private let setting: Setting
     private let pageNumber: PageNumber?
@@ -183,9 +250,10 @@ private struct DetailList: View {
                         actions.filter { $0.edge == .trailing }
                     )
                 }
-                .listRowInsets(
-                    .init(top: 12, leading: GalleryStyle.gutter, bottom: 12, trailing: GalleryStyle.gutter)
-                )
+                .listRowInsets(.init(
+                    top: 12 + (gallery.id == galleries.first?.id ? contentHeaderHeight : 0),
+                    leading: GalleryStyle.gutter, bottom: 12, trailing: GalleryStyle.gutter
+                ))
                 .listRowSeparator(.visible, edges: .bottom)
                 .listRowBackground(Color.clear)
                 .onAppear {
@@ -208,6 +276,7 @@ private struct DetailList: View {
             }
         }
         .listStyle(.plain)
+        .contentMargins(.top, contentHeaderHeight > 0 ? contentHeaderHeight : nil, for: .scrollIndicators)
         .scrollContentBackground(.hidden)
         .background(Color(uiColor: .systemBackground))
         // Preserve the list behind the translucent keyboard, including its dismissal.

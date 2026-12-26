@@ -30,6 +30,7 @@
 		EAF003022F00000100000002 /* ReaderTranslationOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF003012F00000100000002 /* ReaderTranslationOverlay.swift */; };
 		EAF003022F00000100000003 /* ReaderTranslationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF003012F00000100000003 /* ReaderTranslationTests.swift */; };
 		EAF340022F00000100000005 /* Beta4Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF340012F00000100000005 /* Beta4Tests.swift */; };
+		EAF350022F00000100000005 /* Beta5Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF350012F00000100000005 /* Beta5Tests.swift */; };
 		EAF030022F00000100000002 /* ReadingLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF030012F00000100000002 /* ReadingLibraryTests.swift */; };
 		CACE10000000000000000001 /* GalleryCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = CACE00000000000000000001 /* GalleryCache.swift */; };
 		CACE10000000000000000002 /* CacheClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CACE00000000000000000002 /* CacheClient.swift */; };
@@ -156,7 +157,7 @@
 		AB706F92278A6E8C0025A48A /* WatchedReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F91278A6E8C0025A48A /* WatchedReducer.swift */; };
 		AB706F95278A75D30025A48A /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F94278A75D30025A48A /* HistoryView.swift */; };
 		AB706F97278A77E20025A48A /* HistoryReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F96278A77E20025A48A /* HistoryReducer.swift */; };
-		AB706F99278A820C0025A48A /* FiltersReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F98278A820C0025A48A /* FiltersReducer.swift */; };
+		AB706F99278A820C0025A48A /* FilterCriteria.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F98278A820C0025A48A /* FilterCriteria.swift */; };
 		AB706F9B278AC5A30025A48A /* SearchRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F9A278AC5A30025A48A /* SearchRootView.swift */; };
 		AB706F9D278ACCA20025A48A /* SearchRootReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F9C278ACCA20025A48A /* SearchRootReducer.swift */; };
 		AB706F9F278AD4800025A48A /* GalleryHistoryCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB706F9E278AD4800025A48A /* GalleryHistoryCell.swift */; };
@@ -493,7 +494,7 @@
 		AB706F93278A6F2B0025A48A /* Model 6.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Model 6.xcdatamodel"; sourceTree = "<group>"; };
 		AB706F94278A75D30025A48A /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
 		AB706F96278A77E20025A48A /* HistoryReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryReducer.swift; sourceTree = "<group>"; };
-		AB706F98278A820C0025A48A /* FiltersReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FiltersReducer.swift; sourceTree = "<group>"; };
+		AB706F98278A820C0025A48A /* FilterCriteria.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterCriteria.swift; sourceTree = "<group>"; };
 		AB706F9A278AC5A30025A48A /* SearchRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchRootView.swift; sourceTree = "<group>"; };
 		AB706F9C278ACCA20025A48A /* SearchRootReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchRootReducer.swift; sourceTree = "<group>"; };
 		AB706F9E278AD4800025A48A /* GalleryHistoryCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryHistoryCell.swift; sourceTree = "<group>"; };
@@ -514,6 +515,7 @@
 		EAF003012F00000100000002 /* ReaderTranslationOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderTranslationOverlay.swift; sourceTree = "<group>"; };
 		EAF003012F00000100000003 /* ReaderTranslationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderTranslationTests.swift; sourceTree = "<group>"; };
 		EAF340012F00000100000005 /* Beta4Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Beta4Tests.swift; sourceTree = "<group>"; };
+		EAF350012F00000100000005 /* Beta5Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Beta5Tests.swift; sourceTree = "<group>"; };
 		EAF030012F00000100000002 /* ReadingLibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingLibraryTests.swift; sourceTree = "<group>"; };
 		AB7BF2A827A63C89001865A3 /* Language.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Language.swift; sourceTree = "<group>"; };
 		AB7BF2AA27A642FB001865A3 /* BrowsingCountry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingCountry.swift; sourceTree = "<group>"; };
@@ -767,7 +769,7 @@
 			isa = PBXGroup;
 			children = (
 				ABF45AC125F3313D00ECB568 /* FiltersView.swift */,
-				AB706F98278A820C0025A48A /* FiltersReducer.swift */,
+				AB706F98278A820C0025A48A /* FilterCriteria.swift */,
 				ABC1FAB72642C37D00A9F352 /* NewDawnView.swift */,
 				ABF45AC625F3313D00ECB568 /* Components */,
 			);
@@ -1176,6 +1178,7 @@
 				EAF002012F00000100000001 /* ReaderImageProcessorTests.swift */,
 				EAF003012F00000100000003 /* ReaderTranslationTests.swift */,
 				EAF340012F00000100000005 /* Beta4Tests.swift */,
+				EAF350012F00000100000005 /* Beta5Tests.swift */,
 				EAF030012F00000100000002 /* ReadingLibraryTests.swift */,
 				C0DE00000000000000000011 /* WaterfallLayoutTests.swift */,
 				ABD9770C27B65A5300983DE7 /* Parser */,
@@ -1985,7 +1988,7 @@
 				AB0929D42781EDDC00F107CA /* UserDefaultsClient.swift in Sources */,
 				AB0929D82782A83A00F107CA /* AuthorizationClient.swift in Sources */,
 				ABF45AEF25F3313D00ECB568 /* TorrentsView.swift in Sources */,
-				AB706F99278A820C0025A48A /* FiltersReducer.swift in Sources */,
+				AB706F99278A820C0025A48A /* FilterCriteria.swift in Sources */,
 				AB3072D4276E19AA00EFF242 /* FrontpageView.swift in Sources */,
 				AB3072D2276D734800EFF242 /* SubSection.swift in Sources */,
 				ABBB26682797BFAA007B6149 /* ActivityView.swift in Sources */,
@@ -2151,6 +2154,7 @@
 				EAF002022F00000100000001 /* ReaderImageProcessorTests.swift in Sources */,
 				EAF003022F00000100000003 /* ReaderTranslationTests.swift in Sources */,
 				EAF340022F00000100000005 /* Beta4Tests.swift in Sources */,
+				EAF350022F00000100000005 /* Beta5Tests.swift in Sources */,
 				EAF030022F00000100000002 /* ReadingLibraryTests.swift in Sources */,
 				C0DE10000000000000000011 /* WaterfallLayoutTests.swift in Sources */,
 				AB31CD3D27B66F7D00F40E0A /* GalleryImageURLParserTests.swift in Sources */,
@@ -2231,7 +2235,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 175;
+				CURRENT_PROJECT_VERSION = 181;
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2260,7 +2264,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 175;
+				CURRENT_PROJECT_VERSION = 181;
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2412,7 +2416,7 @@
 				CODE_SIGN_ENTITLEMENTS = EhPanda/EhPanda.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 175;
+				CURRENT_PROJECT_VERSION = 181;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				ENABLE_PREVIEWS = YES;
@@ -2442,7 +2446,7 @@
 				CODE_SIGN_ENTITLEMENTS = EhPanda/EhPanda.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 175;
+				CURRENT_PROJECT_VERSION = 181;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				ENABLE_PREVIEWS = YES;

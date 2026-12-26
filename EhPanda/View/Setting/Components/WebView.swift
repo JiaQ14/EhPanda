@@ -55,8 +55,9 @@ struct WebView: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> EmbeddedWebviewController {
-        let webViewController = EmbeddedWebviewController(coordinator: context.coordinator)
-        webViewController.loadUrl(url)
+        let managingTags = url == Defaults.URL.myTags
+        let webViewController = EmbeddedWebviewController(coordinator: context.coordinator, isolated: managingTags)
+        webViewController.loadUrl(url, usesSiteSession: managingTags)
 
         return webViewController
     }
@@ -99,8 +100,10 @@ struct WebLoginCompletionPolicy {
 final class EmbeddedWebviewController: UIViewController {
     private var webview: WKWebView
 
-    init(coordinator: WebView.Coordinator) {
-        webview = WKWebView()
+    init(coordinator: WebView.Coordinator, isolated: Bool) {
+        let configuration = WKWebViewConfiguration()
+        if isolated { configuration.websiteDataStore = .nonPersistent() }
+        webview = WKWebView(frame: .zero, configuration: configuration)
         super.init(nibName: nil, bundle: nil)
         webview.navigationDelegate = coordinator
         webview.uiDelegate = coordinator
@@ -111,9 +114,22 @@ final class EmbeddedWebviewController: UIViewController {
         super.init(coder: coder)
     }
 
-    func loadUrl(_ url: URL) {
+    func loadUrl(_ url: URL, usesSiteSession: Bool) {
         let request = URLRequest(url: url)
-        webview.load(request)
+        guard usesSiteSession else {
+            webview.load(request)
+            return
+        }
+        // A manually entered account may differ from the last WebKit login.
+        let names = [Defaults.Cookie.ipbMemberId, Defaults.Cookie.ipbPassHash, Defaults.Cookie.igneous]
+        let cookies = HTTPCookieStorage.shared.cookies(for: url) ?? []
+        let store = webview.configuration.websiteDataStore.httpCookieStore
+        Task { @MainActor [weak self] in
+            for cookie in cookies where names.contains(cookie.name) {
+                await store.setCookie(cookie)
+            }
+            self?.webview.load(request)
+        }
     }
 
     override func loadView() {

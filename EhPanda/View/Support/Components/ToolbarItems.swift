@@ -21,7 +21,7 @@ private struct AppNavigationTitle: ViewModifier {
         let leading = DeviceUtil.isPad && !inSheet && sizeClass == .regular
         content
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(isRoot && !inSheet && !leading ? .automatic : .inline)
+            .navigationBarTitleDisplayMode(isRoot && !inSheet && !leading ? .large : .inline)
             .toolbarRole(leading ? .editor : .automatic)
     }
 }
@@ -83,10 +83,18 @@ struct GalleryDisplayPicker: View {
 }
 
 struct FiltersButton: View {
+    var count = 0
     let action: () -> Void
 
     var body: some View {
-        Button(L10n.Localizable.ToolbarItem.Button.filters, systemImage: "line.3.horizontal.decrease", action: action)
+        let title = L10n.Localizable.ToolbarItem.Button.filters
+        Button(
+            count > 0 ? "\(title) (\(count))" : title,
+            systemImage: count == 0 ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill",
+            action: action
+        )
+        .badge(count)
+        .accessibilityIdentifier("gallery.filters")
     }
 }
 

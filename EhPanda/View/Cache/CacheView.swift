@@ -19,6 +19,7 @@ struct BookDrag: Codable, Transferable {
 import ComposableArchitecture
 
 struct CacheView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable private var store: StoreOf<CacheReducer>
     @State private var isSearchPresented = false
     private let user: User
@@ -85,6 +86,10 @@ struct CacheView: View {
         if let smart = filter.smart { return smart.name }
         if filter.addedSince != nil { return L10n.Localizable.Beta.recent }
         if let facet = filter.facet { return facet.value }
+        return selectedGroupTitle
+    }
+
+    private var selectedGroupTitle: String {
         switch store.groupFilter {
         case .all: return L10n.Localizable.CacheView.Title.cache
         case .ungrouped: return L10n.Localizable.DownloadGroups.ungrouped
@@ -143,6 +148,15 @@ struct CacheView: View {
             }
             .environment(\.readerQueue, queue)
             .embeddedInNavigationStack(embedsInNavigationStack)
+            // A new shelf starts at its own scroll edge. Keep the parent stack
+            // intact when the library is pushed from All.
+            .id(embedsInNavigationStack && showGroups)
+            .onAppear {
+                store.send(.onAppear(
+                    options,
+                    resumesAutomatically: setting.cacheResumesAutomatically
+                ))
+            }
             .fullScreenCover(item: $selectedBook) { gallery in
                 ShelfReader(gallery: gallery, setting: $setting, blurRadius: blurRadius)
                     .environment(\.readerQueue, queue)
@@ -165,58 +179,37 @@ struct CacheView: View {
             }
     }
 
-    private var navigationContent: some View {
-        VStack(spacing: 0) {
-            if !isSearchPresented {
-                HStack(spacing: 6) {
-                    Picker(Strings.all, selection: $showGroups) {
-                        Text(L10n.Localizable.Beta.comics).tag(false)
-                        Text(L10n.Localizable.Beta.groups).tag(true)
-                    }.pickerStyle(.segmented).frame(maxWidth: 360)
-                    Spacer(minLength: 0)
-                    let count = store.items.count - store.completedIDs.count
-                    Button { showTasks = true } label: {
-                        Label(Strings.tasks, systemImage: "arrow.down.circle")
-                            .labelStyle(.iconOnly)
-                        if count > 0 { Text(count.formatted()).font(.caption) }
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(.rect)
-                    .fixedSize()
-                    Button(Strings.bookmarks, systemImage: "bookmark") { showBookmarks = true }
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }.padding(.horizontal)
+    @ViewBuilder private func shelf(_ items: [GalleryCacheItem]) -> some View {
+        if showGroups {
+            GroupShelf(items: store.items.filter(\.isLibraryBook), groups: store.groups, tags: index.tags,
+                       index: index, query: groupSearch) { group, selection in
+                filter = selection
+                store.groupFilter = group
+                store.searchText = ""
+                groupSearch = ""
+                isSearchPresented = false
+                showGroups = false
             }
-            if showGroups {
-                GroupShelf(items: store.items.filter(\.isLibraryBook), groups: store.groups, tags: index.tags,
-                           index: index, query: groupSearch) { group, selection in
-                    filter = selection
-                    store.groupFilter = group
-                    store.searchText = ""
-                    groupSearch = ""
-                    isSearchPresented = false
-                    showGroups = false
-                }
-            } else {
-                let items = orderedItems
-                if !store.items.isEmpty { libraryControls }
-                if store.items.isEmpty {
-                    ContentUnavailableView(
-                        L10n.Localizable.CacheView.Empty.Title.cache, systemImage: "square.and.arrow.down",
-                        description: Text(L10n.Localizable.CacheView.Empty.Description.cache)
-                    )
-                } else if items.isEmpty {
-                    ContentUnavailableView(Strings.empty, systemImage: "books.vertical")
-                } else {
-                    cacheList(items).clipped()
-                }
-            }
+        } else if store.items.isEmpty {
+            ContentUnavailableView(
+                L10n.Localizable.CacheView.Empty.Title.cache, systemImage: "square.and.arrow.down",
+                description: Text(L10n.Localizable.CacheView.Empty.Description.cache)
+            )
+        } else if items.isEmpty {
+            ContentUnavailableView(Strings.empty, systemImage: "books.vertical")
+        } else {
+            cacheList(items)
         }
-        .background(Color(.systemGroupedBackground))
-        .appNavigationTitle(showGroups ? L10n.Localizable.CacheView.Title.cache : groupTitle,
-                            isRoot: embedsInNavigationStack)
+    }
+
+    private var navigationContent: some View {
+        let items = showGroups ? [] : orderedItems
+        // In a compact iPad window the system uses the top safe area to settle
+        // the large title. Keep the pinned filters out of that calculation.
+        let compactShelf = DeviceUtil.isPad && sizeClass == .compact && embedsInNavigationStack && !items.isEmpty
+        return shelf(items)
+        .galleryListHeader(reservesContentSpace: compactShelf) { libraryHeader }
+        .background(Color(uiColor: .systemBackground))
         .onReceive(NotificationCenter.default.publisher(for: DatabaseClient.galleryTagsChanged)) { note in
             guard let id = note.object as? String, store.completedIDs.contains(id) else { return }
             indexed[id] = nil
@@ -243,6 +236,10 @@ struct CacheView: View {
             tagTranslator: tagTranslator,
             setting: setting,
             prompt: Text(showGroups ? L10n.Localizable.Beta.local : L10n.Localizable.Beta.library)
+        )
+        .appNavigationTitle(
+            showGroups ? L10n.Localizable.CacheView.Title.cache : groupTitle,
+            isRoot: embedsInNavigationStack
         )
         .toolbar {
             if !showGroups { toolbarContent }
@@ -271,12 +268,6 @@ struct CacheView: View {
             }
         } message: {
             Text(L10n.Localizable.CacheView.Confirmation.DeleteAll.message)
-        }
-        .onAppear {
-            store.send(.onAppear(
-                options,
-                resumesAutomatically: setting.cacheResumesAutomatically
-            ))
         }
     }
 
@@ -499,6 +490,35 @@ struct CacheView: View {
         return actions
     }
 
+    private var libraryHeader: some View {
+        VStack(spacing: 0) {
+            if !isSearchPresented {
+                HStack(spacing: 6) {
+                    Picker(Strings.all, selection: $showGroups) {
+                        Text(L10n.Localizable.Beta.comics).tag(false)
+                        Text(L10n.Localizable.Beta.groups).tag(true)
+                    }.pickerStyle(.segmented).frame(maxWidth: 360)
+                    Spacer(minLength: 0)
+                    let count = store.items.count - store.completedIDs.count
+                    Button { showTasks = true } label: {
+                        Label(Strings.tasks, systemImage: "arrow.down.circle")
+                            .labelStyle(.iconOnly)
+                        if count > 0 { Text(count.formatted()).font(.caption) }
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+                    .fixedSize()
+                    Button(Strings.bookmarks, systemImage: "bookmark") { showBookmarks = true }
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }.padding(.horizontal)
+            }
+            if !showGroups, !store.items.isEmpty { libraryControls }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     private var libraryControls: some View {
         return VStack(spacing: 10) {
             Picker(L10n.Localizable.CacheView.Title.cache, selection: $filter.status) {
@@ -509,17 +529,33 @@ struct CacheView: View {
             }
             .pickerStyle(.segmented)
             .padding(.horizontal)
-            if filter.addedSince != nil || filter.facet != nil || filter.smart != nil {
-                Button(groupTitle, systemImage: "xmark.circle.fill") {
-                    filter.addedSince = nil
-                    filter.facet = nil
-                    filter.smart = nil
+            let showGroup = store.groupFilter != .all && (isSearchPresented || store.groups.groups.isEmpty)
+            if showGroup || filter.addedSince != nil || filter.facet != nil || filter.smart != nil
+                || filter.language != nil || filter.category != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if showGroup {
+                            FilterChip(title: selectedGroupTitle) { store.groupFilter = .all }
+                        }
+                        if let smart = filter.smart {
+                            FilterChip(title: smart.name) { filter.smart = nil }
+                        }
+                        if let facet = filter.facet {
+                            FilterChip(title: facet.value) { filter.facet = nil }
+                        }
+                        if filter.addedSince != nil {
+                            FilterChip(title: L10n.Localizable.Beta.recent) { filter.addedSince = nil }
+                        }
+                        if let language = filter.language {
+                            FilterChip(title: language.value) { filter.language = nil }
+                        }
+                        if let category = filter.category {
+                            FilterChip(title: category.value) { filter.category = nil }
+                        }
+                    }
+                    .padding(.horizontal)
                 }
-                .font(.subheadline).lineLimit(1)
-            }
-            if store.groupFilter != .all && (isSearchPresented || store.groups.groups.isEmpty) {
-                Button(groupTitle, systemImage: "xmark.circle.fill") { store.groupFilter = .all }
-                    .font(.subheadline).lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
             }
             if !isSearchPresented && !store.groups.groups.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
