@@ -53,6 +53,10 @@ if [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testReaderSnapshotBenchmark")
         elif [[ $name == PerfGridTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testUnchangedGridUpdateBenchmark")
+        elif [[ $name == PerfLibraryTests ]]; then
+            tests+=("-only-testing:EhPandaTests/$name/testHomeProjectionBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testHomeMountBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testHomeLocalCoverBenchmark")
         elif [[ $name == PerfReaderPixelsTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testManagerBenchmark")
         elif [[ $name == PerfDatabaseTests ]]; then

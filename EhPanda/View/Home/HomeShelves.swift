@@ -95,6 +95,106 @@ struct HomeLayoutEditor: View {
     }
 }
 
+struct HomeDownloads {
+    static let previewCount = 12
+    let galleries: [Gallery]
+    let byID: [String: GalleryCacheItem]
+
+    private struct Entry {
+        let index: Int
+        let date: Date
+        let id: String
+
+        func precedes(_ other: Entry) -> Bool {
+            date == other.date ? id < other.id : date > other.date
+        }
+    }
+
+    init(_ items: [GalleryCacheItem], japanese: Bool, preview: Bool) {
+        var entries = [Entry]()
+        entries.reserveCapacity(preview ? Self.previewCount : items.count)
+        var seen = Set<String>(minimumCapacity: items.count)
+        // The old dictionary kept the last complete item per ID. Deduplicate
+        // before ranking so an older duplicate cannot displace a visible book.
+        for index in items.indices.reversed() where items[index].isLibraryBook {
+            let id = items[index].id
+            guard seen.insert(id).inserted else { continue }
+            let entry = Entry(index: index, date: items[index].createdDate, id: id)
+            if preview {
+                if entries.count == Self.previewCount {
+                    guard entry.precedes(entries[Self.previewCount - 1]) else { continue }
+                    entries.removeLast()
+                }
+                let position = entries.firstIndex { entry.precedes($0) } ?? entries.endIndex
+                entries.insert(entry, at: position)
+            } else {
+                entries.append(entry)
+            }
+        }
+        if !preview { entries.sort { $0.precedes($1) } }
+        var local = [String: GalleryCacheItem](minimumCapacity: entries.count)
+        galleries = entries.map { entry in
+            let item = items[entry.index]
+            local[entry.id] = item
+            var gallery = item.gallery
+            gallery.pageCount = item.pageCount
+            if japanese, let title = item.detail.jpnTitle, !title.isEmpty { gallery.title = title }
+            return gallery
+        }
+        byID = local
+    }
+
+    static func localBooks(
+        in items: [GalleryCacheItem], matching galleries: [Gallery]? = nil
+    ) -> [String: GalleryCacheItem] {
+        var result = [String: GalleryCacheItem]()
+        if let galleries {
+            var needed = Set(galleries.map(\.id))
+            guard !needed.isEmpty else { return [:] }
+            for index in items.indices.reversed() where items[index].isLibraryBook {
+                let id = items[index].id
+                guard needed.remove(id) != nil else { continue }
+                result[id] = items[index]
+                if needed.isEmpty { break }
+            }
+        } else {
+            result.reserveCapacity(items.count)
+            for item in items where item.isLibraryBook { result[item.id] = item }
+        }
+        return result
+    }
+}
+
+struct PinnedGroupPreview {
+    private(set) var count = 0
+    private(set) var covers = [GalleryCacheItem]()
+
+    static func collect(
+        from items: [GalleryCacheItem], pinned: [DownloadGroup], assignments: [String: UUID]
+    ) -> [UUID: Self] {
+        let groups = Dictionary(pinned.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var previews = [UUID: Self]()
+        for index in items.indices where items[index].isLibraryBook {
+            guard let groupID = assignments[items[index].id], let group = groups[groupID] else { continue }
+            previews[groupID, default: Self()].include(items[index], cover: group.coverID)
+        }
+        return previews
+    }
+
+    private mutating func include(_ item: GalleryCacheItem, cover: String?) {
+        count += 1
+        // A selected cover may be well beyond the first four items.
+        if let cover {
+            if covers.first?.id == cover { return }
+            if item.id == cover {
+                covers = [item]
+                return
+            }
+        }
+        if covers.count < 4 { covers.append(item) }
+    }
+}
+
 struct HomeShelf: View {
     let section: HomeSectionType
     let galleries: [Gallery]
@@ -107,7 +207,7 @@ struct HomeShelf: View {
         var books = [Gallery]()
         for gallery in galleries where seen.insert(gallery.id).inserted {
             books.append(gallery)
-            if books.count == 12 { break }
+            if books.count == HomeDownloads.previewCount { break }
         }
         return books
     }
