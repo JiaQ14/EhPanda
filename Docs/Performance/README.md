@@ -61,6 +61,8 @@
 
 30. 19:17–19:40 [第二十三组](Results-23.md) 对书架按钮内容判等，分离回调，校验本地文件及同路径替换。混合库两档设置完成至下载显示机会均 1.11×，完整库总体持平，继续阅读卡片求值下降但横条仍重复。64 次测量启动；大完整库与 181 跨批进程至显示机会 1.40×，不是 10×。iPhone / iPad 分别通过 36 / 37 项，计时开关各跳过 5 项，另两轮每设备 4 项计时通过。iPad 连续六次有图更新较第十八组变慢约 10 ms。现有 dd-downloads-5212e179 和 dd-downloads-e1cabdfe 可继续作相同探针对照。
 
+31. 19:42–20:06 [第二十四组](Results-24.md) 横条内共用根目录，12 本校验 4.57–4.77×。用真实像素复现同路径换图后红色迟迟没变蓝，增加 shelfRevision 修复。126bca76 两系统各 10 项通过、6 项开关跳过、另 5 项计时通过。iPad 有图更新快 5–8 ms，iPhone 两档连续 6 次更新变慢，下一轮要收窄失效，不要只按模型相等吞掉换图。
+
 ### 本机工作目录（不提交产物）
 
 专用模拟器 `EhPanda Perf 181`。构建暂存于 `/private/tmp/EhPerf181.mb7BNSWe`（base、ddbase、ddnew、Packages）。测试只对隔离模拟器操作。接续前检查分支、git status、时间和正在运行的任务，读取本文件末尾及各模块记录。不要并发启动两组计时。
@@ -101,7 +103,7 @@ bash Docs/Performance/run.sh new test
 
 ## 接续优先级
 
-1. **优先解决第 23 组有图更新代价**。HomeShelf 显示前 12 本，每次 body 最多一次 FileUtil.galleryCachesDirectoryURL + 打开父目录，逐本 openat/fstatat（封面或文件夹替换、链接、缺失、回退策略均须保留），无本地图不做根校验。仅本次求值复用，不缓存越过刷新/放任文件描述符逃逸，ShelfGrid 仍懒加载。不能跳过整库发布或比较闭包导致动作过期。复测 new measure PerfLibraryTests 正反序重点关注 iPad 26.5 的 HomePNG progress，并给本地快照加批量对照、边界回归。使用 5212e179 的 dd-downloads 产物对照新归档，EH_DOWNLOADS=1，混合场景加 EH_PARTIAL_INDEX=1。用真实启动夹具的 body 次数、localFrame、localCover、secondState 辅助判断，探针的 KFImage、HomeShelf、ShelfBook 锚点若有变动注意兼容。
+1. **优先解决第 24 组通知带来的 iPhone 更新退步**。目标：保留 PerfShelfTests/testHomeReplacesRenderedCoverAtTheSameURL 真实像素回归。当前 CacheReducer.State.items didSet 对任何数组变更都递增 shelfRevision，强制重建本地 HomeShelf 内容。试仅在相等发布补发脉冲、或从 CacheClient 区分扫描与任务进度、或将 cover 快照移到 HomeShelf 之前作为可比较输入，不要每次强制所有按钮重建。避免多一次 O(整库页数) 比较。查完整书架同路径替换，保留菜单、选中、进度、滚动和文件边界。最终扩展回归请用 load("reg24")，两设备正反序 new measure PerfLibraryTests，再用 5212e179 的 dd-downloads 与最终归档真实启动对照（EH_DOWNLOADS=1、混合加 EH_PARTIAL_INDEX=1），本轮未建 126bca76 独立进程归档。当前 ddnew 已构建；load("fix24ids") 后两项 35784/40566 为计时。不要把局部校验当成端到端。
 2. 带菜单详情列表 12 次深跳出现负收益，检查 DetailRow、预览标识和 List 复用成本，保留功能。脚本 new measure PerfTagsTests 也会重跑视图；不要假定 renderRevision 相同即译文相同。可先推进第 4 项独立冷启动。低干扰时复测第七组的准备和提交开销，尤其进度全部齐全场景，禁止与构建或其他测量并行。
 3. 第十七到十九组已完成按书订阅、首页下载模块、重复初值和干净目录复用。下载索引含每一页的 UUID 和文件名映射，大库读写明显；可先测不改用户清单的兼容编码方案或优先从真实启动探针量化影响，勿只用内存微测。保留损坏、过大、符号链接、旧格式、文件替换与手动导入处理，不要跳过逐页持久化或仅凭 ID/相等性抑制内容更新。后续再查小库 iPad 有图挂载的负收益及真实帧合并。
 4. 独立启动见第十三、十五、十六、二十组。查小库首帧回调变晚、预览菜单和设置动作重新布局，可试后台预读取译词列后仍核验原始字节。第十五组迁移视图要先覆盖错误提示；第十四组另查大量状态但过期历史极少的分布。宿主 XCTest 会跳过实际启动。阅读器可查连续翻页的异步写回、初次挂载与首图显示。
