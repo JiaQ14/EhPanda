@@ -5,6 +5,7 @@
 
 import CoreFoundation
 import Foundation
+import SwiftUI
 import XCTest
 @testable import EhPanda
 
@@ -102,6 +103,215 @@ final class PerfTagsTests: XCTestCase {
             let result = translator.lookup(word: "group:one", returnOriginal: false)
             XCTAssertEqual(Array(result.0.utf8), Array(("group:" + tag.displayValue).utf8))
             XCTAssertEqual(result.1?.description, tag.description)
+        }
+    }
+
+
+    func testTagMarkdownKeepsFirstTopLevelTextAndValidImage() {
+        let image = "https://example.com/cover.png"
+        let other = "https://example.com/other.png"
+        let cases: [(String, String?, String?)] = [
+            ("", nil, nil), ("**bold**", nil, nil), ("# Header\n\nBody", "Body", nil),
+            ("fish &amp; chips", "fish & chips", nil), ("# Header\n\n\u{60}code\u{60} next", " next", nil),
+            ("[name](\(image))", nil, nil), ("  one **two** three", "one ", nil),
+            ("![cover](\(image))", nil, image), ("![invalid](relative)星![cover](\(image))", "星", image),
+            ("![title](relative \"\(image)\")", nil, image),
+            ("日本語![img](\(image))\n\n![two](\(other))", "日本語", image),
+            ("*![inner](\(image))*", nil, nil), ("![x][ref]\n\n[ref]: \(other)", nil, other),
+            ("cafe\u{301}", "cafe\u{301}", nil), ("café", "café", nil),
+            ("海\u{1F30A} &amp; sky", "海\u{1F30A} & sky", nil)
+        ]
+        for (markdown, first, url) in cases + cases.reversed() {
+            let tag = TagTranslation(namespace: .artist, key: "one", value: markdown)
+            XCTAssertEqual(tag.valuePlainText, first, markdown)
+            XCTAssertEqual(Array(tag.displayValue.utf8), Array((first ?? markdown).utf8), markdown)
+            XCTAssertEqual(tag.valueImageURL?.absoluteString, url, markdown)
+        }
+        let tag = TagTranslation(namespace: .parody, key: "", value: "text",
+                                 description: "A **b** c\n\n![x](\(image))![y](\(other))",
+                                 linksString: "[1](\(other))\n\n[2](\(image))")
+        XCTAssertEqual(tag.descriptionPlainText, "A  c")
+        XCTAssertEqual(tag.descriptionImageURLs.map(\.absoluteString), [image, other])
+        XCTAssertEqual(tag.links.map(\.absoluteString), [other, image])
+    }
+
+    func testTagLimitsAndEmojiScalars() throws {
+        let (books, _) = Self.taggedList(count: 8, vocabulary: 128, revision: 1, images: false)
+        var book = try XCTUnwrap(books.first)
+        for tags in [[], book.tags, books.flatMap(\.tags)] {
+            book.tags = tags
+            let all = tags.flatMap(\.contents)
+            for limit in [-1, 0, 1, 2, 3, 10, all.count, all.count + 1, Int.max] {
+                XCTAssertEqual(book.tagContents(maximum: limit), limit > 0 ? Array(all.prefix(limit)) : all)
+            }
+        }
+        for label in ["", "東京", "a\u{1F342}b", "1\u{FE0F}\u{20E3}", "cafe\u{301}", "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}"] {
+            let reference = label.unicodeScalars.filter { !$0.properties.isEmojiPresentation }.reduce("") { $0 + String($1) }
+            XCTAssertEqual(Array(label.emojisRipped.utf8), Array(reference.utf8))
+        }
+    }
+
+    #if !PERF_BASELINE
+    @MainActor
+    func testTagWidthsTrackFontAndEviction() {
+        var widths = GalleryThumbnailCell.TagWidths()
+        let labels = ["雨", "café", "cafe\u{301}", "sky", "海\u{1F30A}", String(repeating: "長", count: 48)]
+        for size in [11.0, 23.0, 11.0] {
+            let font = UIFont.boldSystemFont(ofSize: size)
+            for label in labels + labels + (0..<514).map(String.init) + labels {
+                let actual = widths.width(of: label, font: font)
+                // Core Text can return sub-micropoint differences on consecutive calls.
+                let expected = (label as NSString).size(withAttributes: [.font: font]).width
+                XCTAssertEqual(actual, expected, accuracy: 0.000001)
+                XCTAssertEqual(ceil(actual), ceil(expected))
+            }
+        }
+    }
+    #endif
+
+    func testLabelCacheHandlesConcurrentReplacementAndEviction() async {
+        let valid = await withTaskGroup(of: Bool.self) { group in
+            for worker in 0..<4 {
+                group.addTask {
+                    for step in 0..<700 {
+                        let i = (worker * 113 + step) % 611
+                        let text = "Title \(i) "
+                        let image = "https://example.com/\(i).jpg"
+                        let tag = TagTranslation(namespace: .group, key: "one", value: text + "![x](\(image))")
+                        guard tag.valueImageURL?.absoluteString == image, tag.displayValue == text else { return false }
+                    }
+                    return true
+                }
+            }
+            for await result in group where !result { return false }
+            return true
+        }
+        XCTAssertTrue(valid)
+    }
+
+    private static func taggedList(
+        count: Int, vocabulary: Int, revision: Int, images: Bool
+    ) -> ([Gallery], TagTranslator) {
+        let words = ["水彩", "晴れ **空**", "Blue &amp; jade", "銀河", "cafe\u{301}", "秋\u{1F342}", "海", "cloud"]
+        var translations = [String: TagTranslation]()
+        for i in 0..<vocabulary {
+            let key = "word \(i)"
+            var value = "\(words[i % words.count]) \(revision)-\(i)"
+            if images && i.isMultiple(of: 5) { value += " ![sample](https://example.com/\(i).png)" }
+            translations["artist" + key] = .init(namespace: .artist, key: key, value: value)
+        }
+        var books = [Gallery]()
+        for i in 0..<count {
+            let contents = (0..<(1 + i % 12)).map { j in
+                GalleryTag.Content(rawNamespace: "artist", text: "word \((i * 13 + j) % vocabulary)",
+                                   isVotedUp: false, isVotedDown: false, textColor: nil, backgroundColor: nil)
+            }
+            let tags = [GalleryTag(rawNamespace: "artist", contents: contents)]
+            books.append(Gallery(gid: String(8200000 + i), token: "fixture", title: "Vol. \(i) / 作品 \(i % 7)",
+                                 rating: 4, tags: tags, category: .manga, pageCount: 40, postedDate: .distantPast,
+                                 coverURL: nil, galleryURL: nil))
+        }
+        return (books, TagTranslator(translations: translations))
+    }
+
+    @MainActor
+    func testLayoutBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        var setting = Setting()
+        setting.listDisplayMode = .waterfall
+        setting.enablesTagsExtension = true
+        setting.translatesTags = true
+        setting.showsTagsInList = true
+        for (name, vocabulary, images) in [("shared", 96, false), ("images", 96, true), ("distinct", 4160, false)] {
+            setting.showsImagesInTags = images
+            var samples = [Double]()
+            var sums = [Int]()
+            for pass in 0...5 {
+                let (books, translator) = Self.taggedList(count: 320, vocabulary: vocabulary,
+                                                         revision: pass, images: images)
+                let start = CACurrentMediaTime()
+                var checksum = 0
+                for (index, book) in books.enumerated() {
+                    let height = GalleryThumbnailCell.informationHeight(
+                        gallery: book, setting: setting, availableWidth: CGFloat(108 + index % 7 * 22),
+                        translateAction: { translator.lookup(word: $0, returnOriginal: false) }
+                    )
+                    checksum += Int(height) * (index + 1)
+                }
+                if pass > 0 {
+                    samples.append((CACurrentMediaTime() - start) * 1000)
+                    sums.append(checksum)
+                }
+            }
+            XCTAssertTrue(sums.allSatisfy { $0 > 0 })
+            print("EH_PERF TagHeight \(name) n=320 median_ms=\(samples.sorted()[2]) checksum=\(sums.reduce(0, +))"
+                  + " samples_ms=\(samples)")
+        }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func collection(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView, list.bounds.height > 180, !list.visibleCells.isEmpty {
+                return list
+            }
+            for child in view.subviews {
+                if let list = collection(in: child) { return list }
+            }
+            return nil
+        }
+        // Only local text, no URL-bearing images in the hosted view.
+        setting.showsImagesInTags = false
+        for mode in [ListDisplayMode.waterfall, .detail] {
+            setting.listDisplayMode = mode
+            var mounting = [Double]()
+            var scrolling = [Double]()
+            for pass in 0...5 {
+                let (books, translator) = Self.taggedList(count: 180, vocabulary: 128,
+                                                         revision: 10 + pass, images: false)
+                let start = CACurrentMediaTime()
+                let host = UIHostingController(rootView: GenericList(
+                    galleries: books, setting: setting, translationRevision: translator.renderRevision,
+                    pageNumber: nil, loadingState: .idle, footerLoadingState: .idle,
+                    translateAction: { translator.lookup(word: $0, returnOriginal: false) }
+                ))
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                window.layoutIfNeeded()
+                while collection(in: host.view) == nil && CACurrentMediaTime() - start < 8 {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                let list = try XCTUnwrap(collection(in: host.view))
+                let ready = CACurrentMediaTime()
+                let count = (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) }
+                XCTAssertEqual(count, books.count)
+                XCTAssertTrue(list.indexPathsForVisibleItems.contains { $0.item == 0 })
+                let offsets = [1, 2, 3, 5, 3, 1, 0].map { CGFloat($0) * list.bounds.height }
+                let begin = CACurrentMediaTime()
+                var maxItem = 0
+                for offset in offsets {
+                    list.setContentOffset(CGPoint(x: 0, y: offset - list.adjustedContentInset.top), animated: false)
+                    list.layoutIfNeeded()
+                    maxItem = max(maxItem, list.indexPathsForVisibleItems.map(\.item).max() ?? 0)
+                }
+                let finish = CACurrentMediaTime()
+                XCTAssertGreaterThan(maxItem, 8)
+                XCTAssertTrue(list.indexPathsForVisibleItems.contains { $0.item == 0 })
+                if pass > 0 {
+                    mounting.append((ready - start) * 1000)
+                    scrolling.append((finish - begin) * 1000)
+                }
+                window.rootViewController = nil
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            for (action, samples) in [("mount", mounting), ("scroll", scrolling)] {
+                print("EH_PERF TagList \(mode) \(action) n=180 median_ms=\(samples.sorted()[2]) samples_ms=\(samples)")
+            }
         }
     }
 

@@ -62,9 +62,16 @@ struct Gallery: Identifiable, Codable, Equatable, Hashable {
         return .init(rawValue: rawValue)
     }
     func tagContents(maximum: Int) -> [GalleryTag.Content] {
-        let tagContents = tags.flatMap(\.contents)
-        guard maximum > 0 else { return tagContents }
-        return .init(tagContents.prefix(min(tagContents.count, maximum)))
+        if tags.count == 1, maximum <= 0 || maximum >= tags[0].contents.count {
+            return tags[0].contents
+        }
+        guard maximum > 0 else { return tags.flatMap(\.contents) }
+        var result = [GalleryTag.Content]()
+        for tag in tags {
+            result.append(contentsOf: tag.contents.prefix(maximum - result.count))
+            if result.count == maximum { break }
+        }
+        return result
     }
 
     var id: String { gid }

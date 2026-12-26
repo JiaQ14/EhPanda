@@ -24,7 +24,7 @@ struct QueryTag: Identifiable, Equatable {
         let term = SearchTerm(value)
         let category = term.namespace?.value ?? L10n.Localizable.Books.tags
         let key = (term.namespace?.rawValue ?? "") + term.text.lowercased()
-        let display = translations[key]?.cachedDisplayValue
+        let display = translations[key]?.displayValue
         let name = display.map { $0 + " · " + term.text } ?? term.text
         let sign = term.excluded ? L10n.Localizable.Beta.exclude + " · " : ""
         return sign + category + ": " + name + (term.exact ? " =" : "")
@@ -260,7 +260,7 @@ private struct PlainSuggestionCell: View {
     }
 
     private var displayValue: String {
-        let value = suggestion.tag.cachedDisplayValue
+        let value = suggestion.tag.displayValue
         return showsImages ? value : value.emojisRipped
     }
 
@@ -281,7 +281,7 @@ private struct PlainSuggestionCell: View {
                         Text(verbatim: displayValue)
                             .lineLimit(1)
 
-                        if let imageURL = suggestion.tag.valueImageURL, showsImages {
+                        if showsImages, let imageURL = suggestion.tag.valueImageURL {
                             KFImage(imageURL)
                                 .resizable()
                                 .scaledToFit()

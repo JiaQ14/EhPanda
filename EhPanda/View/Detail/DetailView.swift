@@ -900,7 +900,7 @@ private extension TagsSection {
                     } label: {
                         TagCloudCell(
                             text: translation?.displayValue ?? content.text,
-                            imageURL: translation?.valueImageURL,
+                            imageURL: showsImages ? translation?.valueImageURL : nil,
                             showsImages: showsImages,
                             font: .subheadline, padding: padding, textColor: .primary,
                             backgroundColor: backgroundColor

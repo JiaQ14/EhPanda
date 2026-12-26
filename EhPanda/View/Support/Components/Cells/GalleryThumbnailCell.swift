@@ -9,6 +9,31 @@ import Kingfisher
 struct GalleryThumbnailCell: View {
     static let statusInformationHeight: CGFloat = 68
 
+    // Only the unconstrained text width is reusable. Image presence, row
+    // wrapping and the available column width still belong to this layout.
+    struct TagWidths {
+        private var font: UIFont?
+        private var widths = [Data: CGFloat]()
+
+        mutating func width(of text: String, font: UIFont) -> CGFloat {
+            guard text.utf8.count <= 128 else {
+                return (text as NSString).size(withAttributes: [.font: font]).width
+            }
+            if self.font != font {
+                self.font = font
+                widths.removeAll(keepingCapacity: true)
+            }
+            let key = Data(text.utf8)
+            if let hit = widths[key] { return hit }
+            let width = (text as NSString).size(withAttributes: [.font: font]).width
+            if widths.count == 512 { widths.removeAll(keepingCapacity: true) }
+            widths[key] = width
+            return width
+        }
+    }
+
+    @MainActor private static var tagWidths = TagWidths()
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
@@ -88,7 +113,7 @@ struct GalleryThumbnailCell: View {
                     setting.showsImagesInTags && translation?.valueImageURL != nil ? tagFont.lineHeight + 2 : 0
                 let tagWidth = min(
                     contentWidth,
-                    ceil((text as NSString).size(withAttributes: [.font: tagFont]).width) + imageWidth + 8
+                    ceil(tagWidths.width(of: text, font: tagFont)) + imageWidth + 8
                 )
                 if rowWidth > 0, rowWidth + 4 + tagWidth > contentWidth {
                     rowCount += 1
@@ -152,7 +177,7 @@ struct GalleryThumbnailCell: View {
                     let translation = translateAction?(content.rawNamespace + content.text).1
                     TagCloudCell(
                         text: translation?.displayValue ?? content.text,
-                        imageURL: translation?.valueImageURL,
+                        imageURL: setting.showsImagesInTags ? translation?.valueImageURL : nil,
                         showsImages: setting.showsImagesInTags,
                         font: .caption2, padding: .init(top: 2, leading: 4, bottom: 2, trailing: 4),
                         textColor: content.backgroundColor != nil ? content.textColor ?? .secondary : .secondary,

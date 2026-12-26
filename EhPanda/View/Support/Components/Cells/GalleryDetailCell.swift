@@ -636,13 +636,13 @@ struct GalleryDetailCell: View {
                         .foregroundStyle(.secondary)
                 }
 
-                let tagContents = gallery.tagContents(maximum: setting.listTagsNumberMaximum)
-                if setting.showsTagsInList, !tagContents.isEmpty {
+                let tagContents = setting.showsTagsInList ? gallery.tagContents(maximum: setting.listTagsNumberMaximum) : []
+                if !tagContents.isEmpty {
                     TagCloudView(data: tagContents) { content in
                         let translation = translateAction?(content.rawNamespace + content.text).1
                         TagCloudCell(
                             text: translation?.displayValue ?? content.text,
-                            imageURL: translation?.valueImageURL,
+                            imageURL: setting.showsImagesInTags ? translation?.valueImageURL : nil,
                             showsImages: setting.showsImagesInTags,
                             font: .caption2, padding: .init(top: 2, leading: 4, bottom: 2, trailing: 4),
                             textColor: content.backgroundColor != nil ? content.textColor ?? .secondary : .secondary,
