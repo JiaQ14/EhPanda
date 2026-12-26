@@ -1,0 +1,58 @@
+# Run each version in its own database, on a freshly created disposable simulator.
+require 'json'
+require 'open3'
+require 'securerandom'
+
+sim = ENV.fetch('PERF_SIM')
+root = File.realpath(ENV.fetch('PERF_ROOT'))
+raise 'Use the build scratch directory' unless root.start_with?('/private/tmp/')
+devices = JSON.parse(IO.popen(['xcrun', 'simctl', 'list', 'devices', '--json'], &:read))
+device = devices['devices'].values.flatten.find { |d| d['udid'] == sim }
+abort 'Boot an isolated simulator named EhPanda Perf 181 Startup' unless device &&
+      device['name'] == 'EhPanda Perf 181 Startup' && device['state'] == 'Booted'
+revision = ARGV.fetch(0)
+raise 'Expected local build' unless /\A[0-9a-f]{8,40}\z/.match?(revision)
+runs = Integer(ARGV.fetch(1, '7'))
+raise 'Use 1 to 30 samples' unless (1..30).cover?(runs)
+bundle = 'dev.ehpanda'
+app = File.join(root, "dd-launch-#{revision}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
+raise 'Missing simulator build' unless File.file?(File.join(app, 'EhPanda'))
+raise 'Cannot install simulator build' unless system('xcrun', 'simctl', 'install', sim, app)
+
+def launch(sim, bundle, env)
+  output, status = Open3.capture2e(env, 'xcrun', 'simctl', 'launch', '--console', sim, bundle)
+  line = output.lines.find { |l| l.start_with?('EH_LAUNCH ', 'EH_SEED ') }
+  unless status.success? && line
+    warn output.lines.grep(/EH_FAILED|error:|Fatal error|Precondition failed|Exception|terminated|Signal/).last(10)
+    abort "Launch failed: #{status}"
+  end
+  line.strip
+end
+
+%w[small large].each do |profile|
+  env = { 'SIMCTL_CHILD_EH_CASE' => SecureRandom.uuid, 'SIMCTL_CHILD_EH_PROFILE' => profile }
+  puts launch(sim, bundle, env.merge('SIMCTL_CHILD_EH_SEED' => '1'))
+  rows = []
+  (0..runs).each do |index|
+    line = launch(sim, bundle, env)
+    data = JSON.parse(line.split(' ', 2).last)
+    expected = %w[app init delegate dbStart db reading scene cleanupStart clean settings shelf firstTick frame peakMiB maxGap]
+    raise "Missing stages #{expected - data.keys}" unless (expected - data.keys).empty?
+    raise 'Unexpected event order' unless 0 < data['app'] && data['app'] <= data['delegate'] &&
+          data['reading'] >= data['db'] && data['shelf'] >= data['reading'] &&
+          data['frame'] >= [data['settings'], data['shelf']].max
+    data['prepareMs'] = data['reading'] - data['db']
+    data['cleanupMs'] = data['clean'] - data['cleanupStart']
+    data['readyMs'] = [data['settings'], data['shelf']].max
+    data['afterInitMs'] = data['frame'] - data['app']
+    data.transform_values! { |value| value.round(3) }
+    puts "EH_RAW #{revision} #{profile} #{index} #{data.to_json}"
+    $stdout.flush
+    rows << data unless index.zero?
+  end
+  median = rows.first.keys.map do |key|
+    sorted = rows.map { |r| r[key] }.sort
+    [key, ((sorted[(runs - 1) / 2] + sorted[runs / 2]) / 2.0).round(3)]
+  end.to_h
+  puts "EH_SUMMARY #{revision} #{profile} #{median.to_json}"
+end
