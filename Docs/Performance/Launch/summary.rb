@@ -44,6 +44,11 @@ samples = CSV.read(source, headers: true).map do |row|
     raise 'Invalid download fixture' unless fields.values_at('localCount', 'localPages') ==
       (fields['size'] == 'large' ? [256, 48] : [16, 8]) &&
       fields['localUpdates'] >= 1 && fields['indexBytes'] > 0 && fields['rescans'] >= 0
+    if fields['series'] == 'upgrade' || fields['diskSchema'] == 2
+      upgrading = fields['series'] == 'upgrade' && fields['i'].zero?
+      raise 'Unexpected index reuse' unless fields['diskSchema'] == 2 &&
+        fields['rescans'] == (upgrading ? fields['localCount'] : 0)
+    end
   end
   raise 'Invalid display marks' unless fields.fetch('readyMs') == [fields['shelf'], fields['settings']].max &&
                                       fields['frame'] >= fields['readyMs']
