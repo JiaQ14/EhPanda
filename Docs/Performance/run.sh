@@ -47,6 +47,7 @@ if [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testLayoutBenchmark")
         elif [[ $name == PerfReadingTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testDatabaseReadingBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testMetadataBenchmark")
         fi
     done
 else

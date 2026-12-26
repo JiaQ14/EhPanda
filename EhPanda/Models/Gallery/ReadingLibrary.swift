@@ -5,6 +5,7 @@
 
 import CoreData
 import Observation
+import os
 
 enum ReadingStatus: String, CaseIterable {
     case unread, reading, finished
@@ -67,6 +68,8 @@ final class ReadingLibrary {
     private(set) var saveFailed = false
     private let file: URL?
     private let writer = DispatchQueue(label: "dev.ehpanda.reading-metadata", qos: .utility)
+    private typealias PendingWrite = OSAllocatedUnfairLock<[String: ReadingRecord]?>
+    @ObservationIgnored private var pendingWrite: PendingWrite?
     private var canSave = false
     @ObservationIgnored private var readers = [String: UUID]()
 
@@ -108,10 +111,13 @@ final class ReadingLibrary {
     func prepare(context: NSManagedObjectContext, reset: Bool = false) async {
         ready = false
         canSave = false
+        pendingWrite = nil
+        async let positions = context.perform { try Self.loadPositions(context: context) }
         let metadata = await readMetadata(reset: reset)
         do {
+            let pages = try await positions
             records = try await context.perform {
-                try Self.loadRecords(context: context, metadata: metadata)
+                try Self.loadRecords(context: context, pages: pages, metadata: metadata)
             }
             canSave = metadata != nil
             saveFailed = !canSave
@@ -130,7 +136,8 @@ final class ReadingLibrary {
     private func readMetadata(reset: Bool) async -> Metadata? {
         guard let file else { return nil }
         return await withCheckedContinuation { continuation in
-            writer.async {
+            // Preparing the app waits for this read. Keep routine saves at utility QoS.
+            writer.async(qos: .userInitiated, flags: .enforceQoS) {
                 do {
                     if reset || !FileManager.default.fileExists(atPath: file.path) {
                         continuation.resume(returning: [:])
@@ -146,9 +153,7 @@ final class ReadingLibrary {
         }
     }
 
-    private nonisolated static func loadRecords(
-        context: NSManagedObjectContext, metadata: Metadata?
-    ) throws -> [String: ReadingRecord] {
+    private nonisolated static func loadPositions(context: NSManagedObjectContext) throws -> [String: Int] {
         let pages = NSFetchRequest<NSDictionary>(entityName: "GalleryStateMO")
         pages.resultType = .dictionaryResultType
         pages.propertiesToFetch = ["gid", "readingProgress"]
@@ -159,17 +164,40 @@ final class ReadingLibrary {
                 positions[id] = page
             }
         }
+        return positions
+    }
+
+    private nonisolated static func loadRecords(
+        context: NSManagedObjectContext, pages: [String: Int], metadata: Metadata?
+    ) throws -> [String: ReadingRecord] {
+        // If the file could not be decoded, don't infer recents from browsing history.
+        guard let metadata else { return merge(pages: pages, history: [:], metadata: [:]) }
+        let missing = pages.keys.filter { metadata[$0] == nil }
+        guard !missing.isEmpty else { return merge(pages: pages, history: [:], metadata: metadata) }
+
+        let dates = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
+        dates.resultType = .dictionaryResultType
+        dates.propertiesToFetch = ["gid", "lastOpenDate"]
+        dates.predicate = NSPredicate(format: "lastOpenDate != nil")
         var history = [String: Date]()
-        if let metadata, positions.keys.contains(where: { metadata[$0] == nil }) {
-            let dates = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
-            dates.resultType = .dictionaryResultType
-            dates.propertiesToFetch = ["gid", "lastOpenDate"]
-            dates.predicate = NSPredicate(format: "lastOpenDate != nil")
+        func collectDates() throws {
             for row in try context.fetch(dates) {
                 if let id = row["gid"] as? String { history[id] = row["lastOpenDate"] as? Date }
             }
         }
-        return merge(pages: positions, history: history, metadata: metadata ?? [:])
+        // One old progress entry should not materialize a whole library. Conversely,
+        // with a mostly empty history, prefer one small fetch over many IN batches.
+        let batch = 256
+        if missing.count > batch, try context.count(for: dates) <= missing.count * 2 {
+            try collectDates()
+        } else {
+            for start in stride(from: 0, to: missing.count, by: batch) {
+                let ids = Array(missing[start...].prefix(batch))
+                dates.predicate = NSPredicate(format: "gid IN %@ AND lastOpenDate != nil", ids)
+                try collectDates()
+            }
+        }
+        return merge(pages: pages, history: history, metadata: metadata)
     }
 
     func record(_ id: String) -> ReadingRecord {
@@ -352,7 +380,21 @@ final class ReadingLibrary {
     private func persist() {
         guard canSave, let file else { return }
         let snapshot = records
+        // A queued full snapshot subsumes earlier changes. Once claimed by the
+        // writer it is immutable, so a concurrent update queues a new write.
+        if let pendingWrite, pendingWrite.withLock({ slot in
+            guard slot != nil else { return false }
+            slot = snapshot
+            return true
+        }) { return }
+        let pending = PendingWrite(initialState: snapshot)
+        pendingWrite = pending
         writer.async {
+            let snapshot = pending.withLock { slot in
+                defer { slot = nil }
+                return slot
+            }
+            guard let snapshot else { return }
             do {
                 try FileManager.default.createDirectory(
                     at: file.deletingLastPathComponent(), withIntermediateDirectories: true

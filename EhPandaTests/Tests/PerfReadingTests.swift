@@ -297,6 +297,181 @@ final class PerfReadingTests: XCTestCase {
         }
     }
 
+    @MainActor func testMetadataReadBarriersAndReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("metadata.json")
+        let model = try NSManagedObjectModel.managedObjectModel(forResource: CoreDataMigrationVersion.current().rawValue)
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        let store = try coordinator.addPersistentStore(
+            ofType: NSSQLiteStoreType, configurationName: nil, at: directory.appendingPathComponent("Books.sqlite")
+        )
+        defer { try? coordinator.remove(store) }
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        try await context.perform {
+            for index in 0..<801 {
+                let id = String(index + 1000)
+                let state = NSEntityDescription.insertNewObject(forEntityName: "GalleryStateMO", into: context)
+                state.setValue(id, forKey: "gid")
+                state.setValue(index == 0 ? 0 : 17, forKey: "readingProgress")
+                if index == 1 { continue }
+                let row = NSEntityDescription.insertNewObject(forEntityName: "GalleryMO", into: context)
+                row.setValue(id, forKey: "gid")
+                if index > 2 {
+                    row.setValue(Date(timeIntervalSinceReferenceDate: Double(index)), forKey: "lastOpenDate")
+                }
+            }
+            try context.save()
+            context.reset()
+        }
+        let original: ReadingLibrary.Metadata = [
+            "1003": .init(hidden: true, bookmarks: [6]),
+            "1004": .init(lastRead: .distantPast, bookmarks: [5]),
+            "9000": .init(bookmarks: [19])
+        ]
+        try JSONEncoder().encode(original).write(to: file)
+        let library = ReadingLibrary(file: file)
+        await library.prepare(context: context)
+        XCTAssertTrue(library.ready)
+        XCTAssertFalse(library.saveFailed)
+        XCTAssertEqual(library.records.count, 801)
+        XCTAssertNil(library.records["1000"])
+        for id in ["1001", "1002"] {
+            XCTAssertEqual(library.record(id), .init(page: 17, metadata: .init(hidden: true)))
+        }
+        for (id, value) in original { XCTAssertEqual(library.record(id).metadata, value) }
+        for index in 5..<801 {
+            XCTAssertEqual(library.record(String(1000 + index)).metadata,
+                           .init(lastRead: Date(timeIntervalSinceReferenceDate: Double(index))))
+        }
+
+        for page in 1...48 { library.toggleBookmark("1200", page: page, total: 60) }
+        library.clearRecents()
+        for page in 1...24 { library.toggleBookmark("1200", page: page, total: 60) }
+        library.hide(["1003", "1800"])
+        let expected = library.records
+        await library.prepare(context: context)
+        XCTAssertFalse(library.saveFailed)
+        XCTAssertEqual(library.records, expected)
+        XCTAssertEqual(library.record("1200").metadata.bookmarks, Set(25...48))
+        XCTAssertTrue(library.records.values.allSatisfy { $0.metadata.hidden && $0.metadata.lastRead == nil })
+        XCTAssertEqual(try JSONDecoder().decode(ReadingLibrary.Metadata.self, from: Data(contentsOf: file)),
+                       expected.mapValues(\.metadata))
+
+        library.toggleBookmark("1200", page: 2, total: 60)
+        await library.prepare(context: context, reset: true)
+        await library.prepare(context: context)
+        XCTAssertEqual(library.records.count, 800)
+        XCTAssertTrue(library.records.values.allSatisfy { $0.metadata.bookmarks.isEmpty })
+        XCTAssertFalse(library.record("1200").metadata.hidden)
+        XCTAssertTrue(library.record("1001").metadata.hidden)
+        let damaged = Data("invalid".utf8)
+        try damaged.write(to: file)
+        await library.prepare(context: context)
+        XCTAssertTrue(library.saveFailed)
+        XCTAssertTrue(library.records.values.allSatisfy { $0.metadata.hidden && $0.metadata.lastRead == nil })
+        library.toggleBookmark("1200", page: 9, total: 60)
+        await library.prepare(context: context)
+        XCTAssertTrue(library.saveFailed)
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
+    }
+
+    @MainActor func testMetadataBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("metadata.json")
+        let model = try NSManagedObjectModel.managedObjectModel(forResource: CoreDataMigrationVersion.current().rawValue)
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        let store = try coordinator.addPersistentStore(
+            ofType: NSSQLiteStoreType, configurationName: nil, at: directory.appendingPathComponent("Books.sqlite")
+        )
+        defer { try? coordinator.remove(store) }
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        let count = 2048
+        let history = 32768
+        try await context.perform {
+            for index in 0..<history {
+                let id = String(8_000_000 + index)
+                let row = NSEntityDescription.insertNewObject(forEntityName: "GalleryMO", into: context)
+                row.setValue(id, forKey: "gid")
+                row.setValue(Date(timeIntervalSinceReferenceDate: Double(index)), forKey: "lastOpenDate")
+                if index < count {
+                    let state = NSEntityDescription.insertNewObject(forEntityName: "GalleryStateMO", into: context)
+                    state.setValue(id, forKey: "gid")
+                    state.setValue(1 + index % 67, forKey: "readingProgress")
+                }
+                if (index + 1).isMultiple(of: 2048) {
+                    try context.save()
+                    context.reset()
+                }
+            }
+        }
+        let toggles = 32
+        let modes = [("complete", 0), ("oneMissing", 1), ("manyMissing", 513), ("legacy", count),
+                     ("singleWrite", 0), ("burst", 0)]
+        for (name, missing) in modes {
+            var seed = ReadingLibrary.Metadata()
+            var expected = [String: ReadingRecord]()
+            let edits = name == "burst" ? toggles : (name == "singleWrite" ? 1 : 0)
+            for index in 0..<count {
+                let id = String(8_000_000 + index)
+                let date = Date(timeIntervalSinceReferenceDate: Double(index))
+                var detail = ReadingRecord.Metadata(lastRead: date)
+                if index >= missing {
+                    detail.hidden = index.isMultiple(of: 7)
+                    detail.bookmarks = [120, 121]
+                    detail.lastRead = date.addingTimeInterval(0.25)
+                    seed[id] = detail
+                }
+                if index < edits { detail.bookmarks.insert(index + 1) }
+                expected[id] = .init(page: 1 + index % 67, metadata: detail)
+            }
+            let original = try JSONEncoder().encode(seed)
+            var first = [Double]()
+            var total = [Double]()
+            var checksum = 0
+            for pass in 0...5 {
+                try original.write(to: file, options: .atomic)
+                let library = ReadingLibrary(file: file)
+                if edits > 0 { await library.prepare(context: context) }
+                let start = CFAbsoluteTimeGetCurrent()
+                if edits > 0 {
+                    for index in 0..<edits {
+                        library.toggleBookmark(String(8_000_000 + index), page: index + 1, total: 150)
+                    }
+                } else {
+                    await library.prepare(context: context)
+                }
+                let ready = CFAbsoluteTimeGetCurrent()
+                XCTAssertTrue(library.ready)
+                XCTAssertFalse(library.saveFailed)
+                // A second prepare is a read barrier behind all previously queued writes.
+                await library.prepare(context: context)
+                let end = CFAbsoluteTimeGetCurrent()
+                if pass > 0 {
+                    first.append((ready - start) * 1000)
+                    total.append((end - start) * 1000)
+                }
+                XCTAssertFalse(library.saveFailed)
+                XCTAssertTrue(library.records == expected)
+                let stored = try JSONDecoder().decode(ReadingLibrary.Metadata.self, from: Data(contentsOf: file))
+                XCTAssertTrue(stored == expected.mapValues(\.metadata))
+                checksum = library.records.values.reduce(0) {
+                    $0 + $1.page + $1.metadata.bookmarks.reduce(0, +) + ($1.metadata.hidden ? 1 : 0)
+                }
+            }
+            for (phase, samples) in [("first", first), ("throughReload", total)] {
+                print("EH_PERF Metadata \(name) \(phase) n=\(count) history=\(history)"
+                      + " median_ms=\(samples.sorted()[2]) samples_ms=\(samples) checksum=\(checksum)")
+            }
+        }
+    }
+
     @MainActor func testBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         let ids = (0..<16_384).map { String(8_000_000 + $0) }
