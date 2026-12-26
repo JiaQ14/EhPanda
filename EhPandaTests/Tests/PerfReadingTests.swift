@@ -679,7 +679,9 @@ final class PerfReadingTests: XCTestCase {
                     let before = log.evaluations
                     let start = CACurrentMediaTime()
                     for step in 0..<steps {
-                        let page = 3 + step % 2
+                        // Alternate 1% and 2%; adjacent page numbers can round
+                        // to the same displayed percentage.
+                        let page = step.isMultiple(of: 2) ? 2 : 4
                         if mode == "all" {
                             for id in ids { library.visit(id, page: page, total: 200, owner: owner) }
                             host.view.setNeedsLayout()
