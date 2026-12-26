@@ -110,6 +110,14 @@ final class PerfShelfTests: XCTestCase {
 
     #if targetEnvironment(simulator)
     @MainActor func testHomeReplacesRenderedCoverAtTheSameURL() async throws {
+        try await verifyReplacement(showAll: false)
+    }
+
+    @MainActor func testAllDownloadsReplacesRenderedCoverAtTheSameURL() async throws {
+        try await verifyReplacement(showAll: true)
+    }
+
+    @MainActor private func verifyReplacement(showAll: Bool) async throws {
         let scene = try await performanceWindowScene()
         let previous = scene.keyWindow
         let window = UIWindow(windowScene: scene)
@@ -137,7 +145,10 @@ final class PerfShelfTests: XCTestCase {
         state.items = items
         let cache = Store(initialState: state) { CacheReducer() }
         let home = Store(initialState: HomeReducer.State()) {
-            Reduce<HomeReducer.State, HomeReducer.Action> { _, _ in .none }
+            Reduce<HomeReducer.State, HomeReducer.Action> { state, action in
+                if case .setNavigation(let route) = action { state.route = route }
+                return .none
+            }
         }
         let menu = GalleryContextMenuConfiguration.standard(
             user: .init(), setting: .init(), blurRadius: 0, tagTranslator: .init()
@@ -149,6 +160,11 @@ final class PerfShelfTests: XCTestCase {
         window.rootViewController = host
         window.makeKeyAndVisible()
         window.layoutIfNeeded()
+
+        func hasStrip(_ view: UIView) -> Bool {
+            if let scroll = view as? UIScrollView, scroll.contentSize.width >= 12 * 116 { return true }
+            return view.subviews.contains { hasStrip($0) }
+        }
 
         // Downsample the visible window to count solid-color regions without
         // assuming a specific safe area, title height, scale or simulator size.
@@ -188,12 +204,30 @@ final class PerfShelfTests: XCTestCase {
         }
         let red = try await visible(red: true)
         XCTAssertTrue(red)
+        XCTAssertTrue(hasStrip(host.view))
+        if showAll {
+            home.send(.setNavigation(.section(.downloads)))
+            try await Task.sleep(for: .milliseconds(900))
+            XCTAssertEqual(home.route, .section(.downloads))
+            XCTAssertFalse(hasStrip(host.view))
+            let gridRed = try await visible(red: true)
+            XCTAssertTrue(gridRed)
+        }
         try write(UIColor(red: 0, green: 0, blue: 1, alpha: 1))
         cache.send(.itemsUpdated(items))
         host.view.setNeedsLayout()
         host.view.layoutIfNeeded()
         let blue = try await visible(red: false)
         XCTAssertTrue(blue)
+        XCTAssertEqual(hasStrip(host.view), !showAll)
+
+        // A refresh can change another download at the same time.
+        try write(UIColor(red: 1, green: 0, blue: 0, alpha: 1))
+        var changed = items
+        changed[0].byteCount += 1
+        cache.send(.itemsUpdated(changed))
+        let restored = try await visible(red: true)
+        XCTAssertTrue(restored)
     }
 
     @MainActor func testShelfSnapshotBenchmark() throws {

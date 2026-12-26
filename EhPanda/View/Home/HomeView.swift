@@ -113,14 +113,14 @@ struct HomeView: View {
             let galleries = recent
             if !galleries.isEmpty {
                 let local = HomeDownloads.localBooks(in: cache?.items ?? [], matching: galleries)
-                HomeShelf(section: section, galleries: galleries, downloads: local, showAll: all, open: read,
-                          shelfRevision: local.isEmpty ? 0 : cache?.shelfRevision ?? 0)
+                let _ = local.isEmpty ? nil : cache?.shelfRevision
+                HomeShelf(section: section, galleries: galleries, downloads: local, showAll: all, open: read)
             }
         case .downloads:
             let books = downloads(preview: true)
             if !books.galleries.isEmpty {
-                HomeShelf(section: section, galleries: books.galleries, downloads: books.byID, showAll: all, open: read,
-                          shelfRevision: cache?.shelfRevision ?? 0)
+                let _ = cache?.shelfRevision
+                HomeShelf(section: section, galleries: books.galleries, downloads: books.byID, showAll: all, open: read)
             }
         case .pinned:
             if !pinned.isEmpty {
@@ -240,10 +240,10 @@ private extension HomeView {
             switch section {
             case .resume:
                 ShelfGrid(section: section, downloadsList: [],
-                          downloads: HomeDownloads.localBooks(in: cache?.items ?? []), open: read)
+                          downloads: HomeDownloads.localBooks(in: cache?.items ?? []), open: read, cache: cache)
             case .downloads:
                 let books = downloads(preview: false)
-                ShelfGrid(section: section, downloadsList: books.galleries, downloads: books.byID, open: read)
+                ShelfGrid(section: section, downloadsList: books.galleries, downloads: books.byID, open: read, cache: cache)
             case .pinned:
                 let grouped = pinnedBooks
                 ScrollView {

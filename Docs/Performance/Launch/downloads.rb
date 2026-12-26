@@ -46,10 +46,9 @@ SWIFT
 inject('View/Home/HomeView.swift', 'precondition(layout.visible == [.resume])',
        'precondition(layout.visible == [.resume, .downloads])')
 shelves = 'View/Home/HomeShelves.swift'
-inject(shelves, 'let books = Self.visibleBooks(galleries)', <<~'SWIFT'.strip)
-  LaunchProbe.shared.shelfPass(section == .downloads)
-  let books = Self.visibleBooks(galleries)
-SWIFT
+anchor = 'return SubSection(title: section.title, showAllAction: showAll) {'
+anchor = 'let books = Self.visibleBooks(galleries)' unless File.read(shelves).include?(anchor)
+inject(shelves, anchor, "LaunchProbe.shared.shelfPass(section == .downloads)\n        #{anchor}")
 inject(shelves, 'VStack(alignment: .leading, spacing: 7) {', <<~'SWIFT'.strip)
   let _ = LaunchProbe.shared.cardPass(!progress)
   VStack(alignment: .leading, spacing: 7) {

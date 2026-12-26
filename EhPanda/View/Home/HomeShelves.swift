@@ -5,6 +5,7 @@
 
 import SwiftUI
 import Kingfisher
+import ComposableArchitecture
 
 enum HomeSectionType: String, CaseIterable, Identifiable {
     case resume, downloads, pinned, popular, frontpage, toplists
@@ -197,11 +198,24 @@ struct PinnedGroupPreview {
 
 struct HomeShelf: View {
     let section: HomeSectionType
-    let galleries: [Gallery]
-    let downloads: [String: GalleryCacheItem]
-    let showAll: () -> Void
-    let open: (Gallery) -> Void
-    var shelfRevision = 0
+    private let books: GalleryListSnapshot
+    private let covers: [String: GalleryCacheItem.CoverFile.Snapshot]
+    private let localIDs: Set<String>
+    private let showAll: () -> Void
+    private let open: (Gallery) -> Void
+
+    // The parent observes file refreshes. Pass their visible result, not a
+    // changing generation or the full page maps, to the row and its buttons.
+    init(section: HomeSectionType, galleries: [Gallery], downloads: [String: GalleryCacheItem],
+         showAll: @escaping () -> Void, open: @escaping (Gallery) -> Void) {
+        self.section = section
+        let visible = Self.visibleBooks(galleries)
+        books = GalleryListSnapshot(visible)
+        covers = Self.coverSnapshots(for: visible, downloads: downloads)
+        localIDs = Set(visible.lazy.map(\.id).filter { downloads[$0]?.coverFileName != nil })
+        self.showAll = showAll
+        self.open = open
+    }
 
     static func visibleBooks(_ galleries: [Gallery]) -> [Gallery] {
         var seen = Set<String>()
@@ -225,17 +239,15 @@ struct HomeShelf: View {
     }
 
     var body: some View {
-        let books = Self.visibleBooks(galleries)
-        let covers = Self.coverSnapshots(for: books, downloads: downloads)
         return SubSection(title: section.title, showAllAction: showAll) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: GalleryStyle.spacing) {
-                    ForEach(GalleryListSnapshot(books)) { entry in
+                    ForEach(books) { entry in
                         let gallery = entry.gallery
                         Button { open(gallery) } label: {
                             ShelfBook(
                                 gallery: gallery, cover: covers[gallery.id],
-                                memoryOnly: downloads[gallery.id]?.coverFileName != nil, progress: section == .resume
+                                memoryOnly: localIDs.contains(gallery.id), progress: section == .resume
                             )
                             .equatable()
                             .frame(width: 116)
@@ -385,6 +397,20 @@ struct LocalShelfView: View {
     }
 }
 
+// Navigation destinations can retain the same value when the download
+// manifest is unchanged. Only mounted local labels need to recheck the file.
+private struct GridShelfBook: View {
+    let gallery: Gallery
+    let local: GalleryCacheItem?
+    let progress: Bool
+    let cache: StoreOf<CacheReducer>?
+
+    var body: some View {
+        let _ = local?.coverFileName == nil ? nil : cache?.shelfRevision
+        ShelfBook(gallery: gallery, local: local, progress: progress).equatable()
+    }
+}
+
 struct ShelfGrid: View {
     let section: HomeSectionType
     let downloadsList: [Gallery]
@@ -397,10 +423,10 @@ struct ShelfGrid: View {
     let open: (Gallery) -> Void
     var title: String?
     var library: ReadingLibrary = .shared
+    var cache: StoreOf<CacheReducer>?
 
     private func book(_ gallery: Gallery) -> some View {
-        ShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume)
-            .equatable()
+        GridShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume, cache: cache)
     }
 
     var body: some View {
