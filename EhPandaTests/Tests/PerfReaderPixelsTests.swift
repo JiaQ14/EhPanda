@@ -250,7 +250,7 @@ final class PerfReaderCollectionTests: XCTestCase {
                               originalImageURL: nil, loadingState: .idle, enablesLiveText: false,
                               revision: session.reload)
         }
-        let reader = ReadingCollectionView(
+        var reader = ReadingCollectionView(
             pageIndex: .init(get: { session.index }, set: { session.index = $0 }),
             pages: layout.starts, axis: vertical ? .vertical : .horizontal, isRightToLeft: reversed,
             spacing: 4, topInset: 0, isDualPage: dual, isDatabaseLoading: false, isScrollEnabled: true,
@@ -265,6 +265,9 @@ final class PerfReaderCollectionTests: XCTestCase {
             loadFailedAction: { page, _ in session.failed.insert(page) },
             copyImageAction: { _ in }, saveImageAction: { _ in }, shareImageAction: { _ in }
         )
+        #if !PERF_BASELINE
+        reader.preparesLocalPages = warmNext != false
+        #endif
         let host = UIHostingController(rootView: reader.frame(width: 322, height: dual ? 210 : 410))
         window.rootViewController = host
         defer { window.rootViewController = nil }
@@ -282,7 +285,6 @@ final class PerfReaderCollectionTests: XCTestCase {
         var hits = 0
         var steps = 0.0
         var jumps = 0.0
-        var speculativeLoads = 0
         let targets = Array(0...8) + [layout.starts.count / 2, layout.starts.count - 1]
         func processor(_ page: Int) -> ReaderImageProcessor {
             let width = collection.bounds.width / (dual ? 2 : 1)
@@ -326,11 +328,18 @@ final class PerfReaderCollectionTests: XCTestCase {
                 sync += (CACurrentMediaTime() - before) * 1000
             }
             let initialOffset = collection.contentOffset.y
+            let initialFrame = vertical ? collection.layoutAttributesForItem(at: path)?.frame : nil
             let deadline = before + 3
             while !session.loaded.isSuperset(of: first...last)
                     || !displayed(path, slots: last - first + 1) {
                 guard session.failed.isEmpty, CACurrentMediaTime() < deadline else {
-                    return try XCTUnwrap(nil, "Expected \(first)...\(last), got \(session.loaded), failed \(session.failed)")
+                    let frame = collection.layoutAttributesForItem(at: path)?.frame
+                    let slots = collection.cellForItem(at: path)?.contentView.subviews.compactMap { $0 as? ReadingImageSlotView }
+                    let state = slots?.map { [$0.bounds.width, $0.imageLoadRequestGate.activeRequestID == nil ? 0 : 1] }
+                    return try XCTUnwrap(nil, "Expected \(first)...\(last), got \(session.loaded), failed \(session.failed), "
+                        + "initial y \(initialOffset), current y \(collection.contentOffset.y), "
+                        + "frame \(String(describing: frame)), visible \(collection.indexPathsForVisibleItems), "
+                        + "slot widths and requests \(String(describing: state))")
                 }
                 try await Task.sleep(for: .microseconds(250))
             }
@@ -361,7 +370,8 @@ final class PerfReaderCollectionTests: XCTestCase {
                         let height = collection.bounds.width * CGFloat(raw.height) / CGFloat(raw.width)
                         XCTAssertEqual(cell.frame.height, height, accuracy: 1)
                         XCTAssertEqual(cell.frame.minY - collection.contentOffset.y, 0, accuracy: 1,
-                                       "Page \(page), initial y \(initialOffset), current y \(collection.contentOffset.y), "
+                                       "Page \(page), initial y \(initialOffset), initial frame \(String(describing: initialFrame)), "
+                                       + "current y \(collection.contentOffset.y), "
                                        + "frame \(cell.frame), visible \(collection.indexPathsForVisibleItems)")
                     }
                 } else {
@@ -402,25 +412,9 @@ final class PerfReaderCollectionTests: XCTestCase {
                 collection.layoutIfNeeded()
             }
             layoutTime += (CACurrentMediaTime() - refresh) * 1000
-            if let warmNext, logical != targets.last {
-                // Diagnostic only: simulate time spent reading. Do not inform the
-                // collection, mark pages as viewed, or use knowledge of the next jump.
-                try await Task.sleep(for: .milliseconds(60))
-                if warmNext {
-                    let next = layout.starts[logical + 1]
-                    for page in next...layout.last(next) where !cached(page) {
-                        let url = pages[page % pages.count]
-                        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
-                        speculativeLoads += 1
-                        KingfisherManager.shared.retrieveImage(
-                            with: url, options: [.processor(processor(page)), .cacheMemoryOnly,
-                                                 .cacheSerializer(ReaderImageCacheSerializer()), .backgroundDecode]
-                        ) { result in
-                            if case .failure(let error) = result { XCTFail("Local preheat failed: \(error)") }
-                        }
-                    }
-                }
-                try await Task.sleep(for: .milliseconds(80))
+            if warmNext != nil, logical != targets.last {
+                // Both arms get identical reading time. Only the production coordinator can warm the cache.
+                try await Task.sleep(for: .milliseconds(140))
             }
         }
         XCTAssertTrue(session.failed.isEmpty)
@@ -431,7 +425,7 @@ final class PerfReaderCollectionTests: XCTestCase {
             result["steps8"] = steps
             result["jumps2"] = jumps
             print("EH_PERF ReaderWarmCounts dual=\(dual) vertical=\(vertical) warm=\(warmNext == true)"
-                  + " hits=\(hits) requests=\(speculativeLoads)")
+                  + " hits=\(hits)")
         } else if large {
             let begin = CACurrentMediaTime()
             for _ in 0..<24 {
@@ -451,6 +445,55 @@ final class PerfReaderCollectionTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testLocalLookaheadUsesOnlyVersionedMemoryPixels() async throws {
+        try await fixture { _, files in
+            let url = files[0]
+            let size = CGSize(width: 340, height: 480)
+            var model = ReadingImageModel(index: 1, imageURL: url, originalImageURL: nil,
+                                          loadingState: .idle, enablesLiveText: false)
+            let cache = KingfisherManager.shared.cache
+            func cached(_ processor: ReaderImageProcessor) -> UIImage? {
+                cache.retrieveImageInMemoryCache(forKey: url.cacheKey, options: [.processor(processor)])
+            }
+            let unversioned = model.processor(for: url, targetPixelSize: size)
+            await ReaderLocalLookahead.shared.prepare(url, processor: unversioned)
+            XCTAssertNil(cached(unversioned))
+            model.revision = UUID()
+            let oversized = model.processor(for: url, targetPixelSize: CGSize(width: 3000, height: 4500))
+            await ReaderLocalLookahead.shared.prepare(url, processor: oversized)
+            XCTAssertNil(cached(oversized))
+            let first = model.processor(for: url, targetPixelSize: size)
+            await ReaderLocalLookahead.shared.prepare(url, processor: first)
+            XCTAssertEqual(cached(first)?.cgImage?.width, 140)
+            XCTAssertEqual(cache.imageCachedType(forKey: url.cacheKey, processorIdentifier: first.identifier), .memory)
+            model.crop = .standard
+            XCTAssertNil(cached(model.processor(for: url, targetPixelSize: size)))
+            model.crop = .off
+            model.revision = UUID()
+            let replacement = model.processor(for: url, targetPixelSize: size)
+            XCTAssertNil(cached(replacement))
+            try Data(contentsOf: files[1]).write(to: url, options: .atomic)
+            await ReaderLocalLookahead.shared.prepare(url, processor: replacement)
+            XCTAssertEqual(cached(replacement)?.cgImage?.width, 141)
+            model.revision = UUID()
+            let cancelled = model.processor(for: url, targetPixelSize: size)
+            let task = Task { @MainActor in
+                await ReaderLocalLookahead.shared.prepare(url, processor: cancelled)
+            }
+            task.cancel()
+            await task.value
+            XCTAssertNil(cached(cancelled))
+            try Data().write(to: url, options: .atomic)
+            await ReaderLocalLookahead.shared.prepare(url, processor: cancelled)
+            XCTAssertNil(cached(cancelled))
+            let link = url.appendingPathExtension("link")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: files[2])
+            let linked = model.processor(for: link, targetPixelSize: size)
+            await ReaderLocalLookahead.shared.prepare(link, processor: linked)
+            XCTAssertNil(cache.retrieveImageInMemoryCache(forKey: link.cacheKey, options: [.processor(linked)]))
+        }
+    }
+
     @MainActor func testMemoryHitDoesNotFinishWhileConfiguringCell() async throws {
         try await fixture { _, files in
             let slot = ReadingImageSlotView(frame: CGRect(x: 0, y: 0, width: 322, height: 410))
@@ -564,6 +607,7 @@ final class PerfReaderCollectionTests: XCTestCase {
         }
     }
 
+    #if !PERF_BASELINE
     @MainActor func testPacedPageBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         try await largePages { window, files in
@@ -590,6 +634,18 @@ final class PerfReaderCollectionTests: XCTestCase {
             }
         }
     }
+
+    @MainActor func testVerticalPagingStress() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        try await largePages { window, files in
+            for pass in 0..<24 {
+                _ = try await read(in: window, count: 2048, dual: false, vertical: true,
+                                   pages: files, large: true, warmNext: !pass.isMultiple(of: 2))
+                print("EH_PERF ReaderAnchor pass=\(pass)")
+            }
+        }
+    }
+    #endif
 
     @MainActor private func largePages(_ body: (UIWindow, [URL]) async throws -> Void) async throws {
         try await fixture { window, files in

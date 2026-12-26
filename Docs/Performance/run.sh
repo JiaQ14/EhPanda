@@ -51,6 +51,10 @@ elif [[ $action == measure ]]; then
     plutil -replace EhPandaTests.EnvironmentVariables.EH_PERF -string 1 -o "$products/Metrics.xctestrun" "$run"
     run="$products/Metrics.xctestrun"
     for name in "$@"; do
+        if [[ $name == PerfReaderCollectionTests/testVerticalPagingStress && $variant == new ]]; then
+            tests+=("-only-testing:EhPandaTests/$name")
+            continue
+        fi
         tests+=("-only-testing:EhPandaTests/$name/testBenchmark")
         if [[ $name == PerfDownloadsTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testInterruptedManifestAndOperationWithoutLibrarySubscriber")
@@ -76,7 +80,9 @@ elif [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testManagerBenchmark")
         elif [[ $name == PerfReaderCollectionTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testLargePageBenchmark")
-            tests+=("-only-testing:EhPandaTests/$name/testPacedPageBenchmark")
+            if [[ $variant == new ]]; then
+                tests+=("-only-testing:EhPandaTests/$name/testPacedPageBenchmark")
+            fi
         elif [[ $name == PerfDatabaseTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testHistoryBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testHistoryMountBenchmark")

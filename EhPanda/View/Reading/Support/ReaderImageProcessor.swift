@@ -56,6 +56,50 @@ struct ReaderAnimatedImageData {
     }
 }
 
+extension ReadingImageModel {
+    func processor(for url: URL, targetPixelSize: CGSize) -> ReaderImageProcessor {
+        ReaderImageProcessor(
+            targetPixelSize: targetPixelSize, crop: crop,
+            sourceKey: url.cacheKey + "|" + (revision?.uuidString ?? ""),
+            fileRevision: url.isFileURL ? revision : nil
+        )
+    }
+}
+
+// Serialize speculative work across windows, separate from Kingfisher's demand queue.
+actor ReaderLocalLookahead {
+    static let shared = ReaderLocalLookahead()
+
+    func prepare(_ url: URL, processor: ReaderImageProcessor) {
+        let size = processor.targetPixelSize
+        guard !Task.isCancelled, url.isFileURL, processor.fileRevision != nil,
+              size.width > 0, size.height > 0, max(size.width, size.height) <= 3072
+        else { return }
+        let cache = KingfisherManager.shared.cache
+        let options = KingfisherParsedOptionsInfo([.processor(processor), .cacheMemoryOnly, .backgroundDecode])
+        guard cache.retrieveImageInMemoryCache(forKey: url.cacheKey, options: options) == nil else { return }
+        // A miss or a rejected input stays a normal on-demand load, never a page failure.
+        // Inspect the opened file, not URL resource values cached before a Files replacement.
+        let directory = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else { return }
+        defer { close(directory) }
+        let fd = openat(directory, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= 12 * 1024 * 1024 else { return }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        let length = Int(info.st_size)
+        guard !Task.isCancelled, let data = try? file.read(upToCount: length + 1), data.count == length,
+              !Task.isCancelled, ReaderAnimatedImageData(data: data) == nil,
+              let image = processor.process(item: .data(data), options: options), !Task.isCancelled,
+              cache.retrieveImageInMemoryCache(forKey: url.cacheKey, options: options) == nil
+        else { return }
+        cache.store(image, forKey: url.cacheKey, options: options, toDisk: false)
+    }
+}
+
 struct ReaderImageProcessor: ImageProcessor {
     let targetPixelSize: CGSize
     var crop: ReaderCrop = .off
