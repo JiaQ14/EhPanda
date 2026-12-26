@@ -69,6 +69,10 @@ samples = CSV.read(source, headers: true).map do |row|
                                                            'resumeCards').all? { |n| n && n > 0 }
     end
     modern = fields['diskSchema'] && fields['diskSchema'] != 1
+    if fields['series'].end_with?('-181-upgrade')
+      raise 'Unexpected release upgrade' unless fields['diskSchema'] == 3 && fields['indexWrites'] &&
+        fields.fetch('secondState') >= fields.fetch('scanEnd')
+    end
     if fields['series'].end_with?('upgrade', 'from-v2') || modern || fields['series'].start_with?('partial')
       upgrading = fields['series'].end_with?('upgrade') && fields['i'].zero?
       paused = fields['series'].start_with?('partial') ? fields['localCount'] / 8 : 0
@@ -120,7 +124,12 @@ optional = %w[prepareEnd-prepareStart reading-prepareEnd consumeEnd-consumeStart
   samples.any? { |row| expr.split('-').all? { |field| row[field] } }
 end
 puts CSV.generate_line(%w[series revision size n cleanupAfterFrame] + metrics + phases + optional)
-samples.reject { |r| r['i'].zero? }.group_by { |s| s.values_at('series', 'rev', 'size') }.each do |key, rows|
+measured = samples.reject { |r| r['i'].zero? }
+if ENV['EH_FIRST_UPGRADE'] == '1'
+  measured = samples.select { |r| r['i'].zero? && r['series'].end_with?('-181-upgrade') }
+  raise 'No first 181 upgrade samples' if measured.empty?
+end
+measured.group_by { |s| s.values_at('series', 'rev', 'size') }.each do |key, rows|
   values = (metrics + phases + optional).map do |expr|
     next if (key.first == 'control' || rows.first['rowMode']) && phases.include?(expr)
     next if optional.include?(expr) && rows.any? { |row| expr.split('-').any? { |field| row[field].nil? } }

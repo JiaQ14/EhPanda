@@ -19,9 +19,17 @@ variant = ENV['EH_PHASES'] == '1' ? 'phases' : 'launch'
 variant = 'loading' if ENV['EH_LOADING'] == '1'
 variant = 'downloads' if ENV['EH_DOWNLOADS'] == '1'
 variant = 'shelf' if ENV['EH_SHELF'] == '1'
-app = File.join(root, "dd-#{variant}-#{revision}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
-raise 'Missing simulator build' unless File.file?(File.join(app, 'EhPanda'))
-raise 'Cannot install simulator build' unless system('xcrun', 'simctl', 'install', sim, app)
+upgrade = ENV['EH_UPGRADE_181'] == '1'
+if upgrade
+  raise 'Use the downloads probe without a synthetic legacy index' unless variant == 'downloads' && !ENV['EH_LEGACY_INDEX']
+  require_relative 'upgrade'
+end
+install = lambda do |commit|
+  app = File.join(root, "dd-#{variant}-#{commit}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
+  raise 'Missing simulator build' unless File.file?(File.join(app, 'EhPanda'))
+  raise 'Cannot install simulator build' unless system('xcrun', 'simctl', 'install', sim, app)
+end
+install.call(revision) unless upgrade
 
 def launch(sim, bundle, env)
   output, status = Open3.capture2e(env, 'xcrun', 'simctl', 'launch', '--console', sim, bundle)
@@ -45,7 +53,14 @@ end
   partial = variant == 'downloads' && ENV['EH_PARTIAL_INDEX'] == '1'
   env['SIMCTL_CHILD_EH_LEGACY_INDEX'] = legacy if legacy
   env['SIMCTL_CHILD_EH_PARTIAL_INDEX'] = '1' if partial
+  install.call('6bd2285d2cbb') if upgrade
   puts launch(sim, bundle, env.merge('SIMCTL_CHILD_EH_SEED' => '1'))
+  if upgrade
+    # Carry the exact same, newly created fixture across the simulator install.
+    audit = UpgradeAudit.new(sim, bundle, env.fetch('SIMCTL_CHILD_EH_CASE'), profile)
+    install.call(revision)
+    legacy = '1'
+  end
   rows = []
   (0..runs).each do |index|
     line = launch(sim, bundle, env)
@@ -69,6 +84,10 @@ end
       raise 'Invalid menu count' unless mode == 'plain' ? data.fetch('menuBodies').zero? : data.fetch('menuBodies') >= unique
     end
     if variant == 'downloads'
+      if upgrade
+        raise 'Expected the latest index' unless data['diskSchema'] == 3 && data.fetch('secondState') >= data.fetch('scanEnd')
+        audit.verify(index) if index.zero? || index == runs
+      end
       ordered = data.values_at('indexStart', 'indexDecoded', 'indexValid', 'indexReady', 'scanStart', 'scanEnd')
       raise 'Invalid library event order' unless ordered == ordered.sort &&
         data['localState'] >= data['indexReady'] && data['localShelf'] >= data['localState'] &&

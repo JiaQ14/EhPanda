@@ -95,6 +95,10 @@
 
 47. 02:35–02:57 [第四十组](Results-40.md) 完成四台 Release 全量核对，包含上一轮末尾手机 27.0。每台 392 项，均跳过 47 项；手机 26.5 与两台平板各通过 345 项，手机 27.0 通过 343，另两项标题失败。两项同序 ABBA 定向复测基线与分支均失败，对齐行号后的 30 种断言表现相同；搜索焦点这次均通过。[逐项矩阵](Results-40.csv)及[145 条断言](Results-40-failures.csv)。未放宽断言、未改产品。
 
+48. 03:00–03:20 [第四十一组](Results-41.md) 最终独立进程启动、原版覆盖升级。181 → e89a391a 大库进程至下载显示 2,774 → 1,930 ms（1.44×），兼等核对 6,541 → 1,930 ms（3.39×），峰值 608 → 338 MiB。小库最大回调间隔中位增加 44 ms。原版合成 Model 7 + v1 索引直接升级共 12 个库，复开 84 次。新增 4 个物理索引，首页顺序、进度、译词和下载通过核对。八库另验证设置与文件名 / UUID 逐页一致。[160 行计时](Launch/Results-41.csv)和[36 条核对记录](Results-41-checks.csv)。不在日用设备测试迁移。
+
+49. 03:20–03:23 第四十二组第一部分，手机 27.0 对照 PerfDatabaseTests PerfGridTests PerfTagsTests PerfShelfTests PerfParserTests 的 ABBA 原始记录：[181 → 分支](Results-42-pair1.txt)、[分支 → 181](Results-42-pair2.txt)，每次 11 项通过、44 行计时，23 行带校验值，四次一致。留给下一时段结合平板对照解读，尚未作最终结论。
+
 ### 本机工作目录（不提交产物）
 
 专用模拟器 `EhPanda Perf 181`。构建暂存于 `/private/tmp/EhPerf181.mb7BNSWe`（base、ddbase、ddnew、Packages）。测试只对隔离模拟器操作。接续前检查分支、git status、时间和正在运行的任务，读取本文件末尾及各模块记录。不要并发启动两组计时。
@@ -135,7 +139,7 @@ bash Docs/Performance/run.sh new test
 
 ## 接续优先级
 
-1. **最后的独立启动对照**：四台全量已完成，生产代码仍为 e89a391a，不要再跑整套，除非动生产代码。建议 03:00 轮在专用 Startup 模拟器按第 30 组复测完整下载库，先 EH_DOWNLOADS=1 ruby Docs/Performance/Launch/build.rb e89a391a，基线用同探针的 dd-downloads-6bd2285d2cbb；再用 EH_DOWNLOADS=1 ruby Docs/Performance/Launch/run.rb REV 7 按 A B B A 轮换，必须每档 7 次加预热 0，保留 EH_RAW，按 Launch/Results-30.csv 表头生成新 CSV，summary.rb 校验。按单行 max(localFrame,scanEnd) 再取中位数，保留尾部与负收益。03:25 视时间重测宏观关键路径、准备审查摘要。04:00 起只做最终复核报告，04:37 截止。不要并发编译与计时。
+1. **03:25 第四十二组后半**：四台全量、独立启动、手机 27 ABBA 已完成，生产仍为 e89a391a。读取 Results-42-pair1.txt / pair2.txt 并在 iPad mini 26.5 模拟器按同一顺序补测，使用已有 ddbase / ddnew，bash Docs/Performance/run.sh base 或 new measure PerfDatabaseTests PerfGridTests PerfTagsTests PerfShelfTests PerfParserTests，每边 11 项约 20–60 秒。V8 持久 helper 见 load('g42run')、load('group42cases')、load('pair42a') [16039,20015]，load('pair42b') [99498,10405]；模拟器名 pad26。记录所有 44 行可比计时含负收益、检查 checksum，勿把多个局部倍率相乘。历史 load/search/allTags 是阶段还是累计需读测试。基线测试计时源检查过，上述 5 个类仅 Grid 与 Shelf 多功能用例，计时部分相同。03:50 做资料审查和报告预稿，04:00 后收尾。04:37 截止，04:15 是最后一个预期调度周期。
 2. 书架已完成三轮。后续可量化完整书架的非可见任务频繁更新；当前 GridShelfBook 对已实例化的本地项读 shelfRevision，单书校验，不能丢失同路径替换。主页 12 本先批量校验再渲染。真实像素测试见 PerfShelfTests。若要改变下载发布优先复测两条像素用例、同 ID 元数据、编辑、预览、分享和文件边界。仅在有明确收益时再加状态。
 3. 索引 v3 的 v1 和 v2 升级及完整库已验证。专用 Startup 模拟器 9559B26A-11E5-452D-B6EE-5B4AB52E0148，dd-downloads-6bd2285d2cbb / 79629e09 / 7338759f 均可直接复测。勿改动单书清单格式、直链脱敏、每页检查点与校验。后续可查小库 iPad 有图挂载的负收益与真实帧合并。
 4. 独立启动见第十三、十五、十六、二十、三十、三十二、三十三组。第十四、三十四组覆盖极端过期分布。宿主 XCTest 会跳过实际启动。第 39 组本地旧原图错误已改，平板 26.5 竖向压力 3 秒超时尚未排清；勿以第 40 组通过代替该专项。
