@@ -378,6 +378,47 @@ final class PerfReadingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), damaged)
     }
 
+    @MainActor func testMixedReadingEditsPreserveBorrowedSnapshotsAndReloads() async throws {
+        let seed = ReadingRecord(page: 2, metadata: .init(lastRead: .distantPast, bookmarks: [9]))
+        let books = Dictionary(uniqueKeysWithValues: (1000..<1256).map { (String($0), seed) })
+        let (library, context) = try await makeLibrary(books) { ids in ids.map { Self.gallery($0) } }
+        let owner = UUID()
+        let retained = library.records
+        var expected = books
+        for pass in 0..<4 {
+            for index in 0..<256 {
+                let id = String(1000 + (index * 17) % 256)
+                let page = 1 + pass
+                library.toggleBookmark(id, page: page, total: 10)
+                expected[id]?.metadata.bookmarks.insert(page)
+                if index.isMultiple(of: 19) {
+                    library.hide(id)
+                    expected[id]?.metadata.hidden = true
+                }
+                if index.isMultiple(of: 13) {
+                    library.claim(id, owner: owner)
+                    library.visit(id, page: 2, total: 10, owner: owner, entering: true)
+                    library.release(id, owner: owner)
+                    expected[id]?.metadata.hidden = false
+                    let date = try XCTUnwrap(library.record(id).metadata.lastRead)
+                    XCTAssertGreaterThan(date, .distantPast)
+                    expected[id]?.metadata.lastRead = date
+                }
+                if index.isMultiple(of: 47) { await Task.yield() }
+            }
+            let beforeNewBook = library.records
+            let newID = String(1300 + pass)
+            library.toggleBookmark(newID, page: 1, total: 10)
+            expected[newID] = ReadingRecord(metadata: .init(bookmarks: [1]))
+            XCTAssertNil(beforeNewBook[newID])
+            XCTAssertEqual(retained, books)
+            XCTAssertEqual(library.records, expected)
+            await library.prepare(context: context)
+            XCTAssertFalse(library.saveFailed)
+            XCTAssertEqual(library.records, expected)
+        }
+    }
+
     @MainActor func testMetadataBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -413,7 +454,7 @@ final class PerfReadingTests: XCTestCase {
         }
         let toggles = 32
         let modes = [("complete", 0), ("oneMissing", 1), ("manyMissing", 513), ("legacy", count),
-                     ("singleWrite", 0), ("burst", 0)]
+                     ("singleWrite", 0), ("burst", 0), ("clear", 0)]
         for (name, missing) in modes {
             var seed = ReadingLibrary.Metadata()
             var expected = [String: ReadingRecord]()
@@ -429,6 +470,10 @@ final class PerfReadingTests: XCTestCase {
                     seed[id] = detail
                 }
                 if index < edits { detail.bookmarks.insert(index + 1) }
+                if name == "clear" {
+                    detail.lastRead = nil
+                    detail.hidden = true
+                }
                 expected[id] = .init(page: 1 + index % 67, metadata: detail)
             }
             let original = try JSONEncoder().encode(seed)
@@ -438,9 +483,11 @@ final class PerfReadingTests: XCTestCase {
             for pass in 0...5 {
                 try original.write(to: file, options: .atomic)
                 let library = ReadingLibrary(file: file)
-                if edits > 0 { await library.prepare(context: context) }
+                if edits > 0 || name == "clear" { await library.prepare(context: context) }
                 let start = CFAbsoluteTimeGetCurrent()
-                if edits > 0 {
+                if name == "clear" {
+                    library.clearRecents()
+                } else if edits > 0 {
                     for index in 0..<edits {
                         library.toggleBookmark(String(8_000_000 + index), page: index + 1, total: 150)
                     }

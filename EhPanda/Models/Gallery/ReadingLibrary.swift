@@ -327,14 +327,15 @@ final class ReadingLibrary {
         if value.page != records[id]?.page {
             savePage(id, value.page)
         }
-        records[id] = value
         let reordered = entering || wasHidden || id != lastSavedID || oldStatus != value.status(total: total)
-        if reordered { refreshRecents() }
         if reordered || now.timeIntervalSince(lastSavedDate) > 60 {
-            persist()
+            updateAndPersist(id, value)
             lastSavedID = id
             lastSavedDate = now
+        } else {
+            records[id] = value
         }
+        if reordered { refreshRecents() }
     }
 
     func mark(_ galleries: [Gallery], finished: Bool) {
@@ -363,9 +364,11 @@ final class ReadingLibrary {
     }
 
     func clearRecents() {
-        for id in Array(records.keys) {
-            records[id]?.metadata.lastRead = nil
-            records[id]?.metadata.hidden = true
+        records = records.mapValues { record in
+            var cleared = record
+            cleared.metadata.lastRead = nil
+            cleared.metadata.hidden = true
+            return cleared
         }
         refreshRecents()
         persist()
@@ -373,7 +376,29 @@ final class ReadingLibrary {
 
     func toggleBookmark(_ id: String, page: Int, total: Int) {
         guard ready, canSave, id.isValidGID else { return }
-        records[id, default: .init()].toggleBookmark(page, total: total)
+        var value = record(id)
+        value.toggleBookmark(page, total: total)
+        updateAndPersist(id, value)
+    }
+
+    private func updateAndPersist(_ id: String, _ value: ReadingRecord) {
+        // Borrow the observable property outside the lock. If a queued snapshot
+        // still shares its storage, release that reference before editing the row.
+        func update(_ records: inout [String: ReadingRecord], _ pending: PendingWrite) -> Bool {
+            pending.withLock { slot in
+                let queued = slot != nil
+                slot = nil
+                records[id] = value
+                if queued { slot = records }
+                return queued
+            }
+        }
+        if let pendingWrite {
+            if update(&records, pendingWrite) { return }
+            self.pendingWrite = nil
+        } else {
+            records[id] = value
+        }
         persist()
     }
 
