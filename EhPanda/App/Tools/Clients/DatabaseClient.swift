@@ -564,20 +564,73 @@ extension DatabaseClient {
             }
         }
     }
-    @MainActor func removeExpiredImageURLs() async {
-        let context = PersistenceController.shared.container.viewContext
-        let request = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
-        request.resultType = .dictionaryResultType
-        request.propertiesToFetch = ["gid"]
-        request.predicate = NSPredicate(format: "lastOpenDate < %@", Date.now.addingTimeInterval(-.oneWeek) as NSDate)
-        guard let rows = try? context.fetch(request) else { return }
-        let ids = rows.compactMap { $0["gid"] as? String }
-        for start in stride(from: 0, to: ids.count, by: 250) {
-            let batch = Array(ids[start...].prefix(250))
-            let predicate = NSPredicate(
-                format: "gid IN %@ AND (imageURLs != nil OR previewURLs != nil OR thumbnailURLs != nil OR originalImageURLs != nil)",
-                batch
-            )
+    private static var hasImageURLs: NSPredicate {
+        NSPredicate(format: "imageURLs != nil OR previewURLs != nil OR thumbnailURLs != nil OR originalImageURLs != nil")
+    }
+
+    // Main-context saves can refresh reader links even without a new history date (private mode).
+    @MainActor private final class LinkRefreshes {
+        private(set) var ids = Set<String>()
+
+        func record(_ notification: Notification) {
+            for key in [NSInsertedObjectsKey, NSUpdatedObjectsKey] {
+                guard let objects = notification.userInfo?[key] as? Set<NSManagedObject> else { continue }
+                for case let state as GalleryStateMO in objects {
+                    if state.imageURLs != nil || state.previewURLs != nil
+                        || state.thumbnailURLs != nil || state.originalImageURLs != nil {
+                        ids.insert(state.gid)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor func removeExpiredImageURLs(before cutoff: Date = Date.now.addingTimeInterval(-.oneWeek)) async {
+        let container = PersistenceController.shared.container
+        let context = container.viewContext
+        let expired = NSPredicate(format: "lastOpenDate < %@", cutoff as NSDate)
+        let probe = NSFetchRequest<NSManagedObjectID>(entityName: "GalleryMO")
+        probe.resultType = .managedObjectIDResultType
+        probe.includesPendingChanges = false
+        probe.fetchLimit = 1
+        probe.predicate = expired
+        guard !context.hasChanges, (try? context.fetch(probe).isEmpty) == false else { return }
+
+        let touched = LinkRefreshes()
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSManagedObjectContext.didSaveObjectsNotification, object: context, queue: nil
+        ) { notification in
+            MainActor.assumeIsolated { touched.record(notification) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Usually most old history entries no longer have links. Project just the remaining keys.
+        let reader = container.newBackgroundContext()
+        let ids: [String] = await reader.perform {
+            let request = NSFetchRequest<NSDictionary>(entityName: "GalleryStateMO")
+            request.resultType = .dictionaryResultType
+            request.propertiesToFetch = ["gid"]
+            request.predicate = Self.hasImageURLs
+            return (try? reader.fetch(request).compactMap { $0["gid"] as? String }) ?? []
+        }
+        let history = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
+        history.resultType = .dictionaryResultType
+        history.propertiesToFetch = ["gid"]
+        let links = Self.hasImageURLs
+        let batchSize = 250
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            if start > 0 { await Task.yield() }
+            // Never commit another operation's pending edits. The next launch can retry.
+            guard !context.hasChanges else { return }
+            let batch = ids[start...].prefix(batchSize).filter { !touched.ids.contains($0) }
+            guard !batch.isEmpty else { continue }
+            history.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                expired, NSPredicate(format: "gid IN %@", batch)
+            ])
+            guard let rows = try? context.fetch(history), !rows.isEmpty else { continue }
+            let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                links, NSPredicate(format: "gid IN %@", rows.compactMap { $0["gid"] as? String })
+            ])
             batchUpdate(entityType: GalleryStateMO.self, predicate: predicate) { states in
                 for row in states {
                     row.imageURLs = nil
@@ -586,7 +639,6 @@ extension DatabaseClient {
                     row.originalImageURLs = nil
                 }
             }
-            await Task.yield()
         }
     }
     @MainActor func updateThumbnailURLs(gid: String, thumbnailURLs: [Int: URL]) {
