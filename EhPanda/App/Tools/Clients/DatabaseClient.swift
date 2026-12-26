@@ -248,10 +248,20 @@ extension DatabaseClient {
     }
 
     @MainActor func galleries(withIDs ids: [String]) -> [Gallery] {
-        batchFetch(
-            entityType: GalleryMO.self, predicate: NSPredicate(format: "gid IN %@", ids),
-            findBeforeFetch: false
-        ).map { $0.toEntity() }.removeDuplicates(by: \.id)
+        Self.galleries(withIDs: ids, in: PersistenceController.shared.container.viewContext)
+    }
+
+    @MainActor static func galleries(withIDs ids: [String], in context: NSManagedObjectContext) -> [Gallery] {
+        guard !ids.isEmpty else { return [] }
+        let request = GalleryMO.fetchRequest()
+        request.predicate = NSPredicate(format: "gid IN %@", ids)
+        request.returnsObjectsAsFaults = false
+        guard let rows = try? context.fetch(request) else { return [] }
+        var seen = Set<String>(minimumCapacity: rows.count)
+        return rows.compactMap { row in
+            guard seen.insert(row.gid).inserted else { return nil }
+            return row.toEntity(deferringTags: true)
+        }
     }
 
     @MainActor func prepareDownload(_ item: GalleryCacheItem) {

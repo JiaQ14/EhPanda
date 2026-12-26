@@ -4,6 +4,58 @@
 //
 
 import SwiftUI
+import os
+
+// Library queries often need only the cover, title and page count. Keep the
+// database bytes until the first tag consumer, without retaining a managed object.
+@propertyWrapper
+struct GalleryTags: Codable {
+    private enum Storage {
+        case encoded(Data)
+        case decoded([GalleryTag])
+    }
+
+    // Regular galleries keep the array inline. Only a database snapshot has
+    // shared state, and assigning a replacement detaches from it immediately.
+    private enum Source {
+        case ready([GalleryTag])
+        case pending(OSAllocatedUnfairLock<Storage>)
+    }
+    private var source: Source
+
+    init(wrappedValue: [GalleryTag]) { source = .ready(wrappedValue) }
+
+    init(databaseData: Data) {
+        source = .pending(OSAllocatedUnfairLock(initialState: .encoded(databaseData)))
+    }
+
+    var wrappedValue: [GalleryTag] {
+        get {
+            switch source {
+            case .ready(let tags): return tags
+            case .pending(let cache):
+                return cache.withLock { state in
+                    switch state {
+                    case .decoded(let tags): return tags
+                    case .encoded(let data):
+                        let tags: [GalleryTag] = data.toObject() ?? []
+                        state = .decoded(tags)
+                        return tags
+                    }
+                }
+            }
+        }
+        set { source = .ready(newValue) }
+    }
+
+    init(from decoder: Decoder) throws {
+        source = .ready(try [GalleryTag](from: decoder))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try wrappedValue.encode(to: encoder)
+    }
+}
 
 struct Gallery: Identifiable, Codable, Equatable, Hashable {
     static func == (lhs: Gallery, rhs: Gallery) -> Bool {
@@ -80,7 +132,7 @@ struct Gallery: Identifiable, Codable, Equatable, Hashable {
 
     var title: String
     var rating: Float
-    var tags: [GalleryTag]
+    @GalleryTags var tags: [GalleryTag]
     let category: Category
     var uploader: String?
     var pageCount: Int
@@ -88,6 +140,10 @@ struct Gallery: Identifiable, Codable, Equatable, Hashable {
     let coverURL: URL?
     let galleryURL: URL?
     var lastOpenDate: Date?
+
+    mutating func loadTagsOnDemand(from data: Data) {
+        _tags = GalleryTags(databaseData: data)
+    }
 }
 
 extension Array where Element == Gallery {

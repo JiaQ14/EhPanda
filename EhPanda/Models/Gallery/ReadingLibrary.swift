@@ -196,12 +196,12 @@ final class ReadingLibrary {
 
     private struct Recent {
         let id: String
-        let date: Date
+        let date: TimeInterval
 
         init?(_ id: String, _ record: ReadingRecord) {
             guard record.page > 0, !record.metadata.hidden, let date = record.metadata.lastRead else { return nil }
             self.id = id
-            self.date = date
+            self.date = date.timeIntervalSinceReferenceDate
         }
 
         func precedes(_ other: Recent) -> Bool {
@@ -228,13 +228,18 @@ final class ReadingLibrary {
     func continueReading(limit: Int? = nil) -> [Gallery] {
         var result = [Gallery]()
         func appendBatch(_ ids: [String]) -> Bool {
-            var byID = [String: Gallery](minimumCapacity: ids.count)
-            for gallery in loadGalleries(ids) where byID[gallery.id] == nil {
-                byID[gallery.id] = gallery
+            let books = loadGalleries(ids)
+            guard !books.isEmpty else { return false }
+            // Restore request order without copying each entire gallery into a dictionary.
+            var byID = [String: Int](minimumCapacity: books.count)
+            for index in books.indices where byID[books[index].id] == nil {
+                byID[books[index].id] = index
             }
+            let current = records
             for id in ids {
-                guard let gallery = byID[id], gallery.pageCount > 0,
-                      record(id).status(total: gallery.pageCount) == .reading else { continue }
+                guard let index = byID[id] else { continue }
+                let gallery = books[index]
+                guard gallery.pageCount > 0, current[id]?.status(total: gallery.pageCount) == .reading else { continue }
                 result.append(gallery)
                 if let limit, result.count >= limit { return true }
             }
