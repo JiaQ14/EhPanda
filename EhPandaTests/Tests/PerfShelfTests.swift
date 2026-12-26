@@ -354,6 +354,76 @@ final class PerfShelfTests: XCTestCase {
         XCTAssertNil(revised.coverFile?.url)
     }
 
+    @MainActor func testPreviewDefersStoreAndReopensWithFreshContent() async throws {
+        let scene = try await performanceWindowScene()
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let configuration = GalleryContextMenuConfiguration.standard(
+            user: .init(), setting: .init(), blurRadius: 0, tagTranslator: .init()
+        )
+        var titles = [String]()
+        var opened = [UUID]()
+        var closed = [UUID]()
+        var gids = [String]()
+        func preview(_ gid: String, _ title: String) -> some View {
+            let book = Gallery(gid: gid, token: "fixture", title: title, rating: 4, tags: [],
+                               category: .manga, pageCount: 1, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+            return GalleryDetailContextPreview(entry: .init(gallery: book), configuration: configuration) { gallery in
+                titles.append(gallery.title)
+                var initial = DetailReducer.State()
+                initial.gallery = gallery
+                return Store(initialState: initial) {
+                    Reduce<DetailReducer.State, DetailReducer.Action> { state, action in
+                        switch action {
+                        case .onPreviewAppear(let id):
+                            opened.append(state.cancellationScope)
+                            gids.append(id)
+                        case .teardown:
+                            closed.append(state.cancellationScope)
+                        default: break
+                        }
+                        return .none
+                    }
+                }
+            }
+        }
+        let menu = UIHostingController(rootView: Color.clear.contextMenu {
+            Button("Fixture") {}
+        } preview: {
+            preview("1", "Unused")
+        })
+        window.rootViewController = menu
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        let first = preview("1", "First")
+        XCTAssertTrue(titles.isEmpty)
+
+        // Mount the preview directly without a long press or any live dependencies.
+        let host = UIHostingController(rootView: first.id(0))
+        window.rootViewController = host
+        for _ in 0..<100 where opened.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(titles, ["First"])
+        host.rootView = preview("1", "While open").id(0)
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(titles, ["First"])
+        host.rootView = preview("1", "Updated").id(1)
+        for _ in 0..<100 where opened.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        host.rootView = preview("2", "Other").id(2)
+        for _ in 0..<100 where opened.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        window.rootViewController = nil
+        for _ in 0..<100 where closed.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(titles, ["First", "Updated", "Other"])
+        XCTAssertEqual(gids, ["1", "1", "2"])
+        XCTAssertEqual(Set(opened).count, 3)
+        XCTAssertEqual(closed, opened)
+    }
+
     @MainActor func testDetailRowsAreLazyAndKeepPagination() async throws {
         let scene = try await performanceWindowScene()
         let previous = scene.keyWindow

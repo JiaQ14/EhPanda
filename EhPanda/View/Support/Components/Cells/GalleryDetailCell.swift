@@ -168,7 +168,7 @@ extension View {
     ) -> some View {
         modifier(
             GalleryContextMenuModifier(
-                gallery: gallery,
+                entry: .init(gallery: gallery),
                 actions: actions,
                 isFavorited: isFavorited
             )
@@ -186,7 +186,8 @@ private struct GalleryContextMenuModifier: ViewModifier {
     @State private var presentationRevision = 0
     @State private var shareURL: URL?
 
-    let gallery: Gallery
+    let entry: GalleryListSnapshot.Entry
+    private var gallery: Gallery { entry.gallery }
     let actions: [GalleryListAction]
     let isFavorited: Bool?
 
@@ -211,7 +212,7 @@ private struct GalleryContextMenuModifier: ViewModifier {
                     GalleryReadingActions(gallery: gallery)
                 } preview: {
                     GalleryDetailContextPreview(
-                        gallery: gallery,
+                        entry: entry,
                         configuration: configuration
                     )
                     .onDisappear {
@@ -459,20 +460,27 @@ private struct GalleryStandardContextMenu: View {
     }
 }
 
-private struct GalleryDetailContextPreview: View {
-    private let gallery: Gallery
+struct GalleryDetailContextPreview: View {
+    private let entry: GalleryListSnapshot.Entry
     private let configuration: GalleryContextMenuConfiguration
-    private let store: StoreOf<DetailReducer>
+    @StateObject private var store: StoreOf<DetailReducer>
 
     init(
-        gallery: Gallery,
-        configuration: GalleryContextMenuConfiguration
+        entry: GalleryListSnapshot.Entry,
+        configuration: GalleryContextMenuConfiguration,
+        makeStore: @escaping @MainActor (Gallery) -> StoreOf<DetailReducer> = GalleryDetailContextPreview.makeStore
     ) {
-        self.gallery = gallery
+        self.entry = entry
         self.configuration = configuration
+        // SwiftUI builds the preview value while scrolling. Only allocate the
+        // reducer when the preview mounts; PreviewID gives each opening a fresh store.
+        _store = StateObject(wrappedValue: makeStore(entry.gallery))
+    }
+
+    private static func makeStore(_ gallery: Gallery) -> StoreOf<DetailReducer> {
         var state = DetailReducer.State()
         state.gallery = gallery
-        store = Store(initialState: state) {
+        return Store(initialState: state) {
             DetailReducer()
         }
     }
@@ -481,7 +489,7 @@ private struct GalleryDetailContextPreview: View {
         NavigationStack {
             DetailView(
                 store: store,
-                gid: gallery.id,
+                gid: entry.id,
                 user: configuration.user,
                 setting: .constant(configuration.setting),
                 blurRadius: configuration.blurRadius,
@@ -498,7 +506,7 @@ private struct GalleryDetailContextPreview: View {
             idealHeight: 620
         )
         .onAppear {
-            store.send(.onPreviewAppear(gallery.id))
+            store.send(.onPreviewAppear(entry.id))
         }
         .onDisappear {
             store.send(.teardown)
