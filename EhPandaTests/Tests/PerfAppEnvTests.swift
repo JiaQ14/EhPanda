@@ -23,6 +23,55 @@ final class PerfAppEnvTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testPreparedTranslatorIsOneShotAndUsesCurrentSettings() async throws {
+        let row = try fixture(2_048)
+        let preparation = LaunchTagPreparation()
+        preparation.start(row.tagTranslator)
+        var changed = Setting()
+        changed.autoLockPolicy = .instantly
+        changed.detectsLinksFromClipboard = false
+        row.setting = try XCTUnwrap(changed.toData())
+        row.historyKeywords = ["updated"].toData()
+        let result = await preparation.take()
+        let snapshot = try XCTUnwrap(result)
+        let current = row.toEntity(prepared: snapshot)
+        XCTAssertEqual(current, row.toEntity())
+        XCTAssertEqual(current.tagTranslator.translations.count, 2_048)
+        XCTAssertEqual(current.setting.autoLockPolicy, .instantly)
+        XCTAssertEqual(current.historyKeywords, ["updated"])
+        let second = await preparation.take()
+        XCTAssertNil(second)
+    }
+
+    @MainActor func testSameRevisionReplacementCorruptAndEmptyTranslator() async throws {
+        let row = try fixture(2_048)
+        let preparation = LaunchTagPreparation()
+        preparation.start(row.tagTranslator)
+        var imported = row.toEntity().tagTranslator
+        imported.translations["artistsample 1"] = .init(namespace: .artist, key: "sample 1", value: "corrected")
+        row.tagTranslator = try XCTUnwrap(imported.toData())
+        let first = await preparation.take()
+        let old = try XCTUnwrap(first)
+        XCTAssertEqual(old.translator.renderRevision, imported.renderRevision)
+        XCTAssertNotEqual(old.translator, imported)
+        XCTAssertEqual(row.toEntity(prepared: old), row.toEntity())
+        XCTAssertEqual(row.toEntity(prepared: old).tagTranslator, imported)
+        row.tagTranslator = Data(repeating: 255, count: 70_000)
+        preparation.start(row.tagTranslator)
+        let bad = await preparation.take()
+        XCTAssertNotNil(bad)
+        XCTAssertEqual(row.toEntity(prepared: bad), row.toEntity())
+        XCTAssertEqual(row.toEntity(prepared: old).tagTranslator, TagTranslator())
+        row.tagTranslator = nil
+        XCTAssertEqual(row.toEntity(prepared: old), row.toEntity())
+        for data in [nil, TagTranslator().toData()] {
+            preparation.start(old.data)
+            preparation.start(data)
+            let skipped = await preparation.take()
+            XCTAssertNil(skipped)
+        }
+    }
+
     @MainActor func testSearchFieldsRemainIndependent() async throws {
         let row = try fixture(100)
         func check() {

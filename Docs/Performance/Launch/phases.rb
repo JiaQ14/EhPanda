@@ -47,11 +47,29 @@ inject('Models/Gallery/ReadingLibrary.swift', 'let books = continueReading(limit
   let books = continueReading(limit: 12)
   LaunchProbe.shared.mark("recentEnd")
 SWIFT
-inject('App/Tools/Clients/DatabaseClient.swift', 'fetchOrCreate(entityType: AppEnvMO.self).toEntity()', <<~'SWIFT'.strip)
+database = 'App/Tools/Clients/DatabaseClient.swift'
+if File.read(database).include?('await Self.launchTags.take()')
+  inject('View/Migration/MigrationReducer.swift', 'await databaseClient.prepareLaunchTags()', <<~'SWIFT'.strip)
+    await LaunchProbe.shared.mark("prepareStart")
+    await databaseClient.prepareLaunchTags()
+    await LaunchProbe.shared.mark("prepareEnd")
+  SWIFT
+  inject(database, 'let prepared = await Self.launchTags.take()', <<~'SWIFT'.strip)
+    LaunchProbe.shared.mark("consumeStart")
+    let prepared = await Self.launchTags.take()
+    LaunchProbe.shared.mark("consumeEnd")
+  SWIFT
+  anchor = 'return fetchOrCreate(entityType: AppEnvMO.self).toEntity(prepared: prepared)'
+  conversion = 'stored.toEntity(prepared: prepared)'
+else
+  anchor = 'fetchOrCreate(entityType: AppEnvMO.self).toEntity()'
+  conversion = 'stored.toEntity()'
+end
+inject(database, anchor, <<~SWIFT.strip)
   LaunchProbe.shared.mark("envStart")
   let stored = fetchOrCreate(entityType: AppEnvMO.self)
   LaunchProbe.shared.mark("envFetch")
-  let decoded = stored.toEntity()
+  let decoded = #{conversion}
   LaunchProbe.shared.mark("envEnd")
   return decoded
 SWIFT

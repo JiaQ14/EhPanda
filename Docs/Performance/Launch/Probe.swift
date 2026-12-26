@@ -74,7 +74,11 @@ import CoreData
 
     @objc private func frame() {
         let now = CACurrentMediaTime() - epoch
-        if let last { gap = max(gap, now - last) }
+        if let last, now - last > gap {
+            gap = now - last
+            marks["gapStart"] = last
+            marks["gapEnd"] = now
+        }
         last = now
         mark("firstTick")
         if now > 12 {

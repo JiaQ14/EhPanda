@@ -284,8 +284,17 @@ extension DatabaseClient {
         }
         return entity
     }
-    @MainActor func fetchAppEnv() -> AppEnv {
-        fetchOrCreate(entityType: AppEnvMO.self).toEntity()
+    @MainActor private static let launchTags = LaunchTagPreparation()
+
+    @MainActor func prepareLaunchTags() {
+        let row = fetch(entityType: AppEnvMO.self)
+        Self.launchTags.start(row?.tagTranslator)
+    }
+
+    @MainActor func fetchAppEnv() async -> AppEnv {
+        let prepared = await Self.launchTags.take()
+        // Read the current row after the suspension, never before it.
+        return fetchOrCreate(entityType: AppEnvMO.self).toEntity(prepared: prepared)
     }
     @MainActor func fetchSearchPreferences() -> AppEnv.SearchPreferences {
         fetchOrCreate(entityType: AppEnvMO.self).searchPreferences()

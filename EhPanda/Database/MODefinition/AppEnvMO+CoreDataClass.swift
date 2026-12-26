@@ -7,6 +7,32 @@ import CoreData
 
 public class AppEnvMO: NSManagedObject {}
 
+// Only the initial scene needs a head start. Never send the managed object,
+// settings or account data to the decoding task.
+@MainActor final class LaunchTagPreparation {
+    private var pending: Task<Snapshot, Never>?
+
+    struct Snapshot: Sendable {
+        let data: Data
+        let translator: TagTranslator
+    }
+
+    func start(_ data: Data?) {
+        pending?.cancel()
+        pending = nil
+        guard let data, data.count >= 64 * 1024 else { return }
+        pending = Task.detached(priority: .userInitiated) {
+            Snapshot(data: data, translator: data.toObject() ?? TagTranslator())
+        }
+    }
+
+    func take() async -> Snapshot? {
+        guard let task = pending else { return nil }
+        pending = nil
+        return await task.value
+    }
+}
+
 extension AppEnvMO: ManagedObjectProtocol {
     // A search refresh does not need to deserialize settings or the tag dictionary.
     func searchPreferences() -> AppEnv.SearchPreferences {
@@ -18,13 +44,26 @@ extension AppEnvMO: ManagedObjectProtocol {
     }
 
     func toEntity() -> AppEnv {
-        AppEnv(
+        toEntity(prepared: nil)
+    }
+
+    func toEntity(prepared: LaunchTagPreparation.Snapshot?) -> AppEnv {
+        // The stored translation may have been replaced by another scene, even
+        // with identical timestamps, language and number of entries.
+        let data = tagTranslator
+        let translator: TagTranslator
+        if let prepared, prepared.data == data {
+            translator = prepared.translator
+        } else {
+            translator = data?.toObject() ?? TagTranslator()
+        }
+        return AppEnv(
             user: user?.toObject() ?? User(),
             setting: setting?.toObject() ?? Setting(),
             searchFilter: searchFilter?.toObject() ?? Filter(),
             globalFilter: globalFilter?.toObject() ?? Filter(),
             watchedFilter: watchedFilter?.toObject() ?? Filter(),
-            tagTranslator: tagTranslator?.toObject() ?? TagTranslator(),
+            tagTranslator: translator,
             historyKeywords: historyKeywords?.toObject() ?? [String](),
             quickSearchWords: quickSearchWords?.toObject() ?? [QuickSearchWord]()
         )
