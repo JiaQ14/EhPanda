@@ -315,6 +315,147 @@ final class PerfTagsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRelayoutBenchmark() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let (books, translator) = Self.taggedList(count: 384, vocabulary: 128, revision: 1, images: false)
+        var setting = Setting()
+        setting.listDisplayMode = .waterfall
+        setting.enablesTagsExtension = true
+        setting.translatesTags = true
+        setting.showsTagsInList = true
+        setting.showsImagesInTags = false
+        let grid = PerfGridFixture(galleries: 0)
+        var calls = 0
+        grid.load(galleries: books.count) { identifier, width in
+            guard case .gallery(let gid) = identifier, let index = Int(gid) else { return 0 }
+            calls += 1
+            return GalleryThumbnailCell.informationHeight(
+                gallery: books[index], setting: setting, availableWidth: width,
+                translateAction: { translator.lookup(word: $0, returnOriginal: false) }
+            )
+        }
+        let original = grid.layout.collectionViewContentSize.height
+        XCTAssertGreaterThan(original, 0)
+        for resize in [false, true] {
+            var samples = [Double]()
+            var checksum = 0
+            var providerCalls = 0
+            for pass in 0...5 {
+                calls = 0
+                let start = CACurrentMediaTime()
+                var heights = [CGFloat]()
+                for step in 0..<6 {
+                    if resize {
+                        grid.collectionView.bounds.size.width = step.isMultiple(of: 2) ? 438 : 712
+                    } else {
+                        grid.layout.contentHeaderHeight = step.isMultiple(of: 2) ? 108 : 0
+                    }
+                    grid.layout.prepare()
+                    heights.append(grid.layout.collectionViewContentSize.height)
+                }
+                let finish = CACurrentMediaTime()
+                if !resize {
+                    for (step, height) in heights.enumerated() {
+                        XCTAssertEqual(height, original + (step.isMultiple(of: 2) ? 108 : 0), accuracy: 0.1)
+                    }
+                }
+                if pass > 0 {
+                    samples.append((finish - start) * 1000)
+                    checksum += heights.reduce(0) { $0 + Int($1) }
+                    providerCalls += calls
+                }
+            }
+            print("EH_PERF TagReflow resize=\(resize) n=384 steps=6 median_ms=\(samples.sorted()[2]) "
+                  + "checksum=\(checksum) samples_ms=\(samples) provider_calls=\(providerCalls)")
+        }
+    }
+
+    @MainActor
+    func testMenuScrollBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        func collection(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView, list.bounds.height > 180, !list.visibleCells.isEmpty {
+                return list
+            }
+            for child in view.subviews {
+                if let list = collection(in: child) { return list }
+            }
+            return nil
+        }
+        let (books, translator) = Self.taggedList(count: 384, vocabulary: 128, revision: 1, images: false)
+        for mode in ["plain", "tags", "actions"] {
+            var setting = Setting()
+            setting.listDisplayMode = .detail
+            setting.enablesTagsExtension = true
+            setting.translatesTags = true
+            setting.showsTagsInList = mode != "plain"
+            setting.showsImagesInTags = false
+            let menu: GalleryContextMenuConfiguration = mode == "actions"
+                ? .downloadsOnly(user: .init(), setting: setting, blurRadius: 0, tagTranslator: translator)
+                : .standard(user: .init(), setting: setting, blurRadius: 0, tagTranslator: translator)
+            let actions = [
+                GalleryListAction(title: "Resume", systemImage: "play", role: .normal,
+                                  edge: .leading, tint: .accent, action: {}),
+                GalleryListAction(title: "Remove", systemImage: "trash", role: .destructive,
+                                  edge: .trailing, tint: .red, action: {})
+            ]
+            var mounting = [Double]()
+            var scrolling = [Double]()
+            var visits = [Int]()
+            for pass in 0...5 {
+                let start = CACurrentMediaTime()
+                let host = UIHostingController(rootView: GenericList(
+                    galleries: books, setting: setting, translationRevision: translator.renderRevision,
+                    actionsProvider: mode == "actions" ? { _ in actions } : nil,
+                    pageNumber: nil, loadingState: .idle, footerLoadingState: .idle,
+                    translateAction: { translator.lookup(word: $0, returnOriginal: false) }
+                ).environment(\.galleryContextMenuConfiguration, menu))
+                window.rootViewController = host
+                window.makeKeyAndVisible()
+                window.layoutIfNeeded()
+                while collection(in: host.view) == nil && CACurrentMediaTime() - start < 8 {
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                let list = try XCTUnwrap(collection(in: host.view))
+                let ready = CACurrentMediaTime()
+                XCTAssertEqual(list.numberOfItems(inSection: 0), books.count)
+                let initialHeight = list.cellForItem(at: IndexPath(item: 0, section: 0))?.bounds.height
+                let offsets = [1, 2, 3, 5, 9, 16, 32, 16, 9, 5, 2, 0].map { CGFloat($0) * list.bounds.height }
+                let begin = CACurrentMediaTime()
+                var maxItem = 0
+                for offset in offsets {
+                    list.setContentOffset(CGPoint(x: 0, y: offset - list.adjustedContentInset.top), animated: false)
+                    list.layoutIfNeeded()
+                    maxItem = max(maxItem, list.indexPathsForVisibleItems.map(\.item).max() ?? 0)
+                }
+                let finish = CACurrentMediaTime()
+                XCTAssertGreaterThan(maxItem, 50)
+                let finalHeight = try XCTUnwrap(list.cellForItem(at: IndexPath(item: 0, section: 0))?.bounds.height)
+                XCTAssertEqual(try XCTUnwrap(initialHeight), finalHeight, accuracy: 1)
+                if pass > 0 {
+                    mounting.append((ready - start) * 1000)
+                    scrolling.append((finish - begin) * 1000)
+                    visits.append(maxItem)
+                }
+                window.rootViewController = nil
+                try await Task.sleep(for: .milliseconds(90))
+            }
+            for (action, samples) in [("mount", mounting), ("scroll12", scrolling)] {
+                print("EH_PERF TagMenu \(mode) \(action) n=384 median_ms=\(samples.sorted()[2]) "
+                      + "samples_ms=\(samples) deepest=\(visits)")
+            }
+        }
+    }
+
     func testBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1", "Set EH_PERF=1")
         let tags = Self.translations(count: 16_385)

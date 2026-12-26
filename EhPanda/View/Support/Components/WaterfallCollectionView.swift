@@ -1669,12 +1669,17 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
     private var lastColumnCount = 0
     private var lastSectionInsets = UIEdgeInsets.zero
     private var lastDisplayScale = CGFloat.zero
+    private var lastContentSizeCategory: UIContentSizeCategory?
     private var invalidFromIndex: Int? = 0
     private var invalidThroughIndex = 0
 
     private var estimatedGalleryExtraHeight: CGFloat = 125
     private var estimatedGalleryExtraHeightProvider:
         ((WaterfallItemID, CGFloat) -> CGFloat)?
+    // Only valid for one provider snapshot. In particular, the translation
+    // revision alone cannot identify the dictionary captured by a closure.
+    private var estimatedHeights = [CGFloat?]()
+    private var estimatedWidth: CGFloat?
     private var estimatedFooterHeight: CGFloat = 1
 
     private(set) var currentItemWidth: CGFloat = 0
@@ -1697,6 +1702,8 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         estimatedFooterHeight newFooterHeight: CGFloat
     ) {
         estimatedGalleryExtraHeightProvider = newGalleryExtraHeightProvider
+        estimatedHeights.removeAll()
+        estimatedWidth = nil
         if itemIdentifiers != newItemIdentifiers {
             let commonPrefixCount = zip(itemIdentifiers, newItemIdentifiers)
                 .prefix { $0.0 == $0.1 }
@@ -1781,6 +1788,9 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             indexPathsByIdentifier[$0]?.item
         }
         guard let first = affectedIndices.min() else { return }
+        for index in affectedIndices where estimatedHeights.indices.contains(index) {
+            estimatedHeights[index] = nil
+        }
         markInvalid(from: first, through: max(first, itemIdentifiers.count - 1))
     }
 
@@ -1817,11 +1827,14 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         var sectionInsets = Self.sectionInsets(for: bounds)
         sectionInsets.top += contentHeaderHeight
         let displayScale = max(collectionView.traitCollection.displayScale, 1)
+        let category = collectionView.traitCollection.preferredContentSizeCategory
+        let fontChanged = lastContentSizeCategory != category
         let geometryChanged =
             abs(lastBoundsWidth - bounds.width) > 0.5
             || lastColumnCount != columnCount
             || lastSectionInsets != sectionInsets
             || abs(lastDisplayScale - displayScale) > 0.01
+            || fontChanged
         if geometryChanged {
             measuredHeights.removeAll()
             if lastColumnCount != 0, lastColumnCount != columnCount {
@@ -1834,6 +1847,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         lastColumnCount = columnCount
         lastSectionInsets = sectionInsets
         lastDisplayScale = displayScale
+        lastContentSizeCategory = category
         let availableWidth = max(
             0,
             bounds.width
@@ -1861,6 +1875,10 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         guard let requestedStartIndex = invalidFromIndex else {
             calculatedContentSize.width = bounds.width
             return
+        }
+        if estimatedGalleryExtraHeightProvider != nil, fontChanged || estimatedWidth != currentItemWidth {
+            estimatedHeights = Array(repeating: nil, count: itemIdentifiers.count)
+            estimatedWidth = currentItemWidth
         }
 
         var startIndex = min(requestedStartIndex, itemCount)
@@ -1893,6 +1911,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             let item = WaterfallLayoutItem(
                 height: measuredHeights[identifier] ?? estimatedHeight(
                     for: identifier,
+                    at: index,
                     itemWidth: currentItemWidth
                 ),
                 spansAllColumns: identifier == .footer
@@ -2019,14 +2038,17 @@ private extension WaterfallCollectionLayout {
         )
     }
 
-    func estimatedHeight(for identifier: WaterfallItemID, itemWidth: CGFloat) -> CGFloat {
+    func estimatedHeight(for identifier: WaterfallItemID, at index: Int, itemWidth: CGFloat) -> CGFloat {
         switch identifier {
         case .gallery:
-            let informationHeight = estimatedGalleryExtraHeightProvider?(
-                identifier,
-                itemWidth
-            ) ?? estimatedGalleryExtraHeight
-            return itemWidth / Defaults.ImageSize.rowAspect + informationHeight
+            let coverHeight = itemWidth / Defaults.ImageSize.rowAspect
+            guard let provider = estimatedGalleryExtraHeightProvider else {
+                return coverHeight + estimatedGalleryExtraHeight
+            }
+            if let cached = estimatedHeights[index] { return cached }
+            let height = coverHeight + provider(identifier, itemWidth)
+            estimatedHeights[index] = height
+            return height
         case .footer:
             return estimatedFooterHeight
         }

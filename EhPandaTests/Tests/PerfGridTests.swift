@@ -63,6 +63,55 @@ final class PerfGridTests: XCTestCase {
     }
 
     @MainActor
+    func testHeightProviderIsScopedToSnapshotAndWidth() throws {
+        let grid = PerfGridFixture(galleries: 0)
+        var measurements = [CGFloat]()
+        func load(extra: CGFloat) {
+            grid.load(galleries: 15, provider: { _, width in
+                measurements.append(width)
+                return extra + width
+            })
+        }
+        let first = IndexPath(item: 0, section: 0)
+        load(extra: 100)
+        let initial = try XCTUnwrap(grid.layout.layoutAttributesForItem(at: first)?.frame)
+        let calls = measurements.count
+        XCTAssertGreaterThanOrEqual(calls, 15)
+        grid.layout.contentHeaderHeight = 44
+        grid.layout.prepare()
+        let shifted = try XCTUnwrap(grid.layout.layoutAttributesForItem(at: first)?.frame)
+        XCTAssertEqual(shifted, initial.offsetBy(dx: 0, dy: 44))
+        #if !PERF_BASELINE
+        XCTAssertEqual(measurements.count, calls)
+        #endif
+        load(extra: 150)
+        let replaced = try XCTUnwrap(grid.layout.layoutAttributesForItem(at: first)?.frame)
+        XCTAssertEqual(replaced.height, initial.height + 50, accuracy: 0.01)
+        measurements.removeAll()
+        grid.collectionView.bounds.size.width = 390
+        grid.layout.invalidateLayout()
+        grid.collectionView.layoutIfNeeded()
+        let resized = try XCTUnwrap(grid.layout.layoutAttributesForItem(at: first)?.frame)
+        XCTAssertNotEqual(resized.width, initial.width)
+        XCTAssertEqual(measurements.last, resized.width)
+        XCTAssertEqual(resized.height, resized.width / Defaults.ImageSize.rowAspect + 150 + resized.width, accuracy: 0.01)
+        measurements.removeAll()
+        grid.layout.invalidateEstimatedHeights(for: [.gallery("3")])
+        grid.layout.prepare()
+        XCTAssertFalse(measurements.isEmpty)
+        #if !PERF_BASELINE
+        XCTAssertEqual(measurements.count, 1)
+        measurements.removeAll()
+        let category = grid.collectionView.traitCollection.preferredContentSizeCategory
+        grid.collectionView.traitOverrides.preferredContentSizeCategory = category == .small ? .extraLarge : .small
+        grid.collectionView.updateTraitsIfNeeded()
+        grid.layout.prepare()
+        XCTAssertGreaterThanOrEqual(measurements.count, 15)
+        #endif
+        grid.assertQuery(CGRect(x: 0, y: 450, width: 390, height: 1_600))
+    }
+
+    @MainActor
     func testSameBucketsRefilterBothAxesAndRefreshAfterAnItemMovesIn() throws {
         let grid = PerfGridFixture(galleries: 120)
         for rect in [
@@ -133,7 +182,7 @@ final class PerfGridTests: XCTestCase {
 }
 
 @MainActor
-private final class PerfGridFixture: NSObject, UICollectionViewDataSource {
+final class PerfGridFixture: NSObject, UICollectionViewDataSource {
     let layout = WaterfallCollectionLayout()
     let collectionView: UICollectionView
     private var itemCount = 0
@@ -150,11 +199,12 @@ private final class PerfGridFixture: NSObject, UICollectionViewDataSource {
         load(galleries: galleries)
     }
 
-    func load(galleries: Int) {
+    func load(galleries: Int, provider: ((WaterfallItemID, CGFloat) -> CGFloat)? = nil) {
         var ids = (0..<galleries).map { WaterfallItemID.gallery(String($0)) }
         if !ids.isEmpty { ids.append(.footer) }
         itemCount = ids.count
-        layout.setItems(ids, estimatedGalleryExtraHeight: 0, estimatedFooterHeight: 50)
+        layout.setItems(ids, estimatedGalleryExtraHeight: 0,
+                        estimatedGalleryExtraHeightProvider: provider, estimatedFooterHeight: 50)
         collectionView.reloadData()
         layout.invalidateLayout()
         collectionView.layoutIfNeeded()

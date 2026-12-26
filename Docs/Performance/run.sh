@@ -51,6 +51,8 @@ if [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testHistoryMountBenchmark")
         elif [[ $name == PerfTagsTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testLayoutBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testMenuScrollBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testRelayoutBenchmark")
         elif [[ $name == PerfReadingTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testDatabaseReadingBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testMetadataBenchmark")
