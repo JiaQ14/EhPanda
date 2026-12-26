@@ -4,6 +4,7 @@
 //
 
 import CoreFoundation
+import ComposableArchitecture
 import Foundation
 import XCTest
 @testable import EhPanda
@@ -234,9 +235,243 @@ final class PerfDownloadsTests: XCTestCase {
         XCTAssertEqual(unknown[2].waitingForNetwork, false)
         XCTAssertEqual(unknown[3].id, "106")
     }
+
+    @MainActor
+    func testLibraryStartupSendsOneSnapshotAndKeepsObservingThroughRestore() async {
+        let (stream, updates) = AsyncStream<[GalleryCacheItem]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (scan, releaseScan) = AsyncStream<Void>.makeStream()
+        let (restore, releaseRestore) = AsyncStream<Void>.makeStream()
+        let scanning = expectation(description: "scan started")
+        let restoring = expectation(description: "restoring after failed scan")
+        let options = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 3,
+                                           allowsCellularAccess: true)
+        let cached = makeItem(pageCount: 2, files: [1: "1.jpg"])
+        var replacement = cached
+        replacement.directoryIdentifier = UUID()
+        replacement.pageFiles = [1: "001.jpg"]
+        let imported = makeItem(pageCount: 1, files: [1: "1.jpg"], gid: "987654")
+        let store = TestStore(initialState: CacheReducer.State()) { CacheReducer() } withDependencies: {
+            $0.downloadGroupsClient.updates = { AsyncStream { $0.finish() } }
+            $0.cacheClient.items = { XCTFail("Unexpected second initial read"); return [] }
+            $0.cacheClient.updates = {
+                updates.yield([cached])
+                return stream
+            }
+            $0.cacheClient.refresh = {
+                scanning.fulfill()
+                for await _ in scan {}
+                return false
+            }
+            $0.cacheClient.restoreInterrupted = { value in
+                XCTAssertEqual(value, options)
+                restoring.fulfill()
+                for await _ in restore {}
+            }
+        }
+        await store.send(.onAppear(options, resumesAutomatically: true)) { $0.hasStartedObservation = true }
+        await store.receive(\.itemsUpdated) { $0.items = [cached] }
+        await fulfillment(of: [scanning], timeout: 2)
+        await store.send(.onAppear(options, resumesAutomatically: false))
+        updates.yield([replacement])
+        await store.receive(\.itemsUpdated) { $0.items = [replacement] }
+        releaseScan.finish()
+        await fulfillment(of: [restoring], timeout: 2)
+        updates.yield([replacement, imported])
+        await store.receive(\.itemsUpdated) { $0.items = [replacement, imported] }
+        XCTAssertEqual(store.state.completedIDs, [imported.id])
+        releaseRestore.finish()
+        updates.finish()
+        await store.finish()
+    }
+
+    @MainActor
+    func testLibraryStoresObserveIndependentlyAndCancelPendingRestore() async {
+        let options = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2,
+                                           allowsCellularAccess: false)
+        let (scan, gate) = AsyncStream<Void>.makeStream()
+        let (one, first) = AsyncStream<[GalleryCacheItem]>.makeStream()
+        let (two, second) = AsyncStream<[GalleryCacheItem]>.makeStream()
+        defer { gate.finish(); first.finish(); second.finish() }
+        let started = expectation(description: "both windows started")
+        started.expectedFulfillmentCount = 2
+        let ended = expectation(description: "both subscriptions terminated")
+        ended.expectedFulfillmentCount = 2
+        first.onTermination = { _ in ended.fulfill() }
+        second.onTermination = { _ in ended.fulfill() }
+        func window(_ stream: AsyncStream<[GalleryCacheItem]>, blockRefresh: Bool) -> StoreOf<CacheReducer> {
+            Store(initialState: CacheReducer.State()) { CacheReducer() } withDependencies: {
+                $0.cacheClient.updates = { stream }
+                $0.cacheClient.refresh = {
+                    started.fulfill()
+                    if blockRefresh { for await _ in scan {} }
+                    return true
+                }
+                $0.cacheClient.restoreInterrupted = { _ in XCTFail("Cancelled or disabled restore") }
+            }
+        }
+        let a = window(one, blockRefresh: true)
+        let b = window(two, blockRefresh: false)
+        let observationA = a.send(.onAppear(options, resumesAutomatically: true))
+        let observationB = b.send(.onAppear(options, resumesAutomatically: false))
+        first.yield([])
+        second.yield([])
+        await fulfillment(of: [started], timeout: 2)
+        observationA.cancel()
+        await observationA.finish()
+        let book = makeItem(pageCount: 1, files: [1: "1.jpg"])
+        second.yield([book])
+        second.finish()
+        await observationB.finish()
+        await fulfillment(of: [ended], timeout: 2)
+        XCTAssertTrue(a.items.isEmpty)
+        XCTAssertEqual(b.items, [book])
+        XCTAssertTrue(b.hasLoadedGroups)
+    }
     #endif
 
     #if targetEnvironment(simulator)
+    func testLibraryIndexBenchmark() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let directory = try makeFolder()
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let fingerprint = GalleryCacheDirectoryFingerprint(
+            creationDate: date, modificationDate: date,
+            manifest: .init(modificationDate: date, byteCount: 5_000), jHenTaiMetadata: nil
+        )
+        for (count, pages) in [(24, 32), (512, 96)] {
+            let file = directory.appendingPathComponent("index-\(count).json")
+            let store = GalleryCacheLibraryIndexStore(fileURL: file, maximumByteCount: 64 * 1024 * 1024)
+            var entries = [String: GalleryCacheLibraryIndex.DirectoryEntry]()
+            for id in 1...count {
+                let names = Dictionary(uniqueKeysWithValues: (1...pages).map { ($0, "\($0).jpg") })
+                var book = makeItem(pageCount: pages, files: names, gid: String(id))
+                book.folderName = "Library-\(id)"
+                book.updatedDate = date
+                book.coverFileName = "1.jpg"
+                book.directoryIdentifier = UUID()
+                book.pageIdentifiers = names.mapValues { _ in UUID() }
+                entries[book.folderName] = .init(fingerprint: fingerprint, item: book)
+            }
+            let index = GalleryCacheLibraryIndex(directories: entries)
+            var samples = [String: [Double]]()
+            for pass in 0...7 {
+                let start = CFAbsoluteTimeGetCurrent()
+                try store.save(index)
+                let saved = CFAbsoluteTimeGetCurrent()
+                let loaded = store.load()
+                let read = CFAbsoluteTimeGetCurrent()
+                XCTAssertEqual(try XCTUnwrap(loaded), index)
+                if pass > 0 {
+                    samples["save", default: []].append((saved - start) * 1_000)
+                    samples["load", default: []].append((read - saved) * 1_000)
+                }
+            }
+            let bytes = try Data(contentsOf: file, options: .mappedIfSafe).count
+            for key in samples.keys.sorted() {
+                let values = try XCTUnwrap(samples[key])
+                print("EH_PERF LibraryIndex \(key) books=\(count) pages=\(pages) "
+                      + "median_ms=\(values.sorted()[3]) samples_ms=\(values) checksum=\(bytes)")
+            }
+        }
+    }
+
+    @MainActor
+    func testLibraryStartupBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        var folders = [URL]()
+        defer { for folder in folders { try? files.removeItem(at: folder) } }
+        for (count, pages) in [(16, 4), (128, 8)] {
+            let names = Dictionary(uniqueKeysWithValues: (1...pages).map { ($0, "\($0).jpg") })
+            for id in 1...(count + 8) {
+                let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+                try files.createDirectory(at: folder, withIntermediateDirectories: false)
+                folders.append(folder)
+                try writeFiles(Array(names.values), in: folder)
+                var book = makeItem(pageCount: pages, files: names, gid: String(9_200_000 + id))
+                book.folderName = folder.lastPathComponent
+                book.updatedDate = Date(timeIntervalSince1970: Double(1_700_000_000 + id))
+                book.coverFileName = "1.jpg"
+                book.directoryIdentifier = UUID()
+                book.pageIdentifiers = names.mapValues { _ in UUID() }
+                try manifestData(book).write(to: folder.appendingPathComponent(GalleryCacheItem.manifestFileName))
+            }
+            let primed = await manager.refresh(manual: true)
+            XCTAssertTrue(primed)
+            var samples = [String: [Double]]()
+            var publications = [Int]()
+            for pass in 0...7 {
+                // Drain the presenter's 400 ms debounce from the previous change, outside timing.
+                try await Task.sleep(for: .milliseconds(650))
+                let start = CFAbsoluteTimeGetCurrent()
+                let refreshed = await manager.refresh(manual: true)
+                let clean = CFAbsoluteTimeGetCurrent() - start
+                XCTAssertTrue(refreshed)
+
+                // Move one folder within the same container after the first snapshot. This distinguishes
+                // the recheck from duplicate cached values without racing the file presenter at startup.
+                let removed = try XCTUnwrap(folders.last)
+                let destination = try makeFolder().appendingPathComponent(removed.lastPathComponent)
+                let remaining = folders.count - 1
+                let done = expectation(description: "Files deletion reached the store")
+                var counts = [Int]()
+                var times = [Double]()
+                let store = Store(initialState: CacheReducer.State()) {
+                    CacheReducer()
+                    Reduce<CacheReducer.State, CacheReducer.Action> { state, action in
+                        if case .itemsUpdated = action {
+                            times.append(CFAbsoluteTimeGetCurrent())
+                            if counts.isEmpty {
+                                do { try files.moveItem(at: removed, to: destination) }
+                                catch { XCTFail("Unable to move fixture: \(error)") }
+                            }
+                            counts.append(state.items.count)
+                            if counts.last == remaining, !counts.dropLast().contains(remaining) { done.fulfill() }
+                        }
+                        return .none
+                    }
+                } withDependencies: {
+                    $0.cacheClient = .live
+                    $0.downloadGroupsClient = .testValue
+                }
+                let options = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 1,
+                                                   allowsCellularAccess: false)
+                let begin = CFAbsoluteTimeGetCurrent()
+                let observation = store.send(.onAppear(options, resumesAutomatically: false))
+                await fulfillment(of: [done], timeout: 10)
+                observation.cancel()
+                await observation.finish()
+                let checked = try XCTUnwrap(counts.firstIndex(of: remaining))
+                folders.removeLast()
+                XCTAssertEqual(counts.first, remaining + 1)
+                XCTAssertEqual(store.items.map(\.id), (1...remaining).reversed().map { String(9_200_000 + $0) })
+                XCTAssertEqual(store.items.reduce(0) { $0 + $1.cachedPageCount }, remaining * pages)
+                #if !PERF_BASELINE
+                XCTAssertEqual(checked, 1)
+                #endif
+                if pass > 0 {
+                    samples["clean", default: []].append(clean * 1_000)
+                    samples["first", default: []].append((times[0] - begin) * 1_000)
+                    samples["checked", default: []].append((times[checked] - begin) * 1_000)
+                    publications.append(checked + 1)
+                }
+            }
+            for key in samples.keys.sorted() {
+                let values = try XCTUnwrap(samples[key])
+                print("EH_PERF LibraryStartup \(key) books=\(count) pages=\(pages) "
+                      + "median_ms=\(values.sorted()[3]) samples_ms=\(values) checksum=\(count * pages) "
+                      + "publications=\(publications)")
+            }
+            for folder in folders { try files.removeItem(at: folder) }
+            folders.removeAll()
+            _ = await manager.refresh(manual: true)
+        }
+    }
+
     func testInterruptedManifestAndOperationWithoutLibrarySubscriber() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         let manager = GalleryCacheManager.shared
@@ -354,6 +589,50 @@ final class PerfDownloadsTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    func testReusedIndexPreservesRepairsAndRejectsReplacedDirectoryLink() async throws {
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        try writeFiles(["1.jpg"], in: folder)
+        let firstID = UUID()
+        var dirty = makeItem(pageCount: 3, files: [0: "0.jpg", 1: "1.jpg", 4: "4.jpg"])
+        dirty.folderName = "Renamed"
+        dirty.status = .downloading
+        dirty.pageIdentifiers = [0: UUID(), 1: firstID, 2: UUID(), 4: UUID()]
+        let remote = try XCTUnwrap(URL(string: "https://gallery.invalid/2.jpg"))
+        dirty.remoteImageURLs = [1: remote, 2: remote, 3: folder, 4: remote]
+        dirty.originalImageURLs = [0: remote, 2: folder, 3: remote]
+        let manifest = folder.appendingPathComponent(GalleryCacheItem.manifestFileName)
+        try manifestData(dirty).write(to: manifest)
+        for _ in 0..<2 {
+            let refreshed = await manager.refresh(manual: true)
+            XCTAssertTrue(refreshed)
+            let result = await manager.item(gid: dirty.id)
+            let book = try XCTUnwrap(result)
+            XCTAssertEqual(book.folderName, folder.lastPathComponent)
+            XCTAssertEqual(book.status, .paused)
+            XCTAssertEqual(book.resumeOnLaunch, true)
+            XCTAssertEqual(book.pageFiles, [1: "1.jpg"])
+            XCTAssertEqual(book.pageIdentifiers, [1: firstID])
+            XCTAssertEqual(book.remoteImageURLs, [2: remote])
+            XCTAssertEqual(book.originalImageURLs, [3: remote])
+        }
+
+        let target = try makeFolder().appendingPathComponent("Original", isDirectory: true)
+        try files.moveItem(at: folder, to: target)
+        try files.createSymbolicLink(at: folder, withDestinationURL: target)
+        _ = await manager.refresh(manual: true)
+        let removed = await manager.item(gid: dirty.id)
+        XCTAssertNil(removed)
+        XCTAssertTrue(files.fileExists(atPath: target.appendingPathComponent("1.jpg").path))
+        XCTAssertTrue(files.fileExists(atPath: target.appendingPathComponent(GalleryCacheItem.manifestFileName).path))
+    }
+
     func testItemSubscriptionLifecycle() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         let manager = GalleryCacheManager.shared

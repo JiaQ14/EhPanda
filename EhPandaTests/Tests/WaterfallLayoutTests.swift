@@ -2305,8 +2305,6 @@ final class DownloadGroupPresentationTests: XCTestCase {
         var state = CacheReducer.State()
         state.hasLoadedGroups = true
         state.hasStartedObservation = true
-        state.hasRefreshedLibrary = true
-        state.hasRestoredDownloads = true
         let groupID = UUID()
         try state.groups.apply(.create(groupID, "Reading Later"))
         try state.groups.apply(.create(UUID(), "A longer group name for collected editions"))

@@ -171,11 +171,6 @@ struct CacheReducer {
         case detail(String)
     }
 
-    private enum CancelID {
-        case observeUpdates
-        case observeGroups
-    }
-
     @ObservableState
     struct State: Equatable {
         var route: Route?
@@ -188,8 +183,6 @@ struct CacheReducer {
         private(set) var completedIDs = Set<String>()
         var searchText = ""
         var hasStartedObservation = false
-        var hasRefreshedLibrary = false
-        var hasRestoredDownloads = false
         var groups = DownloadGroupLibrary()
         var groupFilter: DownloadGroupFilter = .all
         var hasLoadedGroups = false
@@ -207,10 +200,8 @@ struct CacheReducer {
     enum Action: BindableAction {
         case binding(BindingAction<State>)
         case onAppear(CacheDownloadOptions, resumesAutomatically: Bool)
-        case observeUpdates
         case itemsUpdated([GalleryCacheItem])
         case refresh
-        case observeGroups
         case groupsUpdated(Result<DownloadGroupLibrary, DownloadGroupError>)
         case mutateGroups(DownloadGroupMutation)
         case groupMutationFinished(DownloadGroupError?)
@@ -240,53 +231,33 @@ struct CacheReducer {
                 return .none
 
             case .onAppear(let options, let resumesAutomatically):
-                var effects = [Effect<Action>]()
-                if !state.hasStartedObservation {
-                    state.hasStartedObservation = true
-                    effects.append(.send(.observeUpdates))
-                    effects.append(.send(.observeGroups))
-                }
-                let shouldRefreshLibrary = !state.hasRefreshedLibrary
-                if shouldRefreshLibrary {
-                    state.hasRefreshedLibrary = true
-                }
-                let shouldRestoreDownloads = !state.hasRestoredDownloads && resumesAutomatically
-                if !state.hasRestoredDownloads {
-                    state.hasRestoredDownloads = true
-                }
-                if shouldRefreshLibrary || shouldRestoreDownloads {
-                    effects.append(.run { send in
-                        await send(.itemsUpdated(await cacheClient.items()))
-                        if shouldRefreshLibrary {
-                            _ = await cacheClient.refresh()
+                guard !state.hasStartedObservation else { return .none }
+                state.hasStartedObservation = true
+                return .merge(
+                    .run { send in
+                        // Registration already yields the latest index. Deliver it before scanning,
+                        // then keep draining this same stream while interrupted downloads restart.
+                        var updates = await cacheClient.updates().makeAsyncIterator()
+                        if let initial = await updates.next() {
+                            await send(.itemsUpdated(initial))
                         }
-                        if shouldRestoreDownloads {
-                            await cacheClient.restoreInterrupted(options)
+                        guard !Task.isCancelled else { return }
+                        async let startup: Void = refreshLibrary(restoring: resumesAutomatically ? options : nil)
+                        while let items = await updates.next() {
+                            await send(.itemsUpdated(items))
                         }
-                    })
-                }
-                return effects.isEmpty ? .none : .merge(effects)
-
-            case .observeUpdates:
-                return .run { send in
-                    let stream = await cacheClient.updates()
-                    for await items in stream {
-                        await send(.itemsUpdated(items))
+                        await startup
+                    },
+                    .run { send in
+                        for await result in await downloadGroupsClient.updates() {
+                            await send(.groupsUpdated(result))
+                        }
                     }
-                }
-                .cancellable(id: CancelID.observeUpdates, cancelInFlight: true)
+                )
 
             case .itemsUpdated(let items):
                 state.items = items
                 return .none
-
-            case .observeGroups:
-                return .run { send in
-                    for await result in await downloadGroupsClient.updates() {
-                        await send(.groupsUpdated(result))
-                    }
-                }
-                .cancellable(id: CancelID.observeGroups, cancelInFlight: true)
 
             case .groupsUpdated(.success(let library)):
                 state.groups = library
@@ -360,6 +331,14 @@ struct CacheReducer {
                 return .run { _ in await cacheClient.deleteAll() }
 
             }
+        }
+    }
+
+    private func refreshLibrary(restoring options: CacheDownloadOptions?) async {
+        guard !Task.isCancelled else { return }
+        _ = await cacheClient.refresh()
+        if let options, !Task.isCancelled {
+            await cacheClient.restoreInterrupted(options)
         }
     }
 }

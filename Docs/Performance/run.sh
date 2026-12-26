@@ -46,6 +46,8 @@ if [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testInterruptedManifestAndOperationWithoutLibrarySubscriber")
             tests+=("-only-testing:EhPandaTests/$name/testManifestBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testPublicationBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testLibraryIndexBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testLibraryStartupBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testItemObservationBenchmark")
             if [[ $variant == new ]]; then
                 tests+=("-only-testing:EhPandaTests/$name/testItemSubscriptionLifecycle")

@@ -11,10 +11,10 @@ import Network
 import ComposableArchitecture
 
 struct CacheClient {
-    let items: () async -> [GalleryCacheItem]
-    let updates: () async -> AsyncStream<[GalleryCacheItem]>
+    var items: () async -> [GalleryCacheItem]
+    var updates: () async -> AsyncStream<[GalleryCacheItem]>
     var itemUpdates: (String) async -> AsyncStream<GalleryCacheItem?>
-    let refresh: () async -> Bool
+    var refresh: () async -> Bool
     let item: (String) async -> GalleryCacheItem?
     let enqueue: (Gallery, GalleryDetail, CacheDownloadOptions) async -> Void
     let pause: (String) async -> Void
@@ -22,7 +22,7 @@ struct CacheClient {
     let resume: (String, CacheDownloadOptions) async -> Void
     let retryPage: (String, Int, CacheDownloadOptions) async -> Void
     let resumeAll: (CacheDownloadOptions) async -> Void
-    let restoreInterrupted: (CacheDownloadOptions) async -> Void
+    var restoreInterrupted: (CacheDownloadOptions) async -> Void
     let delete: (String) async -> Void
     let deleteAll: () async -> Void
     let invalidatePage: (String, Int, UUID, UUID) async -> Void
@@ -1019,34 +1019,38 @@ struct GalleryCacheDirectoryFingerprint: Codable, Equatable {
     let jHenTaiMetadata: FileFingerprint?
 
     static func capture(at directoryURL: URL) -> Self? {
+        captureDirectory(at: directoryURL, includingIdentity: false)?.fingerprint
+    }
+
+    fileprivate static func captureDirectory(
+        at directoryURL: URL, includingIdentity: Bool
+    ) -> (fingerprint: Self, identifier: AnyHashable?)? {
         var directoryURL = directoryURL
         directoryURL.removeAllCachedResourceValues()
-        guard let directoryValues = try? directoryURL.resourceValues(
-            forKeys: [
-                .creationDateKey,
-                .contentModificationDateKey,
-                .isDirectoryKey,
-                .isSymbolicLinkKey
-            ]
-        ),
+        var keys: Set<URLResourceKey> = [
+            .creationDateKey, .contentModificationDateKey, .isDirectoryKey, .isSymbolicLinkKey
+        ]
+        if includingIdentity { keys.insert(.fileResourceIdentifierKey) }
+        guard let directoryValues = try? directoryURL.resourceValues(forKeys: keys),
               directoryValues.isDirectory == true,
               directoryValues.isSymbolicLink != true
         else { return nil }
 
-        return .init(
+        let fingerprint = Self(
             creationDate: directoryValues.creationDate,
             modificationDate: directoryValues.contentModificationDate,
             manifest: fileFingerprint(
                 at: directoryURL.appendingPathComponent(
-                    GalleryCacheItem.manifestFileName
+                    GalleryCacheItem.manifestFileName, isDirectory: false
                 )
             ),
             jHenTaiMetadata: fileFingerprint(
                 at: directoryURL.appendingPathComponent(
-                    JHenTaiCacheImporter.metadataFileName
+                    JHenTaiCacheImporter.metadataFileName, isDirectory: false
                 )
             )
         )
+        return (fingerprint, directoryValues.fileResourceIdentifier as? AnyHashable)
     }
 
     fileprivate static func fileFingerprint(at fileURL: URL) -> FileFingerprint? {
@@ -1852,11 +1856,7 @@ actor GalleryCacheManager {
         guard let rootURL = prepareRootDirectory(),
               let directoryURLs = try? FileManager.default.contentsOfDirectory(
                 at: rootURL,
-                includingPropertiesForKeys: [
-                    .isDirectoryKey,
-                    .isSymbolicLinkKey,
-                    .fileResourceIdentifierKey
-                ],
+                includingPropertiesForKeys: [],
                 options: [.skipsHiddenFiles]
               )
         else { return false }
@@ -1873,58 +1873,47 @@ actor GalleryCacheManager {
 
         for directoryURL in directoryURLs {
             let standardizedDirectoryURL = directoryURL.standardizedFileURL
-            guard !busyFolders.contains(standardizedDirectoryURL.lastPathComponent) else { continue }
-            guard let resourceValues = try? standardizedDirectoryURL.resourceValues(
-                forKeys: [
-                    .isDirectoryKey,
-                    .isSymbolicLinkKey,
-                    .fileResourceIdentifierKey
-                ]
-            ),
-                  resourceValues.isDirectory == true,
-                  resourceValues.isSymbolicLink != true,
-                  let initialFingerprint = GalleryCacheDirectoryFingerprint.capture(
-                    at: standardizedDirectoryURL
+            let folderName = standardizedDirectoryURL.lastPathComponent
+            guard !busyFolders.contains(folderName),
+                  let directory = GalleryCacheDirectoryFingerprint.captureDirectory(
+                    at: standardizedDirectoryURL, includingIdentity: true
                   )
             else { continue }
 
-            let folderName = standardizedDirectoryURL.lastPathComponent
             let item: GalleryCacheItem
+            let fingerprint: GalleryCacheDirectoryFingerprint
             // A later progress write may have refreshed the fingerprint after an external edit.
             if let previousEntry = previousDirectories[folderName],
                !deferredManualGIDs.contains(previousEntry.item.id),
-               previousEntry.fingerprint == initialFingerprint,
+               previousEntry.fingerprint == directory.fingerprint,
                let indexedItem = normalizedIndexedItem(
                 previousEntry.item,
                 folderName: folderName
                )
             {
                 item = indexedItem
+                // Reuse performed no writes. Do not stamp an unscanned, concurrent Files
+                // edit onto the old item; the next refresh must still see that change.
+                fingerprint = directory.fingerprint
                 if previousEntry.item.status.isActive { reusedAllEntries = false }
-            } else if let reconciledItem = reconciledItem(
-                from: standardizedDirectoryURL
-            ) {
+            } else if let reconciledItem = reconciledItem(from: standardizedDirectoryURL),
+                      let updated = GalleryCacheDirectoryFingerprint.capture(at: standardizedDirectoryURL) {
                 reusedAllEntries = false
                 item = reconciledItem
+                fingerprint = updated
             } else {
                 continue
             }
 
-            guard !busy.contains(item.id),
-                  let directoryIdentifier = item.directoryIdentifier,
-                  let finalFingerprint = GalleryCacheDirectoryFingerprint.capture(
-                    at: standardizedDirectoryURL
-                  )
-            else { continue }
-            if initialFingerprint != finalFingerprint { reusedAllEntries = false }
+            guard !busy.contains(item.id), let directoryIdentifier = item.directoryIdentifier else { continue }
             reconciledDirectories[folderName] = .init(
-                fingerprint: finalFingerprint,
+                fingerprint: fingerprint,
                 item: item
             )
             reconciledManagedDirectories[item.id, default: [:]][standardizedDirectoryURL] = .init(
                 url: standardizedDirectoryURL,
                 directoryIdentifier: directoryIdentifier,
-                fileResourceIdentifier: resourceValues.fileResourceIdentifier as? AnyHashable,
+                fileResourceIdentifier: directory.identifier,
                 createdByCurrentManager: false
             )
         }
@@ -2028,17 +2017,23 @@ actor GalleryCacheManager {
 
         var item = indexedItem
         item.folderName = folderName
-        item.remoteImageURLs = item.remoteImageURLs.filter {
-            isValidRemoteURL($0.value) && (1...item.pageCount).contains($0.key)
+        let pages = 1...item.pageCount
+        if !item.remoteImageURLs.isEmpty {
+            item.remoteImageURLs = item.remoteImageURLs.filter {
+                pages.contains($0.key) && isValidRemoteURL($0.value)
+            }
         }
-        item.originalImageURLs = item.originalImageURLs.filter {
-            isValidRemoteURL($0.value) && (1...item.pageCount).contains($0.key)
+        if !item.originalImageURLs.isEmpty {
+            item.originalImageURLs = item.originalImageURLs.filter {
+                pages.contains($0.key) && isValidRemoteURL($0.value)
+            }
         }
-        item.pageFiles = item.pageFiles.filter {
-            (1...item.pageCount).contains($0.key)
+        // Canonical page maps can retain the decoded dictionaries' storage.
+        if !item.pageFiles.keys.allSatisfy(pages.contains) {
+            item.pageFiles = item.pageFiles.filter { pages.contains($0.key) }
         }
-        item.pageIdentifiers = item.pageIdentifiers?.filter {
-            item.pageFiles[$0.key] != nil
+        if let identifiers = item.pageIdentifiers, identifiers.keys.contains(where: { item.pageFiles[$0] == nil }) {
+            item.pageIdentifiers = identifiers.filter { item.pageFiles[$0.key] != nil }
         }
         if item.status.isActive {
             item.status = .paused
