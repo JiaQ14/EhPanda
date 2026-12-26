@@ -20,12 +20,17 @@ variant = 'loading' if ENV['EH_LOADING'] == '1'
 variant = 'downloads' if ENV['EH_DOWNLOADS'] == '1'
 variant = 'shelf' if ENV['EH_SHELF'] == '1'
 upgrade = ENV['EH_UPGRADE_181'] == '1'
+stop = ENV['EH_STOP']
+if stop
+  raise 'Interrupt only a real 181 upgrade' unless upgrade && %w[checkpoint staged replaced encoded saved].include?(stop)
+end
 if upgrade
   raise 'Use the downloads probe without a synthetic legacy index' unless variant == 'downloads' && !ENV['EH_LEGACY_INDEX']
   require_relative 'upgrade'
 end
 install = lambda do |commit|
-  app = File.join(root, "dd-#{variant}-#{commit}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
+  target = stop && commit == revision ? 'interrupt' : variant
+  app = File.join(root, "dd-#{target}-#{commit}", 'Build/Products/Release-iphonesimulator/EhPanda.app')
   raise 'Missing simulator build' unless File.file?(File.join(app, 'EhPanda'))
   raise 'Cannot install simulator build' unless system('xcrun', 'simctl', 'install', sim, app)
 end
@@ -60,6 +65,17 @@ end
     audit = UpgradeAudit.new(sim, bundle, env.fetch('SIMCTL_CHILD_EH_CASE'), profile)
     install.call(revision)
     legacy = '1'
+    if stop
+      output, status = Open3.capture2e(env.merge('SIMCTL_CHILD_EH_STOP' => stop),
+                                     'xcrun', 'simctl', 'launch', '--console', sim, bundle)
+      unless output.lines.map(&:strip).include?("EH_STOP #{stop}")
+        warn output.lines.grep(/EH_FAILED|error:|Fatal error|Precondition failed|Exception|terminated|Signal|EH_STOP/).last(8)
+        raise "Missing interruption marker for #{stop}: #{status}"
+      end
+      audit.verify_interrupted(stop)
+      # After the atomic write, the first restart should already reuse the new index.
+      legacy = nil if stop == 'saved'
+    end
   end
   rows = []
   (0..runs).each do |index|

@@ -24,11 +24,17 @@ class UpgradeAudit
     raise 'Invalid launch case' unless /\A[0-9a-f-]{36}\z/.match?(uuid)
     @sim, @bundle, @uuid, @profile = sim, bundle, uuid, profile
     @history, @positions, @books = profile == 'large' ? [16_384, 4096, 256] : [64, 48, 16]
-    @before = snapshot(-1)
+    @before = snapshot(-1, 1, [])
   end
 
   def verify(index)
-    raise 'Data changed during upgrade' unless @before == snapshot(index)
+    raise 'Data changed during upgrade' unless @before == snapshot(index, 3, COLUMNS)
+  end
+
+  def verify_interrupted(stage)
+    columns = %w[checkpoint staged].include?(stage) ? [] : COLUMNS
+    schema = stage == 'saved' ? 3 : 1
+    raise 'Data changed on interruption' unless @before == snapshot(stage, schema, columns)
   end
 
   private
@@ -57,16 +63,16 @@ class UpgradeAudit
     end
   end
 
-  def snapshot(index)
+  def snapshot(index, expected_schema, expected_columns)
     path, status = Open3.capture2('xcrun', 'simctl', 'get_app_container', @sim, @bundle, 'data')
     raise 'No isolated data container' unless status.success? && path.strip.start_with?('/')
     root = File.join(path.strip, 'Library/Application Support', "Launch-#{@uuid}")
     db = File.join(root, 'Model.sqlite')
     library = JSON.parse(File.read(File.join(root, 'GalleryCacheLibraryIndex-v1.json')))
     schema = library.fetch('schemaVersion')
-    raise 'Wrong disk schema' unless schema == (index < 0 ? 1 : 3)
+    raise 'Wrong disk schema' unless schema == expected_schema
     columns, status = Open3.capture2('sqlite3', '-batch', '-init', '/dev/null', '-readonly', db, INDEX_SQL)
-    raise 'Unexpected physical indexes' unless status.success? && columns.split == (index < 0 ? [] : COLUMNS)
+    raise 'Unexpected physical indexes' unless status.success? && columns.split == expected_columns
     digest = Digest::SHA256.new
     rows = 0
     IO.popen(['sqlite3', '-batch', '-init', '/dev/null', '-readonly', db, DATA_SQL]) do |stream|

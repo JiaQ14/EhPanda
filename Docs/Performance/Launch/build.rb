@@ -11,6 +11,10 @@ variant = ENV['EH_PHASES'] == '1' ? 'phases' : 'launch'
 variant = 'loading' if ENV['EH_LOADING'] == '1'
 variant = 'downloads' if ENV['EH_DOWNLOADS'] == '1'
 variant = 'shelf' if ENV['EH_SHELF'] == '1'
+if ENV['EH_INTERRUPT_BUILD'] == '1'
+  raise 'Interruptions require the offline downloads probe' unless variant == 'downloads'
+  variant = 'interrupt'
+end
 raise 'Expected a local commit' unless /\A[0-9a-f]{8,40}\z/.match?(revision)
 checkout = Dir.mktmpdir("launch-#{revision}-", root)
 puts "LAUNCH_CHECKOUT=#{checkout}"
@@ -77,7 +81,31 @@ Dir.chdir(File.join(checkout, 'EhPanda')) do
          'fatalError("The offline launch fixture must not issue any requests")')
   require_relative 'phases' unless %w[launch shelf].include?(variant)
   require_relative 'shelf' if variant == 'shelf'
-  require_relative 'downloads' if variant == 'downloads'
+  require_relative 'downloads' if %w[downloads interrupt].include?(variant)
+  if variant == 'interrupt'
+    # The guard in Probe.swift rejects device builds. Only the disposable copy gets these hooks.
+    File.open(app, 'a') do |f|
+      f.puts <<~'SWIFT'
+
+        extension LaunchProbe {
+            nonisolated static func stopAt(_ stage: String) {
+                guard ProcessInfo.processInfo.environment["EH_STOP"] == stage else { return }
+                print("EH_STOP \(stage)")
+                fflush(stdout)
+                _exit(73)
+            }
+        }
+      SWIFT
+    end
+    migrator = 'Database/Migration/CoreDataMigrator.swift'
+    checkpoint = 'try forceWALCheckpointingForStore(at: storeURL)'
+    inject(migrator, checkpoint, checkpoint + %Q{\n        LaunchProbe.stopAt("checkpoint")})
+    replace = 'try NSPersistentStoreCoordinator.replaceStore(at: storeURL, withStoreAt: currentURL)'
+    inject(migrator, replace, %Q{LaunchProbe.stopAt("staged")\n        #{replace}\n        LaunchProbe.stopAt("replaced")})
+    write = 'try data.write(to: fileURL, options: .atomic)'
+    inject('App/Tools/Clients/CacheClient.swift', write,
+           %Q{LaunchProbe.stopAt("encoded")\n        #{write}\n        LaunchProbe.stopAt("saved")})
+  end
 end
 exec('xcodebuild', '-project', File.join(checkout, 'EhPanda.xcodeproj'), '-scheme', 'EhPanda',
      '-configuration', 'Release', '-destination', "platform=iOS Simulator,id=#{sim}",
