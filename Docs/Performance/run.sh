@@ -42,6 +42,9 @@ if [[ $action == measure ]]; then
     for name in "$@"; do
         tests+=("-only-testing:EhPandaTests/$name/testBenchmark")
         if [[ $name == PerfDownloadsTests ]]; then
+            tests+=("-only-testing:EhPandaTests/$name/testInterruptedManifestAndOperationWithoutLibrarySubscriber")
+            tests+=("-only-testing:EhPandaTests/$name/testManifestBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testPublicationBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testReaderSnapshotBenchmark")
         elif [[ $name == PerfDatabaseTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testHistoryBenchmark")

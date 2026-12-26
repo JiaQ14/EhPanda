@@ -1671,39 +1671,47 @@ actor GalleryCacheManager {
     }
 
     private var sortedItems: [GalleryCacheItem] {
-        let positions = Dictionary(pendingGIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-        return storedItems.values.map { item in
-            var snapshot = item
-            if let options = pendingOptions[item.id] {
-                snapshot.waitingForNetwork = connectivity?.permits(options) == false
-            }
-            return snapshot
-        }.sorted { lhs, rhs in
-            if lhs.status.isActive && rhs.status.isActive {
-                return (positions[lhs.id] ?? -1) < (positions[rhs.id] ?? -1)
-            }
-            let lhsRank = statusRank(lhs.status)
-            let rhsRank = statusRank(rhs.status)
-            return lhsRank == rhsRank
-                ? lhs.updatedDate > rhs.updatedDate
-                : lhsRank < rhsRank
-        }
+        Self.sortedItems(storedItems, pending: pendingGIDs, options: pendingOptions, connectivity: connectivity)
     }
 
-    private func statusRank(_ status: GalleryCacheStatus) -> Int {
-        switch status {
-        case .queued, .resolving, .downloading:
-            return 0
-        case .paused, .failed:
-            return 1
-        case .completed:
-            return 2
+    nonisolated static func sortedItems(
+        _ items: [String: GalleryCacheItem],
+        pending: [String],
+        options: [String: CacheDownloadOptions],
+        connectivity: DownloadConnectivity?
+    ) -> [GalleryCacheItem] {
+        let positions = Dictionary(pending.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+        // Sort small keys in dictionary order, not whole galleries with page maps.
+        // Indices never leave this immutable snapshot; ties keep the original order.
+        var order = items.indices.map { index in
+            let entry = items[index]
+            let rank: Int
+            switch entry.value.status {
+            case .queued, .resolving, .downloading: rank = 0
+            case .paused, .failed: rank = 1
+            case .completed: rank = 2
+            }
+            let position = rank == 0 ? positions[entry.key] ?? -1 : -1
+            return (index: index, rank: rank, position: position, date: entry.value.updatedDate)
+        }
+        order.sort { lhs, rhs in
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            return lhs.rank == 0 ? lhs.position < rhs.position : lhs.date > rhs.date
+        }
+        return order.map { key in
+            var snapshot = items[key.index].value
+            if let option = options[snapshot.id] {
+                snapshot.waitingForNetwork = connectivity?.permits(option) == false
+            }
+            return snapshot
         }
     }
 
     private func publish() {
-        let items = sortedItems
-        continuations.values.forEach { $0.yield(items) }
+        if !continuations.isEmpty {
+            let items = sortedItems
+            continuations.values.forEach { $0.yield(items) }
+        }
         for (operationID, subscribers) in operationContinuations {
             guard operationOutcomes[operationID] == nil,
                   let gid = operationGIDsByID[operationID],
@@ -2161,15 +2169,21 @@ actor GalleryCacheManager {
         }
     }
 
-    private func writeManifest(_ item: GalleryCacheItem, to directoryURL: URL) throws {
+    nonisolated static func manifestData(_ item: GalleryCacheItem) throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // A checkpoint is rewritten for every page. Keep the same size limit
+        // and indentation, but order keys only on infrequent state changes.
+        encoder.outputFormatting = item.status == .downloading ? [.prettyPrinted] : [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(item)
         guard data.count <= Self.maximumManifestByteCount else {
             throw GalleryCacheManagerError.invalidMetadata
         }
-        try data.write(
+        return data
+    }
+
+    private func writeManifest(_ item: GalleryCacheItem, to directoryURL: URL) throws {
+        try Self.manifestData(item).write(
             to: directoryURL.appendingPathComponent(GalleryCacheItem.manifestFileName),
             options: .atomic
         )
