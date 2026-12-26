@@ -74,6 +74,9 @@ elif [[ $action == measure ]]; then
             fi
         elif [[ $name == PerfReaderPixelsTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testManagerBenchmark")
+        elif [[ $name == PerfReaderCollectionTests ]]; then
+            tests+=("-only-testing:EhPandaTests/$name/testLargePageBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testPacedPageBenchmark")
         elif [[ $name == PerfDatabaseTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testHistoryBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testHistoryMountBenchmark")

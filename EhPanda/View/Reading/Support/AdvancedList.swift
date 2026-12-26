@@ -1081,6 +1081,8 @@ final class ReadingImageSlotView: UIView {
         var options: KingfisherOptionsInfo = [
             .processor(processor),
             .cacheSerializer(ReaderImageCacheSerializer()),
+            // A memory hit must not re-enter vertical layout while UIKit is dequeuing a cell.
+            .callbackQueue(.mainAsync),
             .backgroundDecode
         ]
         if imageURL.isFileURL {
