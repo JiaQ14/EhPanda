@@ -52,6 +52,8 @@ elif [[ $action == measure ]]; then
     run="$products/Metrics.xctestrun"
     for name in "$@"; do
         if [[ $variant == new && ( $name == PerfReaderCollectionTests/testVerticalPagingStress ||
+                                    $name == PerfReaderCollectionTests/testVerticalPagingAlternateCadence ||
+                                    $name == PerfReaderCollectionTests/testVerticalPagingShiftedTrace ||
                                     $name == PerfReaderCollectionTests/testLocalLookaheadCost ) ]]; then
             tests+=("-only-testing:EhPandaTests/$name")
             continue

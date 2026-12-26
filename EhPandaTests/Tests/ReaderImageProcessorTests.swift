@@ -112,7 +112,7 @@ final class ReaderImageProcessorTests: XCTestCase {
             XCTAssertNotNil(image.kf.frameSource?.frame(at: 1, maxSize: nil))
             await ReaderLocalLookahead.shared.prepare(url, processor: processor)
             XCTAssertNil(KingfisherManager.shared.cache.retrieveImageInMemoryCache(
-                forKey: url.cacheKey, options: options
+                forKey: processor.cacheKey(for: url), options: options
             ))
         }
     }

@@ -1149,6 +1149,7 @@ final class ReadingImageSlotView: UIView {
         let requestID = imageLoadRequestGate.begin()
 
         let processor = model.processor(for: imageURL, targetPixelSize: targetPixelSize)
+        let key = processor.cacheKey(for: imageURL)
         var options: KingfisherOptionsInfo = [
             .processor(processor),
             .cacheSerializer(ReaderImageCacheSerializer()),
@@ -1158,11 +1159,18 @@ final class ReadingImageSlotView: UIView {
         ]
         if imageURL.isFileURL {
             options.append(.cacheMemoryOnly)
+            // These renditions never go to disk. Skip both synchronous disk probes on a miss.
+            if processor.fileRevision != nil,
+               KingfisherManager.shared.cache.retrieveImageInMemoryCache(
+                   forKey: key, options: [.processor(processor), .memoryCacheAccessExtendingExpiration(.none)]
+               ) == nil {
+                options.append(.forceRefresh)
+            }
         } else {
             options.append(.cacheOriginalImage)
         }
         imageView.kf.setImage(
-            with: imageURL,
+            with: imageURL.convertToSource(overrideCacheKey: key),
             options: options,
             progressBlock: { [weak self] received, total in
                 guard let self, total > 0,

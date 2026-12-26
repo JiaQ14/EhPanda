@@ -77,7 +77,8 @@ actor ReaderLocalLookahead {
         else { return }
         let cache = KingfisherManager.shared.cache
         let options = KingfisherParsedOptionsInfo([.processor(processor), .cacheMemoryOnly, .backgroundDecode])
-        guard cache.retrieveImageInMemoryCache(forKey: url.cacheKey, options: options) == nil else { return }
+        let key = processor.cacheKey(for: url)
+        guard cache.retrieveImageInMemoryCache(forKey: key, options: options) == nil else { return }
         // A miss or a rejected input stays a normal on-demand load, never a page failure.
         // Inspect the opened file, not URL resource values cached before a Files replacement.
         let directory = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -94,9 +95,9 @@ actor ReaderLocalLookahead {
         guard !Task.isCancelled, let data = try? file.read(upToCount: length + 1), data.count == length,
               !Task.isCancelled, ReaderAnimatedImageData(data: data) == nil,
               let image = processor.process(item: .data(data), options: options), !Task.isCancelled,
-              cache.retrieveImageInMemoryCache(forKey: url.cacheKey, options: options) == nil
+              cache.retrieveImageInMemoryCache(forKey: key, options: options) == nil
         else { return }
-        cache.store(image, forKey: url.cacheKey, options: options, toDisk: false)
+        cache.store(image, forKey: key, options: options, toDisk: false)
     }
 }
 
@@ -111,6 +112,12 @@ struct ReaderImageProcessor: ImageProcessor {
         cache.countLimit = 1024
         return cache
     }()
+
+    // Kingfisher also looks up the unprocessed original, without our processor identifier.
+    func cacheKey(for url: URL) -> String {
+        guard url.isFileURL, let fileRevision else { return url.cacheKey }
+        return sourceKey ?? url.cacheKey + "|" + fileRevision.uuidString
+    }
 
     var identifier: String {
         let width = Int(targetPixelSize.width.rounded())
