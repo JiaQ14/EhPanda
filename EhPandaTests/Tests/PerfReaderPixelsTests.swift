@@ -824,7 +824,6 @@ final class PerfReaderCollectionTests: XCTestCase {
         }
     }
 
-    #if !PERF_BASELINE
     @MainActor func testPacedPageBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         try await largePages { window, files in
@@ -832,7 +831,12 @@ final class PerfReaderCollectionTests: XCTestCase {
                                             ("vertical", false, true)] {
                 var metrics = [String: [Double]]()
                 for pass in 0...5 {
+                    #if PERF_BASELINE
+                    // 181 has no local lookahead. Use the same dwell without simulating a warm cache.
+                    let modes = [false]
+                    #else
                     let modes = pass.isMultiple(of: 2) ? [false, true] : [true, false]
+                    #endif
                     for warm in modes {
                         let values = try await read(in: window, count: 2048, dual: dual, vertical: vertical,
                                                     pages: files, large: true, warmNext: warm)
@@ -852,6 +856,7 @@ final class PerfReaderCollectionTests: XCTestCase {
         }
     }
 
+    #if !PERF_BASELINE
     @MainActor func testVerticalPagingStress() async throws {
         try await verticalStress(dwellMS: 140, passes: 24)
     }

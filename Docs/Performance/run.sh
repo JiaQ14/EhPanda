@@ -51,7 +51,8 @@ elif [[ $action == measure ]]; then
     plutil -replace EhPandaTests.EnvironmentVariables.EH_PERF -string 1 -o "$products/Metrics.xctestrun" "$run"
     run="$products/Metrics.xctestrun"
     for name in "$@"; do
-        if [[ $variant == new && ( $name == PerfReaderCollectionTests/testVerticalPagingStress ||
+        if [[ $name == PerfReaderCollectionTests/testPacedPageBenchmark ||
+              $variant == new && ( $name == PerfReaderCollectionTests/testVerticalPagingStress ||
                                     $name == PerfReaderCollectionTests/testVerticalPagingAlternateCadence ||
                                     $name == PerfReaderCollectionTests/testVerticalPagingShiftedTrace ||
                                     $name == PerfReaderCollectionTests/testLocalLookaheadCost ) ]]; then

@@ -1,0 +1,85 @@
+# 4 pad26 base 6bd2285d
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=4
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=2
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=2
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=1
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=2
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=2
+EH_PERF ReaderPaced singleDemand first median_ms=22.975791594944894 samples_ms=[22.975791594944894, 21.13349991850555, 20.49283334054053, 23.626583395525813, 23.836500011384487]
+EH_PERF ReaderPaced singleDemand jumps2 median_ms=23.401541751809418 samples_ms=[13.197416672483087, 10.817875037901103, 34.59979174658656, 29.94500007480383, 23.401541751809418]
+EH_PERF ReaderPaced singleDemand mount median_ms=14.813874964602292 samples_ms=[15.392583329230547, 13.075583265163004, 12.388124945573509, 14.813874964602292, 14.863041695207357]
+EH_PERF ReaderPaced singleDemand refresh55 median_ms=8.160541416145861 samples_ms=[7.161083398386836, 5.852625006809831, 9.70579159911722, 8.160541416145861, 9.312916547060013]
+EH_PERF ReaderPaced singleDemand steps8 median_ms=146.28562494181097 samples_ms=[95.13933339621872, 89.66879174113274, 146.28562494181097, 147.83058338798583, 183.58162511140108]
+EH_PERF ReaderPaced singleDemand sync10 median_ms=54.890000144951046 samples_ms=[20.964624942280352, 37.542541744187474, 60.24237512610853, 54.890000144951046, 84.49695829767734]
+EH_PERF ReaderPaced singleDemand turns10 median_ms=177.77558346278965 samples_ms=[108.3367500687018, 100.48666677903384, 180.88541668839753, 177.77558346278965, 206.9831668632105]
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=3
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=1
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderPaced dualRTLDemand first median_ms=46.73816671129316 samples_ms=[47.63208329677582, 39.548125001601875, 66.01924996357411, 39.75533333141357, 46.73816671129316]
+EH_PERF ReaderPaced dualRTLDemand jumps2 median_ms=3.7654583575204015 samples_ms=[3.7654583575204015, 3.448708332143724, 3.850541776046157, 14.245999976992607, 3.3656666055321693]
+EH_PERF ReaderPaced dualRTLDemand mount median_ms=12.832333333790302 samples_ms=[16.60170836839825, 12.302250019274652, 12.832333333790302, 12.30845833197236, 14.899624977260828]
+EH_PERF ReaderPaced dualRTLDemand refresh55 median_ms=7.508874987252057 samples_ms=[8.807958452962339, 6.664875079877675, 7.985375006683171, 7.508874987252057, 6.585208582691848]
+EH_PERF ReaderPaced dualRTLDemand steps8 median_ms=129.3809168273583 samples_ms=[168.15783351194113, 129.3809168273583, 130.08679158519953, 121.99604173656553, 128.65258334204555]
+EH_PERF ReaderPaced dualRTLDemand sync10 median_ms=25.21474997047335 samples_ms=[27.91970840189606, 23.655583383515477, 25.21474997047335, 26.59733348991722, 24.883666657842696]
+EH_PERF ReaderPaced dualRTLDemand turns10 median_ms=133.9373333612457 samples_ms=[171.92329186946154, 132.82962515950203, 133.9373333612457, 136.24204171355814, 132.01824994757771]
+EH_PERF ReaderWarmCounts dual=false vertical=true warm=false hits=2
+EH_PERF ReaderWarmCounts dual=false vertical=true warm=false hits=1
+EH_PERF ReaderWarmCounts dual=false vertical=true warm=false hits=0
+EH_PERF ReaderWarmCounts dual=false vertical=true warm=false hits=0
+EH_PERF ReaderWarmCounts dual=false vertical=true warm=false hits=2
+AdvancedList.swift:719: error: -[EhPandaTests.PerfReaderCollectionTests testPacedPageBenchmark] : Expected dequeued view to be returned to the collection view in preparation for display. (NSInternalInconsistencyException)
+Executed 1 test, with 1 failure (1 unexpected) in 35.843 (35.845) seconds
+# 5 pad26 base 6bd2285d
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=4
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=2
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=1
+EH_PERF ReaderWarmCounts dual=false vertical=false warm=false hits=1
+EH_PERF ReaderPaced singleDemand first median_ms=21.138583309948444 samples_ms=[22.422541631385684, 20.529249915853143, 30.54224990773946, 21.021166583523154, 21.138583309948444]
+EH_PERF ReaderPaced singleDemand jumps2 median_ms=14.023041701875627 samples_ms=[13.951916713267565, 12.766500003635883, 14.023041701875627, 27.78729167766869, 17.904041684232652]
+EH_PERF ReaderPaced singleDemand mount median_ms=13.03499995265156 samples_ms=[14.798291609622538, 12.575291562825441, 12.42491661105305, 13.422458316199481, 13.03499995265156]
+EH_PERF ReaderPaced singleDemand refresh55 median_ms=7.381708128377795 samples_ms=[7.381708128377795, 6.164291873574257, 7.0170414401218295, 8.303375449031591, 9.311124798841774]
+EH_PERF ReaderPaced singleDemand steps8 median_ms=151.78695833310485 samples_ms=[151.78695833310485, 103.38320839218795, 91.9087080983445, 179.4063749257475, 185.5458333157003]
+EH_PERF ReaderPaced singleDemand sync10 median_ms=53.15054173115641 samples_ms=[53.15054173115641, 29.20170861762017, 30.72712488938123, 66.61216646898538, 61.59979198127985]
+EH_PERF ReaderPaced singleDemand turns10 median_ms=165.7388750463724 samples_ms=[165.7388750463724, 116.14970839582384, 105.93174980022013, 207.1936666034162, 203.44987499993294]
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=1
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=1
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderWarmCounts dual=true vertical=false warm=false hits=0
+EH_PERF ReaderPaced dualRTLDemand first median_ms=46.57837492413819 samples_ms=[50.56454159785062, 46.57837492413819, 41.593583300709724, 42.74870839435607, 47.731583239510655]
+EH_PERF ReaderPaced dualRTLDemand jumps2 median_ms=9.775416692718863 samples_ms=[13.556333258748055, 3.242583363316953, 3.728749928995967, 13.990791630931199, 9.775416692718863]
+EH_PERF ReaderPaced dualRTLDemand mount median_ms=14.23304167110473 samples_ms=[15.825374983251095, 14.23304167110473, 12.232458218932152, 15.31345839612186, 13.482749927788973]
+EH_PERF ReaderPaced dualRTLDemand refresh55 median_ms=7.968166493810713 samples_ms=[8.77324992325157, 6.705625099129975, 6.428333465009928, 7.968166493810713, 8.422208135016263]
+EH_PERF ReaderPaced dualRTLDemand steps8 median_ms=129.39087522681803 samples_ms=[142.888541566208, 129.39087522681803, 127.84125003963709, 127.96704180072993, 129.82349994126707]
+EH_PERF ReaderPaced dualRTLDemand sync10 median_ms=25.970333255827427 samples_ms=[25.970333255827427, 22.59116678033024, 24.909166619181633, 26.725583244115114, 30.055541777983308]
+EH_PERF ReaderPaced dualRTLDemand turns10 median_ms=139.59891663398594 samples_ms=[156.44487482495606, 132.63345859013498, 131.56999996863306, 141.95783343166113, 139.59891663398594]
+EH_PERF ReaderWarmCounts dual=false vertical=true warm=false hits=0
+EH_PERF ReaderWarmCounts dual=false vertical=true warm=false hits=2
+AdvancedList.swift:719: error: -[EhPandaTests.PerfReaderCollectionTests testPacedPageBenchmark] : Expected dequeued view to be returned to the collection view in preparation for display. (NSInternalInconsistencyException)
+Executed 1 test, with 1 failure (1 unexpected) in 26.805 (26.807) seconds
+# xcresult: identical source references on both failures (innermost first)
+AdvancedList.swift:719 ReaderUICollectionView.layoutSubviews()
+AdvancedList.swift:396 ReadingCollectionView.Coordinator.applyPendingLayoutInvalidation(force:)
+AdvancedList.swift:384 ReadingCollectionView.Coordinator.imageAspectRatioDidChange(index:aspectRatio:)
+AdvancedList.swift:351 closure #2 in ReadingCollectionView.Coordinator.configure(cell:at:in:)
+AdvancedList.swift:1114 closure #2 in ReadingImageSlotView.loadImage(from:)
+ImageView+Kingfisher.swift:322 closure #4 in KingfisherWrapper<A>.setImage(with:placeholder:parsedOptions:progressBlock:completionHandler:)
+KingfisherManager.swift:343 closure #3 in KingfisherManager.retrieveImage(with:options:downloadTaskUpdated:progressiveImageSetter:referenceTaskIdentifierChecker:completionHandler:)
+KingfisherManager.swift:609 closure #1 in closure #1 in closure #1 in KingfisherManager.retrieveImageFromCache(source:context:completionHandler:)
+CallbackQueue.swift:54 CallbackQueue.execute(_:)
+KingfisherManager.swift:587 closure #1 in KingfisherManager.retrieveImageFromCache(source:context:completionHandler:)
+CallbackQueue.swift:54 $s10Kingfisher13CallbackQueueO7executeyyyycF0120$s10Kingfisher10ImageCacheC08retrieveB06forKey7options13callbackQueue17completionHandlerySS_AA0A17ParsedOptionsInfoVAA08B45I0Oys6ResultOyAA0bcP0OAA0A5ErrorOGcSgtFyycfU_s0W0OyAA0ghW0OAA0A5ErrorOGIegn_So7UIImageCTf1En_n
+KingfisherManager.swift:561 KingfisherManager.retrieveImageFromCache(source:context:completionHandler:)
+KingfisherManager.swift:361 KingfisherManager.retrieveImage(with:context:completionHandler:)
+KingfisherManager.swift:338 KingfisherManager.retrieveImage(with:options:downloadTaskUpdated:progressiveImageSetter:referenceTaskIdentifierChecker:completionHandler:)
+ImageView+Kingfisher.swift:315 KingfisherWrapper<A>.setImage(with:placeholder:parsedOptions:progressBlock:completionHandler:)
+ImageView+Kingfisher.swift:85 KingfisherWrapper<A>.setImage(with:placeholder:options:progressBlock:completionHandler:)
+AdvancedList.swift:1094 ReadingImageSlotView.loadImage(from:)
+AdvancedList.swift:1033 ReadingImageSlotView.configure(model:translator:backgroundColor:targetPixelSize:retryAction:loadSucceededAction:loadFailedAction:imageAspectChangedAction:)
+AdvancedList.swift:339 ReadingCollectionView.Coordinator.configure(cell:at:in:)
