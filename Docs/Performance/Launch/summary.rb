@@ -16,6 +16,11 @@ source = ARGV.fetch(0, File.join(__dir__, 'Results-15.csv'))
 samples = CSV.read(source, headers: true).map do |row|
   fields = row.to_h
   raise 'Expected all columns' unless row.length == fields.length
+  # Results-13 predates the phased probes and calls its run number "round".
+  if fields.key?('round') && !fields.key?('series') && !fields.key?('order')
+    fields['series'] = 'control'
+    fields['order'] = fields.delete('round')
+  end
   fields.each do |key, value|
     next if ['series', 'rev', 'size'].include?(key) || value.nil?
     fields[key] = Float(value)
@@ -54,7 +59,7 @@ samples = CSV.read(source, headers: true).map do |row|
                                                            'resumeCards').all? { |n| n && n > 0 }
     end
     modern = fields['diskSchema'] && fields['diskSchema'] != 1
-    if fields['series'] == 'upgrade' || modern || fields['series'].start_with?('partial')
+    if fields['series'].end_with?('upgrade', 'from-v2') || modern || fields['series'].start_with?('partial')
       upgrading = fields['series'].end_with?('upgrade') && fields['i'].zero?
       paused = fields['series'].start_with?('partial') ? fields['localCount'] / 8 : 0
       if paused > 0
@@ -63,15 +68,25 @@ samples = CSV.read(source, headers: true).map do |row|
       end
       raise 'Unexpected index reuse' unless [2, 3].include?(fields['diskSchema']) &&
         fields['rescans'] == (upgrading ? fields['localCount'] : paused)
-      if fields['series'].end_with?('from-v2')
-        raise 'Expected v2 upgrade' unless fields['diskSchema'] == 3 &&
-          fields['indexWrites'] == (fields['i'].zero? ? 1 : 0)
+      from_v2 = fields['series'].end_with?('from-v2')
+      raise 'Expected v2 upgrade' if from_v2 && fields['diskSchema'] != 3
+      if fields['diskSchema'] == 3
+        migrating = upgrading || (from_v2 && fields['i'].zero?)
+        raise 'Unexpected v3 write' unless fields['indexWrites'] == (migrating ? 1 : 0)
       end
     end
+    # The shelf can appear while reconciliation still occupies the download actor.
+    # Never add the intervals or take the maximum of two separate medians.
+    fields['bothReady'] = [fields['localFrame'], fields['scanEnd']].max
   end
   raise 'Invalid display marks' unless fields.fetch('readyMs') == [fields['shelf'], fields['settings']].max &&
                                       fields['frame'] >= fields['readyMs']
   fields
+end
+raise 'No samples' if samples.empty?
+samples.group_by { |s| s.values_at('series', 'rev', 'order') }.each do |key, rows|
+  raise "Missing profile: #{key}" unless rows.map { |r| r['size'] }.uniq.sort == %w[large small]
+  raise "Schema changed during run: #{key}" unless rows.map { |r| r['diskSchema'] }.uniq.length == 1
 end
 samples.group_by { |s| s.values_at('series', 'rev', 'order', 'size') }.each do |key, rows|
   raise "Incomplete group: #{key}" unless rows.map { |r| r['i'] }.sort == (0..7).to_a
@@ -88,6 +103,7 @@ optional = %w[prepareEnd-prepareStart reading-prepareEnd consumeEnd-consumeStart
               indexReady-indexValid indexReady-indexStart localState-indexReady localState-settings
               localShelf-localState localCover-localShelf localFrame-localCover localFrame-settings
               localFrame-app localFrame scanEnd-scanStart scanEnd-settings scanEnd-localFrame
+              bothReady bothReady-app bothReady-settings bothReady-localFrame
               localUpdates rescans indexBytes pausedCount indexWrites writeEnd-writeStart
               secondState-scanEnd localCover-secondState downloadPasses resumePasses downloadCards resumeCards].select do |expr|
   samples.any? { |row| expr.split('-').all? { |field| row[field] } }

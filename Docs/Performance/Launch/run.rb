@@ -69,9 +69,10 @@ end
       if legacy || partial || data['diskSchema'] != 1
         raise 'Unexpected directory checks' unless [2, 3].include?(data['diskSchema']) &&
           data['rescans'] == (legacy == '1' && index.zero? ? data['localCount'] : paused)
-        if legacy == '2'
-          raise 'Expected v2 upgrade without extra rescans' unless data['diskSchema'] == 3 &&
-            data['indexWrites'] == (index.zero? ? 1 : 0)
+        raise 'Expected v2 upgrade' if legacy == '2' && data['diskSchema'] != 3
+        if data['diskSchema'] == 3
+          migrating = legacy && index.zero?
+          raise 'Unexpected v3 write' unless data['indexWrites'] == (migrating ? 1 : 0)
         end
       end
       if data.key?('indexWrites')
