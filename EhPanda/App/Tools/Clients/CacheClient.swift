@@ -12,7 +12,8 @@ import ComposableArchitecture
 
 struct CacheClient {
     let items: () async -> [GalleryCacheItem]
-    var updates: () async -> AsyncStream<[GalleryCacheItem]>
+    let updates: () async -> AsyncStream<[GalleryCacheItem]>
+    var itemUpdates: (String) async -> AsyncStream<GalleryCacheItem?>
     let refresh: () async -> Bool
     let item: (String) async -> GalleryCacheItem?
     let enqueue: (Gallery, GalleryDetail, CacheDownloadOptions) async -> Void
@@ -32,6 +33,7 @@ extension CacheClient {
     static let live: Self = .init(
         items: { await GalleryCacheManager.shared.allItems() },
         updates: { await GalleryCacheManager.shared.updates() },
+        itemUpdates: { await GalleryCacheManager.shared.itemUpdates(gid: $0) },
         refresh: { await GalleryCacheManager.shared.refresh(manual: true) },
         item: { await GalleryCacheManager.shared.item(gid: $0) },
         enqueue: {
@@ -99,6 +101,7 @@ extension CacheClient {
     static let noop: Self = .init(
         items: { [] },
         updates: { AsyncStream { $0.finish() } },
+        itemUpdates: { _ in AsyncStream { $0.finish() } },
         refresh: { true },
         item: { _ in nil },
         enqueue: { _, _, _ in },
@@ -1236,6 +1239,7 @@ actor GalleryCacheManager {
     private var needsRefresh = false
     private var deferredManualGIDs = Set<String>()
     private var continuations = [UUID: AsyncStream<[GalleryCacheItem]>.Continuation]()
+    private var itemContinuations = [String: [UUID: AsyncStream<GalleryCacheItem?>.Continuation]]()
     private var directoryPresenter: GalleryCacheDirectoryPresenter?
     private var directoryRefreshTask: Task<Void, Never>?
     private var libraryIndexWriteTask: Task<Void, Never>?
@@ -1328,6 +1332,26 @@ actor GalleryCacheManager {
             continuation.onTermination = { [weak self] _ in
                 Task { await self?.removeContinuation(id: id) }
             }
+        }
+    }
+
+    func itemUpdates(gid: String) -> AsyncStream<GalleryCacheItem?> {
+        loadItemsIfNeeded()
+        let id = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            itemContinuations[gid, default: [:]][id] = continuation
+            // A missing book is a real value, not the end of the subscription.
+            continuation.yield(itemSnapshot(gid: gid))
+            continuation.onTermination = { [weak self] _ in
+                Task { await self?.removeItemContinuation(gid: gid, id: id) }
+            }
+        }
+    }
+
+    private func removeItemContinuation(gid: String, id: UUID) {
+        itemContinuations[gid]?.removeValue(forKey: id)
+        if itemContinuations[gid]?.isEmpty == true {
+            itemContinuations.removeValue(forKey: gid)
         }
     }
 
@@ -1460,7 +1484,7 @@ actor GalleryCacheManager {
         if let error = persist(gid: gid) {
             recordPersistenceFailure(error, gid: gid)
         }
-        publish()
+        publish(changedGID: gid)
         if let operationID, runningOperationID != operationID {
             finishOperation(operationID, success: false)
         }
@@ -1574,7 +1598,7 @@ actor GalleryCacheManager {
         if let error = persist(gid: gid) {
             recordPersistenceFailure(error, gid: gid)
         }
-        publish()
+        publish(changedGID: gid)
     }
 
     @discardableResult
@@ -1699,18 +1723,40 @@ actor GalleryCacheManager {
             return lhs.rank == 0 ? lhs.position < rhs.position : lhs.date > rhs.date
         }
         return order.map { key in
-            var snapshot = items[key.index].value
-            if let option = options[snapshot.id] {
-                snapshot.waitingForNetwork = connectivity?.permits(option) == false
-            }
-            return snapshot
+            snapshot(items[key.index].value, options: options, connectivity: connectivity)
         }
     }
 
-    private func publish() {
+    private nonisolated static func snapshot(
+        _ item: GalleryCacheItem, options: [String: CacheDownloadOptions], connectivity: DownloadConnectivity?
+    ) -> GalleryCacheItem {
+        guard let option = options[item.id] else { return item }
+        var result = item
+        result.waitingForNetwork = connectivity?.permits(option) == false
+        return result
+    }
+
+    private func itemSnapshot(gid: String) -> GalleryCacheItem? {
+        storedItems[gid].map { Self.snapshot($0, options: pendingOptions, connectivity: connectivity) }
+    }
+
+    private func publishItem(gid: String) {
+        guard let subscribers = itemContinuations[gid] else { return }
+        let item = itemSnapshot(gid: gid)
+        subscribers.values.forEach { $0.yield(item) }
+    }
+
+    // Only narrow known one-book writes. Reconciliation, network changes and
+    // bulk operations must wake every window even if the old metadata matches.
+    private func publish(changedGID: String? = nil) {
         if !continuations.isEmpty {
             let items = sortedItems
             continuations.values.forEach { $0.yield(items) }
+        }
+        if let changedGID {
+            publishItem(gid: changedGID)
+        } else {
+            for gid in itemContinuations.keys { publishItem(gid: gid) }
         }
         for (operationID, subscribers) in operationContinuations {
             guard operationOutcomes[operationID] == nil,
@@ -1798,7 +1844,7 @@ actor GalleryCacheManager {
     }
 
     private func reconcileLibraryIfNeeded() -> Bool {
-        didReconcileLibrary || reconcileLibrary()
+        didReconcileLibrary || refresh()
     }
 
     @discardableResult
@@ -2083,7 +2129,11 @@ actor GalleryCacheManager {
 
     private func performScheduledDirectoryRefresh() {
         directoryRefreshTask = nil
-        refresh()
+        // A download may defer the full scan. Readers must still revalidate
+        // directory identity now, including unrelated books replaced in Files.
+        if !refresh() {
+            for gid in itemContinuations.keys { publishItem(gid: gid) }
+        }
     }
 
     private func updateLibraryIndex(
@@ -2227,11 +2277,11 @@ actor GalleryCacheManager {
             item.errorDescription = errorDescription(error)
             item.updatedDate = .now
             storedItems[gid] = item
-            publish()
+            publish(changedGID: gid)
             finishOperation(operationID, success: false)
             return nil
         }
-        publish()
+        publish(changedGID: gid)
         return .init(gid: gid, id: operationID, options: options)
     }
 
@@ -2252,7 +2302,10 @@ actor GalleryCacheManager {
         }
         let options = currentAccess(for: operation.options)
         if pendingOptions[operation.gid] != nil {
-            pendingOptions[operation.gid] = options
+            if pendingOptions[operation.gid] != options {
+                pendingOptions[operation.gid] = options
+                publishItem(gid: operation.gid)
+            }
             return true
         }
         guard item.status == .queued else { return false }
@@ -2533,7 +2586,7 @@ actor GalleryCacheManager {
         if let error = persist(gid: gid) {
             throw error
         }
-        publish()
+        publish(changedGID: gid)
     }
 
     private func cacheCoverIfNeeded(gid: String, session: URLSession) async throws {
@@ -2561,7 +2614,7 @@ actor GalleryCacheManager {
             if let error = persist(gid: gid) {
                 throw error
             }
-            publish()
+            publish(changedGID: gid)
         } catch {
             if Task.isCancelled {
                 throw CancellationError()
@@ -2614,7 +2667,7 @@ actor GalleryCacheManager {
         if let error = persist(gid: gid) {
             throw error
         }
-        publish()
+        publish(changedGID: gid)
     }
 
     private func fileExtension(for download: DownloadedCachePage) -> String {

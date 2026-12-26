@@ -353,6 +353,196 @@ final class PerfDownloadsTests: XCTestCase {
         XCTAssertEqual(cleared, [])
     }
 
+    #if !PERF_BASELINE
+    func testItemSubscriptionLifecycle() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        _ = await manager.refresh(manual: true)
+        var item = makeItem(pageCount: 2, files: [1: "1.jpg"])
+        var first = await CacheClient.live.itemUpdates(item.id).makeAsyncIterator()
+        guard case .some(.none) = await first.next() else { return XCTFail("Missing initial nil") }
+        try writeFiles(["1.jpg"], in: folder)
+        let manifest = folder.appendingPathComponent(GalleryCacheItem.manifestFileName)
+        item.folderName = folder.lastPathComponent
+        item.directoryIdentifier = UUID()
+        item.pageIdentifiers = [1: UUID()]
+        try manifestData(item).write(to: manifest)
+        _ = await manager.refresh(manual: true)
+        let imported = await first.next() ?? nil
+        XCTAssertEqual(imported?.pageIdentifiers, item.pageIdentifiers)
+        var second = await manager.itemUpdates(gid: item.id).makeAsyncIterator()
+        let initial = await second.next() ?? nil
+        XCTAssertEqual(initial, imported)
+        _ = await manager.refresh(manual: true)
+        let unchanged = await first.next() ?? nil
+        XCTAssertEqual(unchanged, imported)
+        let wifi = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
+        let operation = await manager.resume(gid: item.id, options: wifi)
+        XCTAssertNotNil(operation)
+        let queued = await first.next() ?? nil
+        XCTAssertEqual(queued?.status, .queued)
+        let otherWindow = await second.next() ?? nil
+        XCTAssertEqual(queued, otherWindow)
+        _ = await manager.pause(gid: item.id)
+        let paused = await second.next() ?? nil
+        XCTAssertEqual(paused?.status, .paused)
+        let prior = await manager.localImageSnapshot(gid: item.id)
+        try files.removeItem(at: folder)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        try writeFiles(["1.jpg"], in: folder)
+        item.directoryIdentifier = UUID()
+        item.pageIdentifiers = [1: UUID()]
+        try manifestData(item).write(to: manifest)
+        _ = await manager.refresh(manual: true)
+        let replacement = await first.next() ?? nil
+        XCTAssertEqual(replacement?.directoryIdentifier, item.directoryIdentifier)
+        let current = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertNotEqual(prior.directoryIdentifier, current.directoryIdentifier)
+        XCTAssertEqual(current.pageIdentifiers, item.pageIdentifiers)
+        await manager.invalidatePage(
+            gid: item.id, index: 1, directoryIdentifier: try XCTUnwrap(current.directoryIdentifier),
+            pageIdentifier: try XCTUnwrap(current.pageIdentifiers[1])
+        )
+        let invalidated = await second.next() ?? nil
+        XCTAssertEqual(invalidated?.pageFiles, [:])
+        _ = await manager.delete(gid: item.id)
+        guard case .some(.none) = await first.next(), case .some(.none) = await second.next()
+        else { return XCTFail("Removal must reach both windows") }
+        _ = await manager.refresh(manual: true)
+        guard case .some(.none) = await second.next() else { return XCTFail("Stream ended on removal") }
+    }
+    #endif
+
+    func testItemObservationBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        var folders = [URL]()
+        defer { for folder in folders { try? files.removeItem(at: folder) } }
+        let count = 256
+        let gid = "9200001"
+        let other = "9200002"
+        for index in 1...count {
+            let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            folders.append(folder)
+            let pages = index == 1 ? 300 : 1
+            let names = Dictionary(uniqueKeysWithValues: (1...pages).map { ($0, "\($0).jpg") })
+            try writeFiles(Array(names.values), in: folder)
+            var item = makeItem(pageCount: pages + (index <= 2 ? 1 : 0), files: names,
+                                gid: String(9_200_000 + index))
+            item.updatedDate = Date(timeIntervalSince1970: Double(1_700_000_000 + index))
+            item.folderName = folder.lastPathComponent
+            item.directoryIdentifier = UUID()
+            item.coverFileName = "1.jpg"
+            item.pageIdentifiers = names.mapValues { _ in UUID() }
+            try manifestData(item).write(to: folder.appendingPathComponent(GalleryCacheItem.manifestFileName))
+        }
+        _ = await manager.refresh(manual: true)
+        let expected = await manager.localImageSnapshot(gid: gid)
+        XCTAssertEqual(expected.urls.count, 300)
+        var library = await manager.updates().makeAsyncIterator()
+        let initial = await library.next()
+        XCTAssertEqual(initial?.count, count)
+        let wifi = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
+        var samples = [String: [Double]]()
+        var wakeups = [Int]()
+        let repeats = 12
+        for pass in 0...5 {
+            let start = CFAbsoluteTimeGetCurrent()
+            var checksum = 0
+            for _ in 0..<repeats {
+                #if PERF_BASELINE
+                var detail = await manager.updates().makeAsyncIterator()
+                let item = await detail.next()?.first { $0.id == gid }
+                #else
+                var detail = await manager.itemUpdates(gid: gid).makeAsyncIterator()
+                let item = await detail.next() ?? nil
+                #endif
+                checksum += item?.pageFiles.count ?? 0
+            }
+            let subscribed = CFAbsoluteTimeGetCurrent()
+            XCTAssertEqual(checksum, 300 * repeats)
+            // Consume at the actor's actual delivery rate, including bufferingNewest(1).
+            // A queued event for the observed book ends the measurement on both builds.
+            #if PERF_BASELINE
+            let stream = await manager.updates()
+            #else
+            let stream = await manager.itemUpdates(gid: gid)
+            #endif
+            let reader = Task {
+                var lookups = 0
+                for await update in stream {
+                    #if PERF_BASELINE
+                    let current = update.first { $0.id == gid }
+                    #else
+                    let current = update
+                    #endif
+                    let snapshot = await manager.localImageSnapshot(gid: gid)
+                    guard snapshot == expected else { return -1 }
+                    if current?.status == .queued { return lookups }
+                    lookups += 1
+                }
+                return -1
+            }
+            defer { reader.cancel() }
+            var reported = 0
+            let begin = CFAbsoluteTimeGetCurrent()
+            for _ in 0..<repeats {
+                let operation = await manager.resume(gid: other, options: wifi)
+                guard let operation else { return XCTFail("Missing queue event") }
+                let active = await library.next()
+                XCTAssertEqual(active?.first?.id, other)
+                XCTAssertEqual(active?.first?.status, .queued)
+                let paused = await manager.pause(gid: other)
+                guard paused == operation.id else { return XCTFail("Missing pause event") }
+                let stopped = await library.next()
+                XCTAssertEqual(stopped?.first?.status, .paused)
+                XCTAssertEqual(stopped?.count, count)
+                reported += (active?.count ?? 0) + (stopped?.count ?? 0)
+            }
+            let marker = await manager.resume(gid: gid, options: wifi)
+            guard marker != nil else { return XCTFail("Missing end marker") }
+            let lookups = await reader.value
+            let end = CFAbsoluteTimeGetCurrent()
+            XCTAssertEqual(reported, 2 * repeats * count)
+            XCTAssertGreaterThanOrEqual(lookups, 0)
+            #if !PERF_BASELINE
+            // A delayed directory notification may also arrive. There must
+            // not be a lookup for every individual change to the other book.
+            XCTAssertLessThan(lookups, repeats)
+            #endif
+            let paused = await manager.pause(gid: gid)
+            XCTAssertEqual(paused, marker?.id)
+            let stopped = await library.next()
+            XCTAssertEqual(stopped?.first?.id, gid)
+            if pass > 0 {
+                samples["initial", default: []].append((subscribed - start) * 1_000)
+                samples["alongside", default: []].append((end - begin) * 1_000)
+                wakeups.append(lookups)
+            }
+        }
+        for key in samples.keys.sorted() {
+            let values = try XCTUnwrap(samples[key])
+            let checksum = key == "initial" ? 300 * repeats : 2 * repeats * count
+            print("EH_PERF Observer \(key) items=\(count) repeats=\(repeats) "
+                  + "median_ms=\(values.sorted()[2]) samples_ms=\(values) checksum=\(checksum) reader=\(wakeups)")
+        }
+        for folder in folders { try files.removeItem(at: folder) }
+        folders.removeAll()
+        _ = await manager.refresh(manual: true)
+    }
+
     func testManifestBenchmark() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         try measureManifest(count: 300, pages: 1...300)

@@ -3,7 +3,8 @@
 set -euo pipefail
 : "${PERF_ROOT:?Set PERF_ROOT to an isolated scratch directory}"
 : "${PERF_SIM:?Set PERF_SIM to an isolated simulator UDID}"
-case "${1:-}" in
+variant=${1:-}
+case "$variant" in
     base) project="$PERF_ROOT/base/EhPanda.xcodeproj"; dd="$PERF_ROOT/ddbase"
           flags=('SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) PERF_BASELINE');;
     new) project="EhPanda.xcodeproj"; dd="$PERF_ROOT/ddnew"; flags=();;
@@ -45,6 +46,10 @@ if [[ $action == measure ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testInterruptedManifestAndOperationWithoutLibrarySubscriber")
             tests+=("-only-testing:EhPandaTests/$name/testManifestBenchmark")
             tests+=("-only-testing:EhPandaTests/$name/testPublicationBenchmark")
+            tests+=("-only-testing:EhPandaTests/$name/testItemObservationBenchmark")
+            if [[ $variant == new ]]; then
+                tests+=("-only-testing:EhPandaTests/$name/testItemSubscriptionLifecycle")
+            fi
             tests+=("-only-testing:EhPandaTests/$name/testReaderSnapshotBenchmark")
         elif [[ $name == PerfGridTests ]]; then
             tests+=("-only-testing:EhPandaTests/$name/testUnchangedGridUpdateBenchmark")
