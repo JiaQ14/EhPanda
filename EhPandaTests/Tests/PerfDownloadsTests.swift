@@ -328,6 +328,52 @@ final class PerfDownloadsTests: XCTestCase {
         XCTAssertTrue(b.hasLoadedGroups)
     }
 
+    func testPendingBookSkipsOnlyIdenticalRedactedIndexWrites() throws {
+        let date = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        let stamp = GalleryCacheDirectoryFingerprint(
+            creationDate: date, modificationDate: date,
+            manifest: .init(modificationDate: date, byteCount: 64), jHenTaiMetadata: nil
+        )
+        var book = makeItem(pageCount: 2, files: [1: "1.jpg"])
+        book.directoryIdentifier = UUID()
+        book.pageIdentifiers = [1: UUID()]
+        book.remoteImageURLs[2] = try XCTUnwrap(URL(string: "https://example.invalid/2"))
+        book.originalImageURLs[2] = try XCTUnwrap(URL(string: "https://example.invalid/full/2"))
+        let live = GalleryCacheLibraryIndex.DirectoryEntry(fingerprint: stamp, item: book)
+        let saved = live.persisted
+        XCTAssertTrue(live.matchesStoredSummary(saved))
+        XCTAssertTrue(saved.item.remoteImageURLs.isEmpty)
+        XCTAssertTrue(saved.item.originalImageURLs.isEmpty)
+        XCTAssertEqual(live.item.remoteImageURLs.count, 1)
+        XCTAssertEqual(live.item.originalImageURLs.count, 1)
+        var changed = live
+        changed.item.pageIdentifiers?[1] = UUID()
+        XCTAssertFalse(changed.matchesStoredSummary(saved))
+        changed = live
+        changed.item.status = .queued
+        XCTAssertEqual(changed.persisted.item.status, .paused)
+        XCTAssertFalse(changed.matchesStoredSummary(saved))
+        changed = live
+        changed.item.resumeOnLaunch = true
+        XCTAssertFalse(changed.matchesStoredSummary(saved))
+        let edited = GalleryCacheDirectoryFingerprint(
+            creationDate: date, modificationDate: date,
+            manifest: .init(modificationDate: date, byteCount: 65), jHenTaiMetadata: nil
+        )
+        XCTAssertFalse(live.matchesStoredSummary(.init(fingerprint: edited, item: saved.item)))
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(saved))
+            as? [String: Any])
+        var item = try XCTUnwrap(json["item"] as? [String: Any])
+        var gallery = try XCTUnwrap(item["gallery"] as? [String: Any])
+        gallery["title"] = "Different title, same identity"
+        item["gallery"] = gallery
+        json["item"] = item
+        let renamed = try JSONDecoder().decode(GalleryCacheLibraryIndex.DirectoryEntry.self,
+                                               from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(renamed, saved)
+        XCTAssertFalse(live.matchesStoredSummary(renamed))
+    }
+
     func testIndexRoundTripsAdjacentReferenceTimesWithoutHidingAnEdit() throws {
         let base = 800_000_000.0
         let first = Date(timeIntervalSinceReferenceDate: base)
@@ -700,6 +746,7 @@ final class PerfDownloadsTests: XCTestCase {
         item.folderName = folder.lastPathComponent
         item.directoryIdentifier = UUID()
         item.pageIdentifiers = [1: UUID()]
+        item.coverFileName = "1.jpg"
         item.resumeOnLaunch = false
         item.remoteImageURLs = [2: try XCTUnwrap(URL(string: "https://example.invalid/direct/2"))]
         item.originalImageURLs = [2: try XCTUnwrap(URL(string: "https://example.invalid/original/2"))]
@@ -709,6 +756,7 @@ final class PerfDownloadsTests: XCTestCase {
         summary.remoteImageURLs.removeAll()
         summary.originalImageURLs.removeAll()
         try store.save(.init(directories: [item.folderName: .init(fingerprint: fingerprint, item: summary)]))
+        let inode = try XCTUnwrap(files.attributesOfItem(atPath: indexURL.path)[.systemFileNumber] as? NSNumber)
 
         // First access must read the actual on-disk index in a new host process.
         let manager = GalleryCacheManager.shared
@@ -717,6 +765,7 @@ final class PerfDownloadsTests: XCTestCase {
         let wifi = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
         let operation = await manager.resume(gid: item.id, options: wifi)
         XCTAssertNotNil(operation)
+        XCTAssertEqual(try files.attributesOfItem(atPath: indexURL.path)[.systemFileNumber] as? NSNumber, inode)
         let queued = await manager.item(gid: item.id)
         XCTAssertEqual(queued?.remoteImageURLs, item.remoteImageURLs)
         XCTAssertEqual(queued?.originalImageURLs, item.originalImageURLs)

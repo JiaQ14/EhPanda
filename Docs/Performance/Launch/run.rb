@@ -35,7 +35,9 @@ end
 %w[small large].each do |profile|
   env = { 'SIMCTL_CHILD_EH_CASE' => SecureRandom.uuid, 'SIMCTL_CHILD_EH_PROFILE' => profile }
   legacy = variant == 'downloads' && ENV['EH_LEGACY_INDEX'] == '1'
+  partial = variant == 'downloads' && ENV['EH_PARTIAL_INDEX'] == '1'
   env['SIMCTL_CHILD_EH_LEGACY_INDEX'] = '1' if legacy
+  env['SIMCTL_CHILD_EH_PARTIAL_INDEX'] = '1' if partial
   puts launch(sim, bundle, env.merge('SIMCTL_CHILD_EH_SEED' => '1'))
   rows = []
   (0..runs).each do |index|
@@ -58,11 +60,23 @@ end
         data['localFrame'] >= [data['localShelf'], data['localCover']].max
       raise 'Invalid library fixture' unless data.values_at('localCount', 'localPages') ==
         (profile == 'large' ? [256, 48] : [16, 8]) && data['localUpdates'] >= 1 && data['indexBytes'] > 0
-      if legacy
-        raise 'Expected an upgraded old index' unless data['diskSchema'] == 2 &&
-          data['rescans'] == (index.zero? ? data['localCount'] : 0)
-      elsif data['diskSchema'] == 2
-        raise 'Unchanged downloads should reuse the index' unless data['rescans'].zero?
+      paused = partial ? data['localCount'] / 8 : 0
+      if partial
+        raise 'Expected restored downloads' unless data['pausedCount'] == paused && data['localUpdates'] >= 2 &&
+          data.fetch('secondState') >= data.fetch('scanEnd')
+      end
+      if legacy || partial || data['diskSchema'] == 2
+        raise 'Unexpected directory checks' unless data['diskSchema'] == 2 &&
+          data['rescans'] == (legacy && index.zero? ? data['localCount'] : paused)
+      end
+      if data.key?('indexWrites')
+        raise 'Missing shelf measurements' unless data.values_at('downloadPasses', 'resumePasses', 'downloadCards',
+                                                                 'resumeCards').all? { |n| n && n > 0 }
+        if data['indexWrites'] > 0
+          raise 'Invalid index write' unless data['indexWrites'] == 1 &&
+            data['scanStart'] <= data.fetch('writeStart') && data['writeStart'] <= data.fetch('writeEnd') &&
+            data['writeEnd'] <= data['scanEnd']
+        end
       end
     end
     raise 'Unexpected event order' unless 0 < data['app'] && data['app'] <= data['delegate'] &&

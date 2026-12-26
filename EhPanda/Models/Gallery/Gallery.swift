@@ -80,6 +80,23 @@ struct Gallery: Identifiable, Codable, Equatable, Hashable {
         hasher.combine(gid)
     }
 
+    // Navigation equality is identity-only. Rendering and disk snapshots need
+    // to notice edits to an existing gallery as well.
+    func hasSameContent(as other: Gallery) -> Bool {
+        gid == other.gid
+            && title == other.title
+            && rating == other.rating
+            && category == other.category
+            && uploader == other.uploader
+            && pageCount == other.pageCount
+            && postedDate == other.postedDate
+            && coverURL == other.coverURL
+            && galleryURL == other.galleryURL
+            && token == other.token
+            && lastOpenDate == other.lastOpenDate
+            && tagSnapshot == other.tagSnapshot
+    }
+
     static var empty: Gallery {
         .init(
             gid: UUID().uuidString,

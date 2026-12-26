@@ -44,10 +44,24 @@ samples = CSV.read(source, headers: true).map do |row|
     raise 'Invalid download fixture' unless fields.values_at('localCount', 'localPages') ==
       (fields['size'] == 'large' ? [256, 48] : [16, 8]) &&
       fields['localUpdates'] >= 1 && fields['indexBytes'] > 0 && fields['rescans'] >= 0
-    if fields['series'] == 'upgrade' || fields['diskSchema'] == 2
-      upgrading = fields['series'] == 'upgrade' && fields['i'].zero?
+    if fields['indexWrites']
+      raise 'Invalid writes' unless [0, 1].include?(fields['indexWrites'])
+      if fields['indexWrites'] == 1
+        timestamps = fields.values_at('scanStart', 'writeStart', 'writeEnd', 'scanEnd')
+        raise 'Invalid write time' unless timestamps.none?(&:nil?) && timestamps == timestamps.sort
+      end
+      raise 'Invalid shelf passes' unless fields.values_at('downloadPasses', 'resumePasses', 'downloadCards',
+                                                           'resumeCards').all? { |n| n && n > 0 }
+    end
+    if fields['series'] == 'upgrade' || fields['diskSchema'] == 2 || fields['series'].start_with?('partial')
+      upgrading = fields['series'].end_with?('upgrade') && fields['i'].zero?
+      paused = fields['series'].start_with?('partial') ? fields['localCount'] / 8 : 0
+      if paused > 0
+        raise 'Expected restored downloads' unless fields['pausedCount'] == paused && fields['localUpdates'] >= 2 &&
+          fields.fetch('secondState') >= fields['scanEnd']
+      end
       raise 'Unexpected index reuse' unless fields['diskSchema'] == 2 &&
-        fields['rescans'] == (upgrading ? fields['localCount'] : 0)
+        fields['rescans'] == (upgrading ? fields['localCount'] : paused)
     end
   end
   raise 'Invalid display marks' unless fields.fetch('readyMs') == [fields['shelf'], fields['settings']].max &&
@@ -69,14 +83,15 @@ optional = %w[prepareEnd-prepareStart reading-prepareEnd consumeEnd-consumeStart
               indexReady-indexValid indexReady-indexStart localState-indexReady localState-settings
               localShelf-localState localCover-localShelf localFrame-localCover localFrame-settings
               localFrame-app localFrame scanEnd-scanStart scanEnd-settings scanEnd-localFrame
-              localUpdates rescans indexBytes].select do |expr|
+              localUpdates rescans indexBytes pausedCount indexWrites writeEnd-writeStart
+              secondState-scanEnd localCover-secondState downloadPasses resumePasses downloadCards resumeCards].select do |expr|
   samples.any? { |row| expr.split('-').all? { |field| row[field] } }
 end
 puts CSV.generate_line(%w[series revision size n cleanupAfterFrame] + metrics + phases + optional)
 samples.reject { |r| r['i'].zero? }.group_by { |s| s.values_at('series', 'rev', 'size') }.each do |key, rows|
   values = (metrics + phases + optional).map do |expr|
     next if key.first == 'control' && phases.include?(expr)
-    next if optional.include?(expr) && rows.none? { |row| expr.split('-').all? { |field| row[field] } }
+    next if optional.include?(expr) && rows.any? { |row| expr.split('-').any? { |field| row[field].nil? } }
     median(rows.map { |row| duration(row, expr) }).round(3)
   end
   puts CSV.generate_line(key + [rows.length, rows.count { |r| r['clean'] > r['frame'] }] + values)

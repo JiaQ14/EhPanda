@@ -1078,6 +1078,21 @@ struct GalleryCacheLibraryIndex: Codable, Equatable {
     struct DirectoryEntry: Codable, Equatable {
         let fingerprint: GalleryCacheDirectoryFingerprint
         var item: GalleryCacheItem
+
+        var persisted: Self {
+            var copy = self
+            copy.item.remoteImageURLs.removeAll()
+            copy.item.originalImageURLs.removeAll()
+            if copy.item.status.isActive {
+                copy.item.status = .paused
+            }
+            return copy
+        }
+
+        func matchesStoredSummary(_ previous: Self) -> Bool {
+            guard fingerprint == previous.fingerprint, !item.status.isActive else { return false }
+            return persisted.item == previous.item && item.gallery.hasSameContent(as: previous.item.gallery)
+        }
     }
 
     // v2 stores Date's native reference interval. Converting to Unix seconds
@@ -1097,8 +1112,20 @@ struct GalleryCacheLibraryIndexStore {
     let fileURL: URL
     let maximumByteCount: Int
 
-    private struct Header: Decodable {
-        let schemaVersion: Int
+    private struct CurrentIndex: Decodable {
+        enum VersionError: Error { case legacy, unsupported }
+        enum CodingKeys: CodingKey { case schemaVersion }
+        let value: GalleryCacheLibraryIndex
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            switch try fields.decode(Int.self, forKey: .schemaVersion) {
+            case GalleryCacheLibraryIndex.currentSchemaVersion:
+                value = try GalleryCacheLibraryIndex(from: decoder)
+            case 1: throw VersionError.legacy
+            default: throw VersionError.unsupported
+            }
+        }
     }
 
     func load() -> GalleryCacheLibraryIndex? {
@@ -1117,13 +1144,15 @@ struct GalleryCacheLibraryIndexStore {
         else { return nil }
 
         let decoder = JSONDecoder()
-        guard let header = try? decoder.decode(Header.self, from: data) else { return nil }
-        switch header.schemaVersion {
-        case 1: decoder.dateDecodingStrategy = .secondsSince1970
-        case GalleryCacheLibraryIndex.currentSchemaVersion: decoder.dateDecodingStrategy = .deferredToDate
-        default: return nil
+        // Parse the large JSON buffer only once for the current format.
+        do {
+            return try decoder.decode(CurrentIndex.self, from: data).value
+        } catch CurrentIndex.VersionError.legacy {
+            decoder.dateDecodingStrategy = .secondsSince1970
+            return try? decoder.decode(GalleryCacheLibraryIndex.self, from: data)
+        } catch {
+            return nil
         }
-        return try? decoder.decode(GalleryCacheLibraryIndex.self, from: data)
     }
 
     func save(_ index: GalleryCacheLibraryIndex) throws {
@@ -1883,7 +1912,7 @@ actor GalleryCacheManager {
         ensureDirectoryPresenter(for: rootURL)
 
         let previousDirectories = indexedDirectories
-        var reusedAllEntries = true
+        var unchangedIndex = persistedIndexFingerprint != nil
         // A manual refresh can import other folders while a long download owns its files.
         var reconciledDirectories = previousDirectories.filter { busy.contains($0.value.item.id) }
         var reconciledManagedDirectories = managedDirectoriesByGID.filter { busy.contains($0.key) }
@@ -1915,10 +1944,15 @@ actor GalleryCacheManager {
                 // Reuse performed no writes. Do not stamp an unscanned, concurrent Files
                 // edit onto the old item; the next refresh must still see that change.
                 fingerprint = directory.fingerprint
-                if previousEntry.item.status.isActive { reusedAllEntries = false }
+                if previousEntry.item.status.isActive { unchangedIndex = false }
             } else if let reconciledItem = reconciledItem(from: standardizedDirectoryURL),
                       let updated = GalleryCacheDirectoryFingerprint.capture(at: standardizedDirectoryURL) {
-                reusedAllEntries = false
+                // A paused book can regain its direct links without changing
+                // anything that belongs in the redacted, on-disk index.
+                if unchangedIndex {
+                    let entry = GalleryCacheLibraryIndex.DirectoryEntry(fingerprint: updated, item: reconciledItem)
+                    unchangedIndex = previousDirectories[folderName].map(entry.matchesStoredSummary) ?? false
+                }
                 item = reconciledItem
                 fingerprint = updated
             } else {
@@ -1942,7 +1976,7 @@ actor GalleryCacheManager {
         managedDirectoriesByGID = reconciledManagedDirectories
         rebuildStoredItems(preserving: busy)
         didReconcileLibrary = true
-        if !reusedAllEntries || previousDirectories.count != reconciledDirectories.count {
+        if !unchangedIndex || previousDirectories.count != reconciledDirectories.count {
             persistedIndexFingerprint = nil
         }
         // A clean in-memory index isn't enough: iOS can purge the on-disk cache.
@@ -2195,18 +2229,7 @@ actor GalleryCacheManager {
         libraryIndexWriteTask = nil
         persistedIndexFingerprint = nil
         guard let fileURL = FileUtil.galleryCacheLibraryIndexURL else { return }
-        let persistedDirectories = indexedDirectories.mapValues { entry in
-            var item = entry.item
-            item.remoteImageURLs.removeAll()
-            item.originalImageURLs.removeAll()
-            if item.status.isActive {
-                item.status = .paused
-            }
-            return GalleryCacheLibraryIndex.DirectoryEntry(
-                fingerprint: entry.fingerprint,
-                item: item
-            )
-        }
+        let persistedDirectories = indexedDirectories.mapValues(\.persisted)
         do {
             try GalleryCacheLibraryIndexStore(
                 fileURL: fileURL,

@@ -93,20 +93,7 @@ struct GalleryListSnapshot: RandomAccessCollection, Equatable {
         var id: String { gallery.id }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            let left = lhs.gallery
-            let right = rhs.gallery
-            return left.id == right.id
-                && left.title == right.title
-                && left.rating == right.rating
-                && left.category == right.category
-                && left.uploader == right.uploader
-                && left.pageCount == right.pageCount
-                && left.postedDate == right.postedDate
-                && left.coverURL == right.coverURL
-                && left.galleryURL == right.galleryURL
-                && left.token == right.token
-                && left.lastOpenDate == right.lastOpenDate
-                && left.tagSnapshot == right.tagSnapshot
+            lhs.gallery.hasSameContent(as: rhs.gallery)
         }
     }
 

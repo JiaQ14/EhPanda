@@ -3,6 +3,12 @@
 private extension LaunchProbe {
     var localCount: Int { large ? 256 : 16 }
     var localPages: Int { large ? 48 : 8 }
+    var pausedCount: Int { environment["EH_PARTIAL_INDEX"] == "1" ? localCount / 8 : 0 }
+    var pausedStart: Int { localCount - pausedCount + 1 }
+
+    func direct(_ number: Int, _ kind: String) -> URL {
+        URL(string: "https://example.invalid/\(kind)/\(number)/\(localPages)")!
+    }
 
     func seedLocalBooks() throws {
         let files = FileManager.default
@@ -26,7 +32,10 @@ private extension LaunchProbe {
             let date = Date(timeIntervalSinceReferenceDate: 700_000_000 - Double(number))
             let directory = root.appendingPathComponent(name, isDirectory: true)
             try files.createDirectory(at: directory, withIntermediateDirectories: false)
-            for (index, file) in names {
+            let paused = number >= pausedStart
+            var filesByPage = names
+            if paused { filesByPage.removeValue(forKey: localPages) }
+            for (index, file) in filesByPage {
                 let payload = index == 1 ? cover : Data([1])
                 try payload.write(to: directory.appendingPathComponent(file, isDirectory: false))
             }
@@ -40,14 +49,21 @@ private extension LaunchProbe {
                 postedDate: date, coverURL: nil, favoritedCount: 0, pageCount: localPages,
                 sizeCount: 0, sizeType: "", torrentCount: 0
             )
-            let item = GalleryCacheItem(
+            var item = GalleryCacheItem(
                 gallery: gallery, detail: detail, folderName: name, pageCount: localPages, createdDate: date,
-                directoryIdentifier: UUID(), status: .completed, imageQuality: .standard,
-                updatedDate: date, byteCount: Int64(cover.count + localPages - 1), coverFileName: names[1],
-                pageFiles: names, pageIdentifiers: names.mapValues { _ in UUID() },
+                directoryIdentifier: UUID(), status: paused ? .paused : .completed, imageQuality: .standard,
+                updatedDate: date, byteCount: Int64(cover.count + filesByPage.count - 1), coverFileName: names[1],
+                pageFiles: filesByPage, pageIdentifiers: filesByPage.mapValues { _ in UUID() },
                 remoteImageURLs: [:], originalImageURLs: [:]
             )
+            if paused {
+                item.resumeOnLaunch = false
+                item.remoteImageURLs[localPages] = direct(number, "direct")
+                item.originalImageURLs[localPages] = direct(number, "original")
+            }
             try encoder.encode(item).write(to: directory.appendingPathComponent(GalleryCacheItem.manifestFileName))
+            item.remoteImageURLs.removeAll()
+            item.originalImageURLs.removeAll()
             guard let fingerprint = GalleryCacheDirectoryFingerprint.capture(at: directory) else {
                 fatalError("No fixture fingerprint")
             }
@@ -75,9 +91,42 @@ extension LaunchProbe {
     func localState(_ books: [GalleryCacheItem]) {
         mark("localState")
         localUpdates += 1
-        precondition(books.count == localCount && books.first?.id == "9000001")
-        precondition(books.last?.id == String(9_000_000 + localCount))
-        precondition(books.allSatisfy { $0.status == .completed && $0.pageFiles.count == localPages })
+        if localUpdates == 2 { mark("secondState") }
+        precondition(books.count == localCount && books[pausedCount].id == "9000001")
+        precondition(books.last?.id == String(9_000_000 + localCount - pausedCount))
+        precondition(books.dropFirst(pausedCount).allSatisfy {
+            $0.status == .completed && $0.pageFiles.count == localPages
+        })
+        for (offset, book) in books.prefix(pausedCount).enumerated() {
+            let number = pausedStart + offset
+            precondition(book.id == String(9_000_000 + number) && book.status == .paused && !book.shouldRestore)
+            precondition(book.pageFiles.count == localPages - 1 && book.pageFiles[localPages] == nil)
+            if localUpdates == 1 {
+                precondition(book.remoteImageURLs.isEmpty && book.originalImageURLs.isEmpty)
+            } else {
+                precondition(book.remoteImageURLs == [localPages: direct(number, "direct")])
+                precondition(book.originalImageURLs == [localPages: direct(number, "original")])
+            }
+        }
+    }
+
+    func checkRedaction() {
+        guard pausedCount > 0 else { return }
+        let store = GalleryCacheLibraryIndexStore(fileURL: Self.localIndex, maximumByteCount: 64 * 1024 * 1024)
+        guard let disk = store.load() else { fatalError("Missing index") }
+        precondition(localUpdates >= 2 && disk.directories.count == localCount)
+        precondition(disk.directories.values.allSatisfy {
+            $0.item.remoteImageURLs.isEmpty && $0.item.originalImageURLs.isEmpty
+        })
+        precondition(disk.directories.values.filter { $0.item.status == .paused }.count == pausedCount)
+    }
+
+    func shelfPass(_ local: Bool) {
+        if local { downloadPasses += 1 } else { resumePasses += 1 }
+    }
+
+    func cardPass(_ local: Bool) {
+        if local { downloadCards += 1 } else { resumeCards += 1 }
     }
 
     func localShelf(_ ids: [String]) {
@@ -92,9 +141,17 @@ final class LocalLaunchClock: @unchecked Sendable {
     private let lock = NSLock()
     private var marks = [String: Double]()
     private var rechecks = 0
+    private var rewrites = 0
 
     var snapshot: [String: Double] { lock.withLock { marks } }
     var rescans: Int { lock.withLock { rechecks } }
+    var writes: Int { lock.withLock { rewrites } }
+
+    func write() {
+        lock.withLock {
+            if marks["scanEnd"] == nil { rewrites += 1 }
+        }
+    }
 
     func mark(_ name: String) {
         lock.withLock {

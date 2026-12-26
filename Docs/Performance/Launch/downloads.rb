@@ -22,16 +22,38 @@ inject(app, 'values["maxGap"] = gap * 1000', <<~'SWIFT'.strip)
   values["localPages"] = Double(localPages)
   values["localUpdates"] = Double(localUpdates)
   values["rescans"] = Double(LocalLaunchClock.shared.rescans)
+  values["indexWrites"] = Double(LocalLaunchClock.shared.writes)
+  values["pausedCount"] = Double(pausedCount)
+  values["downloadPasses"] = Double(downloadPasses)
+  values["resumePasses"] = Double(resumePasses)
+  values["downloadCards"] = Double(downloadCards)
+  values["resumeCards"] = Double(resumeCards)
+  checkRedaction()
   guard let diskIndex = try? Data(contentsOf: Self.localIndex, options: .mappedIfSafe) else { exit(2) }
   values["indexBytes"] = Double(diskIndex.count)
   struct IndexHeader: Decodable { let schemaVersion: Int }
   guard let header = try? JSONDecoder().decode(IndexHeader.self, from: diskIndex) else { exit(2) }
   values["diskSchema"] = Double(header.schemaVersion)
 SWIFT
-inject(app, 'private var samples = 0', "private var samples = 0\n    private var localUpdates = 0")
+inject(app, 'private var samples = 0', <<~'SWIFT'.strip)
+  private var samples = 0
+  private var localUpdates = 0
+  private var downloadPasses = 0
+  private var resumePasses = 0
+  private var downloadCards = 0
+  private var resumeCards = 0
+SWIFT
 inject('View/Home/HomeView.swift', 'precondition(layout.visible == [.resume])',
        'precondition(layout.visible == [.resume, .downloads])')
 shelves = 'View/Home/HomeShelves.swift'
+inject(shelves, 'let books = Self.visibleBooks(galleries)', <<~'SWIFT'.strip)
+  LaunchProbe.shared.shelfPass(section == .downloads)
+  let books = Self.visibleBooks(galleries)
+SWIFT
+inject(shelves, 'VStack(alignment: .leading, spacing: 7) {', <<~'SWIFT'.strip)
+  let _ = LaunchProbe.shared.cardPass(!progress)
+  VStack(alignment: .leading, spacing: 7) {
+SWIFT
 inject(shelves, '.onAppear { LaunchProbe.shared.home(books.map(\.id)) }', <<~'SWIFT'.strip)
   .onAppear {
       if section == .resume { LaunchProbe.shared.home(books.map(\.id)) }
@@ -52,6 +74,12 @@ inject(files, 'guard let documentsURL = documentDirectory?.standardizedFileURL e
 inject(files, 'cachesDirectory?.appendingPathComponent("GalleryCacheLibraryIndex-v1.json")',
        'LaunchProbe.localIndex')
 client = 'App/Tools/Clients/CacheClient.swift'
+inject(client, 'private func writeLibraryIndexNow() {', <<~'SWIFT'.strip)
+  private func writeLibraryIndexNow() {
+      LocalLaunchClock.shared.write()
+      LocalLaunchClock.shared.mark("writeStart")
+      defer { LocalLaunchClock.shared.mark("writeEnd") }
+SWIFT
 {
   'didLoadItems = true' => 'indexStart',
   'deferredManualGIDs.formIntersection(busy)' => 'scanEnd',
