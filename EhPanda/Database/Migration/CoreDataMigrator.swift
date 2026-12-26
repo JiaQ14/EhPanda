@@ -13,20 +13,27 @@ protocol CoreDataMigratorProtocol {
 class CoreDataMigrator: CoreDataMigratorProtocol {
     func requiresMigration(at storeURL: URL, toVersion version: CoreDataMigrationVersion) throws -> Bool {
         guard let metadata = NSPersistentStoreCoordinator.metadata(at: storeURL) else { return false }
-        return (try CoreDataMigrationVersion.compatibleVersionForStoreMetadata(metadata) != version)
+        // Normal launches only need the destination. Resolve older models when migrating.
+        let destination = try NSManagedObjectModel.managedObjectModel(forResource: version.rawValue)
+        return !destination.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata)
     }
 
     func migrateStore(at storeURL: URL, toVersion version: CoreDataMigrationVersion) throws {
+        let migrationSteps = try migrationStepsForStore(at: storeURL, toVersion: version)
+        guard !migrationSteps.isEmpty else { return }
         try forceWALCheckpointingForStore(at: storeURL)
 
+        // Isolate intermediate stores and their sidecars, including failed partial writes.
+        let staging = FileUtil.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: staging) }
         var currentURL = storeURL
-        let migrationSteps = try migrationStepsForStore(at: storeURL, toVersion: version)
 
         for migrationStep in migrationSteps {
             let manager = NSMigrationManager(
                 sourceModel: migrationStep.sourceModel, destinationModel: migrationStep.destinationModel
             )
-            let destinationURL = FileUtil.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let destinationURL = staging.appendingPathComponent(UUID().uuidString)
 
             do {
                 try manager.migrateStore(
@@ -48,10 +55,6 @@ class CoreDataMigrator: CoreDataMigratorProtocol {
         }
 
         try NSPersistentStoreCoordinator.replaceStore(at: storeURL, withStoreAt: currentURL)
-
-        if currentURL != storeURL {
-            try NSPersistentStoreCoordinator.destroyStore(at: currentURL)
-        }
     }
 
     private func migrationStepsForStore(
@@ -79,6 +82,9 @@ class CoreDataMigrator: CoreDataMigratorProtocol {
             sourceVersion = nextVersion
         }
 
+        guard sourceVersion == destinationVersion else {
+            throw AppError.databaseCorrupted("No forward migration path to \(destinationVersion.rawValue).")
+        }
         return migrationSteps
     }
 
