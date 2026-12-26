@@ -19,24 +19,14 @@ struct MigrationView: View {
     }
 
     var body: some View {
-        ZStack {
-            reversedPrimary.ignoresSafeArea()
-            LoadingView(title: L10n.Localizable.LoadingView.Title.preparingDatabase)
-                .opacity(store.databaseState == .loading ? 1 : 0)
-            if let error = store.databaseState.failed {
-                recovery(error)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.default, value: store.databaseState)
-    }
-
-    // Only the failure screen needs navigation and a confirmation presenter.
-    private func recovery(_ error: AppError) -> some View {
         NavigationView {
             ZStack {
                 reversedPrimary.ignoresSafeArea()
-                AlertView(symbol: error.symbol, message: error.localizedDescription) {
+                LoadingView(title: L10n.Localizable.LoadingView.Title.preparingDatabase)
+                    .opacity(store.databaseState == .loading ? 1 : 0)
+                let error = store.databaseState.failed
+                let errorNonNil = error ?? .databaseCorrupted(nil)
+                AlertView(symbol: errorNonNil.symbol, message: errorNonNil.localizedDescription) {
                     AlertViewButton(title: L10n.Localizable.ErrorView.Button.dropDatabase) {
                         store.send(.setNavigation(.dropDialog))
                     }
@@ -50,7 +40,9 @@ struct MigrationView: View {
                         }
                     }
                 }
+                .opacity(error != nil ? 1 : 0)
             }
+            .animation(.default, value: store.databaseState)
         }
     }
 }
