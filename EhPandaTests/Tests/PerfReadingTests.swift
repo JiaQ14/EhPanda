@@ -1,5 +1,8 @@
 import CoreData
 import CoreFoundation
+import Observation
+import os
+import SwiftUI
 import XCTest
 @testable import EhPanda
 
@@ -516,6 +519,188 @@ final class PerfReadingTests: XCTestCase {
                 print("EH_PERF Metadata \(name) \(phase) n=\(count) history=\(history)"
                       + " median_ms=\(samples.sorted()[2]) samples_ms=\(samples) checksum=\(checksum)")
             }
+        }
+    }
+
+    #if !PERF_BASELINE
+    @MainActor func testReadingObservationScopesAndFullReplacements() async throws {
+        let model = try NSManagedObjectModel.managedObjectModel(forResource: CoreDataMigrationVersion.current().rawValue)
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        try coordinator.addPersistentStore(ofType: NSInMemoryStoreType, configurationName: nil, at: nil)
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        var saved = [[String: Int]]()
+        let library = ReadingLibrary(
+            file: file, loadGalleries: { $0.map { Self.gallery($0) } },
+            savePage: { _, _ in }, savePages: { saved.append($0) }
+        )
+        await library.prepare(context: context)
+        // Observe once, just as SwiftUI would before the next body evaluation.
+        func observed(_ read: () -> Void) -> () -> Bool {
+            let changed = OSAllocatedUnfairLock(initialState: false)
+            withObservationTracking(read) {
+                changed.withLock { $0 = true }
+            }
+            return { changed.withLock { $0 } }
+        }
+        func watch(_ id: String) -> () -> Bool { observed { _ = library.record(id) } }
+        let owner = UUID()
+        let first = watch("101"), second = watch("102"), absent = watch("103")
+        let anotherWindow = watch("101")
+        let all = observed { _ = library.records }
+        library.claim("101", owner: owner)
+        library.visit("101", page: 2, total: 10, owner: UUID())
+        XCTAssertFalse(first())
+        XCTAssertFalse(all())
+        library.visit("101", page: 2, total: 10, owner: owner)
+        XCTAssertTrue(first() && anotherWindow() && all())
+        XCTAssertFalse(second() || absent())
+        XCTAssertEqual(library.recentShelf.map(\.id), ["101"])
+        let moved = watch("101")
+        library.visit("101", page: 3, total: 10, owner: owner)
+        XCTAssertTrue(moved())
+        let unchanged = watch("101")
+        library.toggleBookmark("102", page: 2, total: 10)
+        XCTAssertTrue(second())
+        XCTAssertFalse(unchanged() || absent())
+        let hidden = watch("102")
+        library.hide(["102", "103"])
+        XCTAssertTrue(hidden())
+        XCTAssertFalse(unchanged() || absent())
+        let fullList = observed { _ = library.continueReading() }
+        let affected = watch("102")
+        library.mark([Self.gallery("102"), Self.gallery("103"), Self.gallery("invalid")], finished: true)
+        XCTAssertTrue(affected() && absent() && fullList())
+        XCTAssertFalse(unchanged())
+        XCTAssertEqual(saved, [["102": 10, "103": 10]])
+        XCTAssertEqual(library.record("102").metadata.bookmarks, [2])
+        let downloaded = observed { _ = library.downloaded }
+        library.updateDownloads(["102"])
+        XCTAssertTrue(downloaded())
+        XCTAssertFalse(unchanged())
+        let sameSet = observed { _ = library.downloaded }
+        library.updateDownloads(["102"])
+        XCTAssertFalse(sameSet())
+        library.updateDownloads([])
+        XCTAssertTrue(sameSet())
+        library.clearRecents()
+        XCTAssertTrue(unchanged())
+        XCTAssertTrue(library.recentShelf.isEmpty)
+        let beforeRead = watch("101"), listRead = observed { _ = library.records }
+        await library.prepare(context: context)
+        XCTAssertTrue(beforeRead() && listRead())
+        XCTAssertEqual(library.record("101").page, 0)
+        XCTAssertEqual(library.record("102").metadata.bookmarks, [2])
+        let beforeReset = watch("102")
+        await library.prepare(context: context, reset: true)
+        XCTAssertTrue(beforeReset())
+        XCTAssertTrue(library.records.isEmpty)
+        await library.prepare(context: context)
+    }
+    #endif
+
+    @MainActor private final class PaintLog {
+        var pages: [String: Int] = [:]
+        var evaluations = 0
+    }
+
+    private struct ReadingBadge: View {
+        let library: ReadingLibrary
+        let id: String
+        let log: PaintLog
+
+        var body: some View {
+            let record = library.record(id)
+            let _ = log.evaluations += 1
+            let _ = log.pages[id] = record.page
+            Text(record.fraction(total: 200).formatted(.percent.precision(.fractionLength(0))))
+                .font(.caption2.bold().monospacedDigit())
+                .padding(4)
+                .background(.black.opacity(0.72), in: Capsule())
+                .foregroundStyle(.white)
+        }
+    }
+
+    @MainActor func testReadingBadgeBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let model = try NSManagedObjectModel.managedObjectModel(forResource: CoreDataMigrationVersion.current().rawValue)
+        let coordinator = NSPersistentStoreCoordinator(managedObjectModel: model)
+        try coordinator.addPersistentStore(ofType: NSInMemoryStoreType, configurationName: nil, at: nil)
+        let context = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
+        context.persistentStoreCoordinator = coordinator
+        let library = ReadingLibrary(file: nil, loadGalleries: { _ in [] }, savePage: { _, _ in })
+        await library.prepare(context: context)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let owner = UUID()
+        for count in [1, 12, 60] {
+            let ids = (0..<count).map { String(5000 + $0) }
+            let outside = "9999"
+            let first = try XCTUnwrap(ids.first)
+            for id in ids + [outside] {
+                library.claim(id, owner: owner)
+                library.visit(id, page: 1, total: 200, owner: owner)
+            }
+            let log = PaintLog()
+            let host = UIHostingController(rootView: VStack {
+                ForEach(0..<((count + 3) / 4), id: \.self) { row in
+                    HStack {
+                        ForEach(Array(ids.dropFirst(4 * row).prefix(4)), id: \.self) { id in
+                            ReadingBadge(library: library, id: id, log: log)
+                        }
+                    }
+                }
+            })
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            XCTAssertEqual(log.pages.count, count)
+            func display(_ id: String, _ page: Int) {
+                library.visit(id, page: page, total: 200, owner: owner)
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+            }
+            display(first, 2)
+            XCTAssertEqual(log.pages[first], 2)
+            for mode in ["visible", "outside", "all"] {
+                let steps = mode == "all" ? 8 : 32
+                var times = [Double]()
+                var calls = [Int]()
+                for pass in 0...5 {
+                    let before = log.evaluations
+                    let start = CACurrentMediaTime()
+                    for step in 0..<steps {
+                        let page = 3 + step % 2
+                        if mode == "all" {
+                            for id in ids { library.visit(id, page: page, total: 200, owner: owner) }
+                            host.view.setNeedsLayout()
+                            host.view.layoutIfNeeded()
+                        } else {
+                            display(mode == "visible" ? first : outside, page)
+                        }
+                    }
+                    let elapsed = CACurrentMediaTime() - start
+                    if pass > 0 {
+                        calls.append(log.evaluations - before)
+                        times.append(elapsed * 1000)
+                    }
+                    XCTAssertEqual(log.pages[first], 4)
+                    for id in ids { XCTAssertEqual(log.pages[id], library.record(id).page) }
+                    XCTAssertEqual(library.record(mode == "outside" ? outside : first).page, 4)
+                }
+                print("EH_PERF ReadingBadge \(mode) n=\(count) steps=\(steps) median_ms=\(times.sorted()[2]) "
+                      + "samples_ms=\(times) calls=\(calls) checksum=\(log.pages.values.reduce(0, +))")
+            }
+            window.rootViewController = nil
         }
     }
 

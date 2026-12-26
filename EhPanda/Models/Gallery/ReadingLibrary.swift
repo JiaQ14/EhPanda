@@ -58,13 +58,19 @@ struct ReadingRecord: Equatable {
 @MainActor @Observable
 final class ReadingLibrary {
     static let shared = ReadingLibrary()
-    private(set) var records = [String: ReadingRecord]()
+    @ObservationIgnored private var storage = [String: ReadingRecord]()
+    private var replacementRevision = 0
+    var records: [String: ReadingRecord] {
+        access(keyPath: \.records)
+        return storage
+    }
     private(set) var ready = false
     private(set) var downloaded = Set<String>()
     private(set) var recentsVersion = 0
     @ObservationIgnored private var shelfCache: [Gallery]?
     private let loadGalleries: @MainActor ([String]) -> [Gallery]
     private let savePage: @MainActor (String, Int) -> Void
+    private let savePages: @MainActor ([String: Int]) -> Void
     private(set) var saveFailed = false
     private let file: URL?
     private let writer = DispatchQueue(label: "dev.ehpanda.reading-metadata", qos: .utility)
@@ -88,11 +94,15 @@ final class ReadingLibrary {
         loadGalleries: @escaping @MainActor ([String]) -> [Gallery] = { DatabaseClient.live.galleries(withIDs: $0) },
         savePage: @escaping @MainActor (String, Int) -> Void = {
             DatabaseClient.live.updateReadingProgress(gid: $0, progress: $1)
+        },
+        savePages: @escaping @MainActor ([String: Int]) -> Void = {
+            DatabaseClient.live.updateReadingPositions($0)
         }
     ) {
         self.file = file
         self.loadGalleries = loadGalleries
         self.savePage = savePage
+        self.savePages = savePages
     }
 
     nonisolated static func merge(
@@ -116,14 +126,15 @@ final class ReadingLibrary {
         let metadata = await readMetadata(reset: reset)
         do {
             let pages = try await positions
-            records = try await context.perform {
+            let loaded = try await context.perform {
                 try Self.loadRecords(context: context, pages: pages, metadata: metadata)
             }
+            replaceRecords(loaded)
             canSave = metadata != nil
             saveFailed = !canSave
-            if reset || records.count != metadata?.count { persist() }
+            if reset || storage.count != metadata?.count { persist() }
         } catch {
-            records = [:]
+            replaceRecords([:])
             saveFailed = true
             Logger.error(error)
         }
@@ -200,8 +211,33 @@ final class ReadingLibrary {
         return merge(pages: pages, history: history, metadata: metadata)
     }
 
+    // Observation keys include the captured subscript argument. Even a book
+    // without a record can subscribe, without retaining a per-book model.
+    private subscript(id: String) -> ReadingRecord { storage[id] ?? .init() }
+
     func record(_ id: String) -> ReadingRecord {
-        records[id] ?? .init()
+        _ = replacementRevision
+        access(keyPath: \ReadingLibrary.[id])
+        return self[id]
+    }
+
+    private func replaceRecords(_ next: [String: ReadingRecord]) {
+        withMutation(keyPath: \.records) {
+            storage = next
+            replacementRevision &+= 1
+        }
+    }
+
+    private func setRecord(_ id: String, _ value: ReadingRecord, saving: Bool = false) {
+        withMutation(keyPath: \.records) {
+            withMutation(keyPath: \ReadingLibrary.[id]) {
+                if saving {
+                    updateAndPersist(id, value)
+                } else {
+                    storage[id] = value
+                }
+            }
+        }
     }
 
     func updateDownloads(_ ids: Set<String>) {
@@ -309,7 +345,7 @@ final class ReadingLibrary {
         let id = gallery.id
         claim(id, owner: owner)
         guard gallery.pageCount > 1 else { return }
-        let saved = record(id)
+        let saved = self[id]
         let page = requestedPage ?? saved.startPage(total: gallery.pageCount)
         // A jump to the last page isn't a completed read until the image has been visible.
         let position = page >= gallery.pageCount ? saved.startPage(total: gallery.pageCount) : page
@@ -320,20 +356,20 @@ final class ReadingLibrary {
         guard BrowsingSession.recordingID != nil, ready, id.isValidGID, total > 0,
               owns(id, owner: owner) else { return }
         let now = Date.now
-        var value = record(id)
+        var value = self[id]
         let oldStatus = value.status(total: total)
         let wasHidden = value.metadata.hidden
         value.visit(page, total: total, at: now)
-        if value.page != records[id]?.page {
+        if value.page != storage[id]?.page {
             savePage(id, value.page)
         }
         let reordered = entering || wasHidden || id != lastSavedID || oldStatus != value.status(total: total)
         if reordered || now.timeIntervalSince(lastSavedDate) > 60 {
-            updateAndPersist(id, value)
+            setRecord(id, value, saving: true)
             lastSavedID = id
             lastSavedDate = now
         } else {
-            records[id] = value
+            setRecord(id, value)
         }
         if reordered { refreshRecents() }
     }
@@ -342,12 +378,12 @@ final class ReadingLibrary {
         guard ready else { return }
         var updates = [String: Int]()
         for gallery in galleries where gallery.id.isValidGID && gallery.pageCount > 0 {
-            var value = record(gallery.id)
+            var value = self[gallery.id]
             value.mark(finished: finished, total: gallery.pageCount)
-            records[gallery.id] = value
+            setRecord(gallery.id, value)
             updates[gallery.id] = value.page
         }
-        DatabaseClient.live.updateReadingPositions(updates)
+        savePages(updates)
         refreshRecents()
         persist()
     }
@@ -358,32 +394,36 @@ final class ReadingLibrary {
 
     func hide(_ ids: Set<String>) {
         guard !ids.isEmpty else { return }
-        for id in ids { records[id]?.metadata.hidden = true }
+        for id in ids {
+            guard var value = storage[id], !value.metadata.hidden else { continue }
+            value.metadata.hidden = true
+            setRecord(id, value)
+        }
         refreshRecents()
         persist()
     }
 
     func clearRecents() {
-        records = records.mapValues { record in
+        replaceRecords(storage.mapValues { record in
             var cleared = record
             cleared.metadata.lastRead = nil
             cleared.metadata.hidden = true
             return cleared
-        }
+        })
         refreshRecents()
         persist()
     }
 
     func toggleBookmark(_ id: String, page: Int, total: Int) {
         guard ready, canSave, id.isValidGID else { return }
-        var value = record(id)
+        var value = self[id]
         value.toggleBookmark(page, total: total)
-        updateAndPersist(id, value)
+        setRecord(id, value, saving: true)
     }
 
     private func updateAndPersist(_ id: String, _ value: ReadingRecord) {
-        // Borrow the observable property outside the lock. If a queued snapshot
-        // still shares its storage, release that reference before editing the row.
+        // Keep observation callbacks outside the lock. Release the pending
+        // snapshot's reference before editing the shared dictionary.
         func update(_ records: inout [String: ReadingRecord], _ pending: PendingWrite) -> Bool {
             pending.withLock { slot in
                 let queued = slot != nil
@@ -394,17 +434,17 @@ final class ReadingLibrary {
             }
         }
         if let pendingWrite {
-            if update(&records, pendingWrite) { return }
+            if update(&storage, pendingWrite) { return }
             self.pendingWrite = nil
         } else {
-            records[id] = value
+            storage[id] = value
         }
         persist()
     }
 
     private func persist() {
         guard canSave, let file else { return }
-        let snapshot = records
+        let snapshot = storage
         // A queued full snapshot subsumes earlier changes. Once claimed by the
         // writer it is immutable, so a concurrent update queues a new write.
         if let pendingWrite, pendingWrite.withLock({ slot in
