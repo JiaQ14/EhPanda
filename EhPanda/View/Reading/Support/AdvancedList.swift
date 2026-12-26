@@ -135,6 +135,7 @@ extension ReadingCollectionView {
         private var lastPageIndex: Int
         private var isConnected = false
         private var lookahead: Task<Void, Never>?
+        private var lookaheadStep = 1
         private var receivedMemoryWarning = false
 
         init(parent: ReadingCollectionView) {
@@ -199,7 +200,7 @@ extension ReadingCollectionView {
             let oldParent = parent
             parent = newParent
             let pageIndexChanged = lastPageIndex != newParent.pageIndex
-            lastPageIndex = newParent.pageIndex
+            recordPageIndex(newParent.pageIndex)
 
             let dataChanged = oldParent.pages != newParent.pages
             let layoutChanged =
@@ -219,6 +220,7 @@ extension ReadingCollectionView {
                 lookahead = nil
             }
             if needsReload {
+                lookaheadStep = 1
                 if oldParent.reloadID != newParent.reloadID {
                     collectionView.visibleCells
                         .compactMap { $0 as? ReadingPageCell }
@@ -379,11 +381,21 @@ extension ReadingCollectionView {
             lookahead = nil
         }
 
+        // Predict only adjacent movement in reading order. After a jump, wait
+        // for the next turn before spending CPU or cache space on a direction.
+        private func recordPageIndex(_ index: Int) {
+            guard index != lastPageIndex else { return }
+            let delta = index - lastPageIndex
+            lookaheadStep = delta == 1 || delta == -1 ? delta : 0
+            lastPageIndex = index
+        }
+
         private func scheduleLookahead() {
             lookahead?.cancel()
-            guard parent.preparesLocalPages, !receivedMemoryWarning, isConnected,
-                  !parent.isDatabaseLoading, parent.pages.indices.contains(parent.pageIndex),
-                  parent.pageIndex < parent.pages.count - 1 else { return }
+            guard parent.preparesLocalPages, !receivedMemoryWarning, isConnected, !parent.isDatabaseLoading,
+                  lookaheadStep != 0, parent.pages.indices.contains(lastPageIndex) else { return }
+            let targetIndex = lastPageIndex + lookaheadStep
+            guard parent.pages.indices.contains(targetIndex) else { return }
             lookahead = Task(priority: .utility) { [weak self] in
                 do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
                 guard let self, !Task.isCancelled, isConnected, parent.preparesLocalPages,
@@ -393,12 +405,13 @@ extension ReadingCollectionView {
                       ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
                 else { return }
                 let index = parent.pageIndex
-                guard parent.pages.indices.contains(index), parent.pages.indices.contains(index + 1) else { return }
+                guard index == lastPageIndex, parent.pages.indices.contains(index),
+                      parent.pages.indices.contains(targetIndex) else { return }
                 let visible = collectionView.indexPathsForVisibleItems
-                let target = IndexPath(item: displayIndex(forLogicalIndex: index + 1), section: 0)
+                let target = IndexPath(item: displayIndex(forLogicalIndex: targetIndex), section: 0)
                 guard visible.contains(IndexPath(item: displayIndex(forLogicalIndex: index), section: 0)),
                       !visible.contains(target) else { return }
-                let model = parent.pageModel(parent.pages[index + 1])
+                let model = parent.pageModel(parent.pages[targetIndex])
                 let size = targetPixelSize(for: model, in: collectionView)
                 for image in model.images where image.loadingState == .idle {
                     guard !Task.isCancelled, let url = image.imageURL, url.isFileURL else { continue }
@@ -492,7 +505,7 @@ extension ReadingCollectionView {
 
             let logicalIndex = logicalIndex(forDisplayIndex: indexPath.item)
             if parent.pageIndex != logicalIndex {
-                lastPageIndex = logicalIndex
+                recordPageIndex(logicalIndex)
                 parent.pageIndex = logicalIndex
             }
             scheduleLookahead()

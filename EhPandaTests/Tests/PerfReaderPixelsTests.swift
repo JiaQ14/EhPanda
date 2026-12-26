@@ -239,7 +239,8 @@ final class PerfReaderCollectionTests: XCTestCase {
 
     @MainActor private func read(
         in window: UIWindow, count: Int, dual: Bool, vertical: Bool, pages: [URL],
-        testSwitch: Bool = false, large: Bool = false, warmNext: Bool? = nil
+        testSwitch: Bool = false, large: Bool = false, warmNext: Bool? = nil,
+        trace: [Int]? = nil, dwellMS: Int = 140
     ) async throws -> [String: Double] {
         let session = Session()
         let start = CACurrentMediaTime()
@@ -285,7 +286,7 @@ final class PerfReaderCollectionTests: XCTestCase {
         var hits = 0
         var steps = 0.0
         var jumps = 0.0
-        let targets = Array(0...8) + [layout.starts.count / 2, layout.starts.count - 1]
+        let targets = trace ?? (Array(0...8) + [layout.starts.count / 2, layout.starts.count - 1])
         func processor(_ page: Int) -> ReaderImageProcessor {
             let width = collection.bounds.width / (dual ? 2 : 1)
             let scale = collection.traitCollection.displayScale
@@ -294,10 +295,11 @@ final class PerfReaderCollectionTests: XCTestCase {
                                         sourceKey: pages[page % pages.count].cacheKey + "|" + session.reload.uuidString,
                                         fileRevision: session.reload)
         }
-        func cached(_ page: Int) -> Bool {
+        func cached(_ page: Int) -> UIImage? {
             KingfisherManager.shared.cache.retrieveImageInMemoryCache(
-                forKey: pages[page % pages.count].cacheKey, options: [.processor(processor(page))]
-            ) != nil
+                forKey: pages[page % pages.count].cacheKey,
+                options: [.processor(processor(page)), .memoryCacheAccessExtendingExpiration(.none)]
+            )
         }
         // UIKit may have loaded this page in a prefetched cell and since reused it.
         // A prior success for the index is not proof that the current cell has pixels.
@@ -312,16 +314,16 @@ final class PerfReaderCollectionTests: XCTestCase {
                 }
             }.count == expected
         }
-        for logical in targets {
+        for (step, logical) in targets.enumerated() {
             let first = layout.starts[logical]
             let last = layout.last(first)
             let position = reversed ? layout.starts.count - 1 - logical : logical
             let path = IndexPath(item: position, section: 0)
-            if warmNext != nil, (1...8).contains(logical), (first...last).allSatisfy(cached) {
+            if warmNext != nil, (1...8).contains(step), (first...last).allSatisfy({ cached($0) != nil }) {
                 hits += 1
             }
             let before = CACurrentMediaTime()
-            if logical > 0 {
+            if step > 0 {
                 collection.scrollToItem(at: path, at: vertical ? .top : .centeredHorizontally, animated: false)
                 collection.layoutIfNeeded()
                 coordinator.scrollViewDidEndDecelerating(collection)
@@ -330,8 +332,19 @@ final class PerfReaderCollectionTests: XCTestCase {
             let initialOffset = collection.contentOffset.y
             let initialFrame = vertical ? collection.layoutAttributesForItem(at: path)?.frame : nil
             let deadline = before + 3
+            var sampled = false
             while !session.loaded.isSuperset(of: first...last)
                     || !displayed(path, slots: last - first + 1) {
+                if !sampled, CACurrentMediaTime() - before > 0.5 {
+                    sampled = true
+                    let state = collection.visibleCells.map { cell in
+                        let views = cell.contentView.subviews.compactMap { $0 as? ReadingImageSlotView }
+                        let pending = views.first?.imageLoadRequestGate.activeRequestID?.uuidString ?? "idle"
+                        return "\(collection.indexPath(for: cell)?.item ?? -1)@\(cell.frame.minY) \(pending)"
+                    }
+                    print("EH_PERF ReaderDelay page=\(first) loaded=\(session.loaded) hit=\(cached(first) != nil)"
+                          + " elapsed=\(CACurrentMediaTime() - before) visible=\(state)")
+                }
                 guard session.failed.isEmpty, CACurrentMediaTime() < deadline else {
                     let frame = collection.layoutAttributesForItem(at: path)?.frame
                     let slots = collection.cellForItem(at: path)?.contentView.subviews.compactMap { $0 as? ReadingImageSlotView }
@@ -339,16 +352,18 @@ final class PerfReaderCollectionTests: XCTestCase {
                     return try XCTUnwrap(nil, "Expected \(first)...\(last), got \(session.loaded), failed \(session.failed), "
                         + "initial y \(initialOffset), current y \(collection.contentOffset.y), "
                         + "frame \(String(describing: frame)), visible \(collection.indexPathsForVisibleItems), "
-                        + "slot widths and requests \(String(describing: state))")
+                        + "slot widths and requests \(String(describing: state)), "
+                        + "request \(String(describing: slots?.first?.imageLoadRequestGate.activeRequestID)), "
+                        + "hit \(cached(first) != nil), elapsed \(CACurrentMediaTime() - before)")
                 }
                 try await Task.sleep(for: .microseconds(250))
             }
             let ready = CACurrentMediaTime()
-            if logical == 0 { result["first"] = (ready - start) * 1000 }
+            if step == 0 { result["first"] = (ready - start) * 1000 }
             else {
                 let latency = (ready - before) * 1000
                 turns += latency
-                if logical <= 8 { steps += latency } else { jumps += latency }
+                if step <= 8 { steps += latency } else { jumps += latency }
             }
             XCTAssertEqual(session.index, logical)
             let cell = try XCTUnwrap(collection.cellForItem(at: path))
@@ -412,16 +427,35 @@ final class PerfReaderCollectionTests: XCTestCase {
                 collection.layoutIfNeeded()
             }
             layoutTime += (CACurrentMediaTime() - refresh) * 1000
-            if warmNext != nil, logical != targets.last {
+            if warmNext != nil, step < targets.count - 1, dwellMS > 0 {
                 // Both arms get identical reading time. Only the production coordinator can warm the cache.
-                try await Task.sleep(for: .milliseconds(140))
+                try await Task.sleep(for: .milliseconds(dwellMS))
             }
         }
         XCTAssertTrue(session.failed.isEmpty)
         result["turns10"] = turns
         result["sync10"] = sync
         result["refresh55"] = layoutTime
-        if warmNext != nil {
+        if trace != nil {
+            let visited = Set(targets.map { layout.starts[$0] % pages.count })
+            let cache = KingfisherManager.shared.cache
+            var bytes = 0, unused = 0, unusedBytes = 0
+            for page in pages.indices {
+                guard let raw = cached(page)?.cgImage else { continue }
+                let cost = raw.bytesPerRow * raw.height
+                bytes += cost
+                if !visited.contains(page) {
+                    unused += 1
+                    unusedBytes += cost
+                }
+                cache.removeImage(forKey: pages[page].cacheKey,
+                                  processorIdentifier: processor(page).identifier, fromDisk: false)
+            }
+            result["hits"] = Double(hits)
+            result["unused"] = Double(unused)
+            result["bytes"] = Double(bytes)
+            result["unusedBytes"] = Double(unusedBytes)
+        } else if warmNext != nil {
             result["steps8"] = steps
             result["jumps2"] = jumps
             print("EH_PERF ReaderWarmCounts dual=\(dual) vertical=\(vertical) warm=\(warmNext == true)"
@@ -445,6 +479,114 @@ final class PerfReaderCollectionTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    // iPadOS may instantiate neighbours even with prefetch disabled. Expose only
+    // page one to UIKit so a cached second page must come from the coordinator.
+    private final class FirstPageLayout: UICollectionViewFlowLayout {
+        override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
+            super.layoutAttributesForElements(in: rect)?.filter { $0.indexPath.item == 0 }
+        }
+    }
+
+    @MainActor func testLookaheadStopsOnReuseDisableAndMemoryPressure() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.isLowPowerModeEnabled ||
+                      ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+        try await fixture { window, files in
+            let session = Session()
+            let firstBook = UUID()
+            let secondBook = UUID()
+            @MainActor func reader(_ revision: UUID, enabled: Bool) -> ReadingCollectionView {
+                ReadingCollectionView(
+                    pageIndex: .constant(0), pages: [1, 2, 3], axis: .horizontal, isRightToLeft: false,
+                    spacing: 0, topInset: 0, isDualPage: false, isDatabaseLoading: false, isScrollEnabled: true,
+                    reloadID: revision, backgroundColor: .black, translator: session.translator,
+                    pageModel: { index in
+                        .init(first: .init(index: index, imageURL: files[index], originalImageURL: nil,
+                                           loadingState: .idle, enablesLiveText: false, revision: revision), second: nil)
+                    },
+                    fetchAction: { _ in XCTFail("Unexpected fetch") }, refetchAction: { _ in XCTFail("Unexpected refetch") },
+                    prefetchAction: { _ in }, retryAction: { _ in XCTFail("Unexpected retry") },
+                    loadSucceededAction: { page in session.loaded.insert(page) },
+                    loadFailedAction: { _, _ in XCTFail("Unexpected failure") },
+                    copyImageAction: { _ in }, saveImageAction: { _ in }, shareImageAction: { _ in },
+                    preparesLocalPages: enabled
+                )
+            }
+            let initial = reader(UUID(), enabled: false)
+            let view = UIHostingController(rootView: initial.frame(width: 322, height: 410))
+            window.rootViewController = view
+            window.makeKeyAndVisible()
+            view.view.layoutIfNeeded()
+            let shelf = try XCTUnwrap(findCollection(view.view))
+            shelf.isPrefetchingEnabled = false
+            let layout = FirstPageLayout()
+            layout.scrollDirection = .horizontal
+            layout.minimumLineSpacing = 0
+            shelf.setCollectionViewLayout(layout, animated: false)
+            shelf.layoutIfNeeded()
+            let coordinator = try XCTUnwrap(shelf.delegate as? ReadingCollectionView.Coordinator)
+            for _ in 0..<100 where !session.loaded.contains(1) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(session.loaded.contains(1))
+            session.loaded.removeAll()
+            let scale = shelf.traitCollection.displayScale
+            let size = CGSize(width: 322 * scale, height: 460 * scale)
+            func hit(_ page: Int, _ id: UUID) -> Bool {
+                let processor = ReaderImageProcessor(targetPixelSize: size, fileRevision: id)
+                return KingfisherManager.shared.cache.retrieveImageInMemoryCache(
+                    forKey: files[page].cacheKey, options: [.processor(processor)]
+                ) != nil
+            }
+            let disabled = UUID()
+            coordinator.update(parent: reader(disabled, enabled: true), collectionView: shelf)
+            shelf.layoutIfNeeded()
+            coordinator.scrollViewDidEndDecelerating(shelf)
+            coordinator.update(parent: reader(disabled, enabled: false), collectionView: shelf)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertFalse(hit(2, disabled))
+            coordinator.update(parent: reader(firstBook, enabled: true), collectionView: shelf)
+            shelf.layoutIfNeeded()
+            coordinator.scrollViewDidEndDecelerating(shelf)
+            coordinator.update(parent: reader(secondBook, enabled: true), collectionView: shelf)
+            shelf.layoutIfNeeded()
+            coordinator.scrollViewDidEndDecelerating(shelf)
+            for _ in 0..<100 where !hit(2, secondBook) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(hit(2, secondBook))
+            XCTAssertFalse(hit(2, firstBook))
+            XCTAssertFalse(hit(3, secondBook))
+            XCTAssertEqual(session.loaded, [1])
+            let thirdBook = UUID()
+            coordinator.update(parent: reader(thirdBook, enabled: true), collectionView: shelf)
+            shelf.layoutIfNeeded()
+            coordinator.scrollViewDidEndDecelerating(shelf)
+            NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            coordinator.scrollViewDidEndDecelerating(shelf)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertFalse(hit(2, thirdBook))
+            XCTAssertEqual(session.loaded, [1])
+        }
+    }
+
+    @MainActor func testLookaheadInputLengthLimit() async throws {
+        try await fixture { _, files in
+            let file = files[0]
+            let writer = try FileHandle(forWritingTo: file)
+            defer { try? writer.close() }
+            for extra in [1, 0] {
+                try writer.truncate(atOffset: UInt64(12 * 1024 * 1024 + extra))
+                let processor = ReaderImageProcessor(targetPixelSize: CGSize(width: 240, height: 320),
+                                                     fileRevision: UUID())
+                await ReaderLocalLookahead.shared.prepare(file, processor: processor)
+                let hit = KingfisherManager.shared.cache.retrieveImageInMemoryCache(
+                    forKey: file.cacheKey, options: [.processor(processor)]
+                )
+                XCTAssertEqual(hit?.cgImage?.width, extra == 0 ? 140 : nil)
+            }
+        }
+    }
+
     @MainActor func testLocalLookaheadUsesOnlyVersionedMemoryPixels() async throws {
         try await fixture { _, files in
             let url = files[0]
@@ -642,6 +784,42 @@ final class PerfReaderCollectionTests: XCTestCase {
                 _ = try await read(in: window, count: 2048, dual: false, vertical: true,
                                    pages: files, large: true, warmNext: !pass.isMultiple(of: 2))
                 print("EH_PERF ReaderAnchor pass=\(pass)")
+            }
+        }
+    }
+
+    @MainActor func testLocalLookaheadCost() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        func usage() -> (Double, Int) {
+            var value = rusage()
+            getrusage(RUSAGE_SELF, &value)
+            let seconds = value.ru_utime.tv_sec + value.ru_stime.tv_sec
+            let micros = value.ru_utime.tv_usec + value.ru_stime.tv_usec
+            return (Double(seconds) * 1000 + Double(micros) / 1000, value.ru_maxrss)
+        }
+        try await largePages { window, files in
+            let forward = Array(0...10)
+            let reverse = [0] + Array((19...28).reversed())
+            let jumping = Array(stride(from: 0, through: 30, by: 3))
+            let cases = [("instant", forward, 0), ("fast", forward, 50), ("steady", forward, 140),
+                         ("reverse", reverse, 140), ("jump", jumping, 140)]
+            for (name, trace, delay) in cases {
+                for pass in 0...5 {
+                    for warm in (pass.isMultiple(of: 2) ? [false, true] : [true, false]) {
+                        let start = usage()
+                        let begin = CACurrentMediaTime()
+                        let results = try await read(in: window, count: 32, dual: false, vertical: false,
+                                                     pages: files, large: true, warmNext: warm,
+                                                     trace: trace, dwellMS: delay)
+                        let elapsed = (CACurrentMediaTime() - begin) * 1000
+                        let end = usage()
+                        let metrics = results.sorted { $0.key < $1.key }
+                            .map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+                        print("EH_PERF ReaderCost \(name) pass=\(pass) warm=\(warm) \(metrics)"
+                              + " cpu_ms=\(end.0 - start.0) wall_ms=\(elapsed) peak_rss=\(end.1)")
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                }
             }
         }
     }

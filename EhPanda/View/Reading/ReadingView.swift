@@ -385,7 +385,7 @@ private struct ReadingBook: View {
                     reportWide: { index in
                         if !wide.contains(index) { wide.insert(index) }
                     },
-                    preparesLocalPages: setting.prefetchLimit > 0 && scenePhase == .active
+                    preparesLocalPages: !sources.pageIDs.isEmpty && setting.prefetchLimit > 0 && scenePhase == .active
                         && !store.showsSliderPreview && store.route == nil && textMode != .translation
                 )
                 .coordinateSpace(name: imageCoordinates)
