@@ -52,7 +52,8 @@ elif [[ $action == measure ]]; then
     run="$products/Metrics.xctestrun"
     for name in "$@"; do
         if [[ $name == PerfReaderCollectionTests/testPacedPageBenchmark ||
-              $variant == new && ( $name == PerfReaderCollectionTests/testVerticalPagingStress ||
+              $variant == new && ( $name == PerfLibraryTests/testGroupStripBenchmark ||
+                                    $name == PerfReaderCollectionTests/testVerticalPagingStress ||
                                     $name == PerfReaderCollectionTests/testVerticalPagingAlternateCadence ||
                                     $name == PerfReaderCollectionTests/testVerticalPagingShiftedTrace ||
                                     $name == PerfReaderCollectionTests/testLocalLookaheadCost ) ]]; then

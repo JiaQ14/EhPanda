@@ -271,12 +271,12 @@ private extension HomeView {
         }
     }
 
-    private var pinnedBooks: [UUID: PinnedGroupPreview] {
+    private var pinnedBooks: [UUID: DownloadGroupPreview] {
         guard let cache else { return [:] }
-        return PinnedGroupPreview.collect(from: cache.items, pinned: pinned, assignments: cache.groups.assignments)
+        return DownloadGroupPreview.collect(from: cache.items, pinned: pinned, assignments: cache.groups.assignments)
     }
 
-    private func groupLink(_ group: DownloadGroup, preview: PinnedGroupPreview) -> some View {
+    private func groupLink(_ group: DownloadGroup, preview: DownloadGroupPreview) -> some View {
         Button {
             localShelf = .group(group.id, group.name)
         } label: {

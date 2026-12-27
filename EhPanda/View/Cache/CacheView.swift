@@ -567,16 +567,13 @@ struct CacheView: View {
             if !isSearchPresented && !store.groups.groups.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 18) {
-                        let books = store.items.filter(\.isLibraryBook)
-                        let assignments = store.groups.assignments
-                        let groups = Dictionary(grouping: books) { assignments[$0.id] }
-                        groupButton(.all, name: L10n.Localizable.DownloadGroups.all, members: books)
+                        let strip = LibraryGroupStrip(items: store.items, library: store.groups)
+                        groupButton(.all, name: L10n.Localizable.DownloadGroups.all, preview: strip.all)
                         ForEach(store.groups.groups) { group in
-                            groupButton(.group(group.id), name: group.name, members: groups[group.id] ?? [],
-                                        cover: group.coverID)
+                            groupButton(.group(group.id), name: group.name, preview: strip.groups[group.id] ?? .init())
                         }
                         groupButton(.ungrouped, name: L10n.Localizable.DownloadGroups.ungrouped,
-                                    members: groups[nil] ?? [])
+                                    preview: strip.ungrouped)
                     }
                 }
                 .contentMargins(.horizontal, GalleryStyle.gutter, for: .scrollContent)
@@ -588,10 +585,9 @@ struct CacheView: View {
     }
 
     private func groupButton(
-        _ selection: DownloadGroupFilter, name: String, members: [GalleryCacheItem], cover: String? = nil
+        _ selection: DownloadGroupFilter, name: String, preview: DownloadGroupPreview
     ) -> some View {
         let selected = store.groupFilter == selection
-        let custom = cover.flatMap { id in members.first { $0.id == id } }
         return Button {
             filter.facet = nil
             filter.smart = nil
@@ -599,11 +595,11 @@ struct CacheView: View {
             store.groupFilter = selection
         } label: {
             HStack(spacing: 8) {
-                if members.isEmpty {
+                if preview.count == 0 {
                     Image(systemName: "folder")
                 } else {
                     ZStack {
-                        ForEach(Array((custom.map { [$0] } ?? Array(members.prefix(2))).enumerated().reversed()),
+                        ForEach(Array(preview.covers.enumerated().reversed()),
                                 id: \.element.id) { index, item in
                             KFImage(item.coverFileURL ?? item.gallery.coverURL)
                                 .placeholder { Color(.tertiarySystemFill) }
@@ -619,7 +615,7 @@ struct CacheView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name).font(.subheadline.weight(selected ? .bold : .medium))
                         .foregroundStyle(selected ? Color.accentColor : .primary)
-                    Text(members.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(preview.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
                 .frame(maxWidth: 150, alignment: .leading)

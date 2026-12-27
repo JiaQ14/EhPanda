@@ -209,9 +209,26 @@ def interruptions
   puts '46: 10 interrupted upgrades; 40 audit points, 20 successful restarts'
 end
 
+def group_strip
+  groups = records('Results-47').group_by { |row| row.values_at('target', 'items') }
+  check('group strip matrix', groups.keys.sort, %w[ph pd phone27 pad26].product(%w[256 4096]).sort)
+  groups.each do |(target, size), rows|
+    order = (0...8).flat_map { |pass| [pass.even?, pass.odd?].map { |fast| [pass.to_s, fast.to_s] } }
+    check(target, rows.map { |row| row.values_at('pass', 'optimized') }, order)
+    check(target, rows.map { |row| Integer(row.fetch('checksum')) }.uniq, [size == '256' ? 5696928 : 22700592])
+    old, current = %w[false true].map do |optimized|
+      times = rows.select { |row| row['optimized'] == optimized }.map { |row| Float(row.fetch('ms_per_projection')) }
+      check('valid timing', times.all? { |ms| ms.positive? && ms.finite? }, true)
+      median(times)
+    end
+    printf "47: %-7s %4s %.4f -> %.4f ms (%5.2fx)\n", target, size, old, current, old / current
+  end
+end
+
 regression
 launch
 paired
 vertical
 paced
 interruptions
+group_strip

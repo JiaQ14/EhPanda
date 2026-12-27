@@ -166,36 +166,6 @@ struct HomeDownloads {
     }
 }
 
-struct PinnedGroupPreview {
-    private(set) var count = 0
-    private(set) var covers = [GalleryCacheItem]()
-
-    static func collect(
-        from items: [GalleryCacheItem], pinned: [DownloadGroup], assignments: [String: UUID]
-    ) -> [UUID: Self] {
-        let groups = Dictionary(pinned.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var previews = [UUID: Self]()
-        for index in items.indices where items[index].isLibraryBook {
-            guard let groupID = assignments[items[index].id], let group = groups[groupID] else { continue }
-            previews[groupID, default: Self()].include(items[index], cover: group.coverID)
-        }
-        return previews
-    }
-
-    private mutating func include(_ item: GalleryCacheItem, cover: String?) {
-        count += 1
-        // A selected cover may be well beyond the first four items.
-        if let cover {
-            if covers.first?.id == cover { return }
-            if item.id == cover {
-                covers = [item]
-                return
-            }
-        }
-        if covers.count < 4 { covers.append(item) }
-    }
-}
-
 struct HomeShelf: View {
     let section: HomeSectionType
     private let books: GalleryListSnapshot

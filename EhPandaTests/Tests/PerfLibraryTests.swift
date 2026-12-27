@@ -160,6 +160,82 @@ final class PerfLibraryTests: XCTestCase {
         XCTAssertEqual(updated.galleries.first?.pageCount, 3)
     }
 
+    func testLibraryGroupStripPreservesMembershipOrderAndCoverFallbacks() {
+        let first = UUID(), second = UUID(), empty = UUID()
+        var items = homeItems(14)
+        items[2].pageFiles[1] = nil
+        var groups = DownloadGroupLibrary(groups: [
+            .init(id: first, name: "First"), .init(id: second, name: "Second"), .init(id: empty, name: "Empty")
+        ])
+        for id in 1...11 { groups.assignments[String(id)] = id < 9 ? first : second }
+        for cover: String? in [nil, "1", "8", "7", "3", "9", "missing"] {
+            groups.groups[0].coverID = cover
+            let strip = LibraryGroupStrip(items: items, library: groups)
+            let books = items.filter(\.isLibraryBook)
+            let buckets = Dictionary(grouping: books) { groups.assignments[$0.id] }
+            func compare(_ preview: DownloadGroupPreview, _ members: [GalleryCacheItem], _ chosen: String? = nil) {
+                let custom = members.first { $0.id == chosen }
+                XCTAssertEqual(preview.count, members.count)
+                XCTAssertEqual(preview.covers, custom.map { [$0] } ?? Array(members.prefix(2)))
+            }
+            compare(strip.all, books)
+            compare(strip.ungrouped, buckets[nil] ?? [])
+            for group in groups.groups {
+                compare(strip.groups[group.id] ?? .init(), buckets[group.id] ?? [], group.coverID)
+            }
+        }
+        XCTAssertEqual(LibraryGroupStrip(items: [], library: groups).all.count, 0)
+    }
+
+    func testGroupStripBenchmark() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        for count in [256, 4_096] {
+            let items = homeItems(count)
+            var library = DownloadGroupLibrary(groups: (0..<12).map { .init(id: UUID(), name: "Group \($0)") })
+            for (i, item) in items.enumerated() where i % 13 < 12 {
+                library.assignments[item.id] = library.groups[i % 13].id
+                if i % 2 == 0, item.isLibraryBook { library.groups[i % 13].coverID = item.id }
+            }
+            func digest(_ count: Int, _ covers: [GalleryCacheItem]) -> Int {
+                covers.reduce(count) { $0 &* 31 &+ (Int($1.id) ?? 0) }
+            }
+            func project(_ optimized: Bool) -> Int {
+                if optimized {
+                    let strip = LibraryGroupStrip(items: items, library: library)
+                    var result = digest(strip.all.count, strip.all.covers)
+                    for group in library.groups {
+                        let preview = strip.groups[group.id] ?? .init()
+                        result &+= digest(preview.count, preview.covers)
+                    }
+                    return result &+ digest(strip.ungrouped.count, strip.ungrouped.covers)
+                }
+                let books = items.filter(\.isLibraryBook)
+                let groups = Dictionary(grouping: books) { library.assignments[$0.id] }
+                var result = digest(books.count, Array(books.prefix(2)))
+                for group in library.groups {
+                    let members = groups[group.id] ?? []
+                    let custom = group.coverID.flatMap { id in members.first { $0.id == id } }
+                    result &+= digest(members.count, custom.map { [$0] } ?? Array(members.prefix(2)))
+                }
+                let others = groups[nil] ?? []
+                return result &+ digest(others.count, Array(others.prefix(2)))
+            }
+            let expected = project(false)
+            XCTAssertEqual(project(true), expected)
+            let repeats = count == 256 ? 24 : 6
+            for pass in 0..<8 {
+                for fast in [pass.isMultiple(of: 2), !pass.isMultiple(of: 2)] {
+                    var value = 0
+                    let start = CACurrentMediaTime()
+                    for _ in 0..<repeats { value &+= project(fast) }
+                    let elapsed = CACurrentMediaTime() - start
+                    XCTAssertEqual(value, repeats &* expected)
+                    print("EH_GROUP \(count) \(pass) \(fast) \(elapsed * 1000 / Double(repeats)) \(value)")
+                }
+            }
+        }
+    }
+
     func testPinnedPreviewCountsAllAndFindsChosenCoverOutsidePrefix() {
         let items = homeItems(50)
         var pinned = DownloadGroup(id: UUID(), name: "Series", pinned: true)
@@ -168,7 +244,7 @@ final class PerfLibraryTests: XCTestCase {
         let eligible = items.filter { $0.isLibraryBook && $0.id != "1" }
         for id: String? in [nil, "1", "2", "7", "50", "600"] {
             pinned.coverID = id
-            let previews = PinnedGroupPreview.collect(from: items, pinned: [pinned], assignments: assignments)
+            let previews = DownloadGroupPreview.collect(from: items, pinned: [pinned], assignments: assignments)
             XCTAssertNil(previews[other])
             XCTAssertEqual(previews[pinned.id]?.count, eligible.count)
             let expected = eligible.first { $0.id == id }.map { [$0] } ?? Array(eligible.prefix(4))
@@ -229,7 +305,7 @@ final class PerfLibraryTests: XCTestCase {
                             let books = grouped[pinned.id] ?? []
                             value += books.count + (books.first { $0.id == pinned.coverID }?.pageCount ?? 0)
                             #else
-                            let previews = PinnedGroupPreview.collect(from: items, pinned: [pinned], assignments: assignments)
+                            let previews = DownloadGroupPreview.collect(from: items, pinned: [pinned], assignments: assignments)
                             let group = previews[pinned.id]
                             value += (group?.count ?? 0) + (group?.covers.first { $0.id == pinned.coverID }?.pageCount ?? 0)
                             #endif
