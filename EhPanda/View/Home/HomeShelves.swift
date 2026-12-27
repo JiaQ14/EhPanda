@@ -5,6 +5,7 @@
 
 import SwiftUI
 import Kingfisher
+import ComposableArchitecture
 
 enum HomeSectionType: String, CaseIterable, Identifiable {
     case resume, downloads, pinned, popular, frontpage, toplists
@@ -95,32 +96,131 @@ struct HomeLayoutEditor: View {
     }
 }
 
+struct HomeDownloads {
+    static let previewCount = 12
+    let galleries: [Gallery]
+    let byID: [String: GalleryCacheItem]
+
+    private struct Entry {
+        let index: Int
+        let date: Date
+        let id: String
+
+        func precedes(_ other: Entry) -> Bool {
+            date == other.date ? id < other.id : date > other.date
+        }
+    }
+
+    init(_ items: [GalleryCacheItem], japanese: Bool, preview: Bool) {
+        var entries = [Entry]()
+        entries.reserveCapacity(preview ? Self.previewCount : items.count)
+        var seen = Set<String>(minimumCapacity: items.count)
+        // The old dictionary kept the last complete item per ID. Deduplicate
+        // before ranking so an older duplicate cannot displace a visible book.
+        for index in items.indices.reversed() where items[index].isLibraryBook {
+            let id = items[index].id
+            guard seen.insert(id).inserted else { continue }
+            let entry = Entry(index: index, date: items[index].createdDate, id: id)
+            if preview {
+                if entries.count == Self.previewCount {
+                    guard entry.precedes(entries[Self.previewCount - 1]) else { continue }
+                    entries.removeLast()
+                }
+                let position = entries.firstIndex { entry.precedes($0) } ?? entries.endIndex
+                entries.insert(entry, at: position)
+            } else {
+                entries.append(entry)
+            }
+        }
+        if !preview { entries.sort { $0.precedes($1) } }
+        var local = [String: GalleryCacheItem](minimumCapacity: entries.count)
+        galleries = entries.map { entry in
+            let item = items[entry.index]
+            local[entry.id] = item
+            var gallery = item.gallery
+            gallery.pageCount = item.pageCount
+            if japanese, let title = item.detail.jpnTitle, !title.isEmpty { gallery.title = title }
+            return gallery
+        }
+        byID = local
+    }
+
+    static func localBooks(
+        in items: [GalleryCacheItem], matching galleries: [Gallery]? = nil
+    ) -> [String: GalleryCacheItem] {
+        var result = [String: GalleryCacheItem]()
+        if let galleries {
+            var needed = Set(galleries.map(\.id))
+            guard !needed.isEmpty else { return [:] }
+            for index in items.indices.reversed() where items[index].isLibraryBook {
+                let id = items[index].id
+                guard needed.remove(id) != nil else { continue }
+                result[id] = items[index]
+                if needed.isEmpty { break }
+            }
+        } else {
+            result.reserveCapacity(items.count)
+            for item in items where item.isLibraryBook { result[item.id] = item }
+        }
+        return result
+    }
+}
+
 struct HomeShelf: View {
     let section: HomeSectionType
-    let galleries: [Gallery]
-    let downloads: [String: GalleryCacheItem]
-    let showAll: () -> Void
-    let open: (Gallery) -> Void
+    private let books: GalleryListSnapshot
+    private let covers: [String: GalleryCacheItem.CoverFile.Snapshot]
+    private let localIDs: Set<String>
+    private let showAll: () -> Void
+    private let open: (Gallery) -> Void
+
+    // The parent observes file refreshes. Pass their visible result, not a
+    // changing generation or the full page maps, to the row and its buttons.
+    init(section: HomeSectionType, galleries: [Gallery], downloads: [String: GalleryCacheItem],
+         showAll: @escaping () -> Void, open: @escaping (Gallery) -> Void) {
+        self.section = section
+        let visible = Self.visibleBooks(galleries)
+        books = GalleryListSnapshot(visible)
+        covers = Self.coverSnapshots(for: visible, downloads: downloads)
+        localIDs = Set(visible.lazy.map(\.id).filter { downloads[$0]?.coverFileName != nil })
+        self.showAll = showAll
+        self.open = open
+    }
 
     static func visibleBooks(_ galleries: [Gallery]) -> [Gallery] {
         var seen = Set<String>()
         var books = [Gallery]()
         for gallery in galleries where seen.insert(gallery.id).inserted {
             books.append(gallery)
-            if books.count == 12 { break }
+            if books.count == HomeDownloads.previewCount { break }
         }
         return books
     }
 
+    static func coverSnapshots(
+        for books: [Gallery], downloads: [String: GalleryCacheItem]
+    ) -> [String: GalleryCacheItem.CoverFile.Snapshot] {
+        guard !downloads.isEmpty else { return [:] }
+        var files = [String: GalleryCacheItem.CoverFile]()
+        for book in books {
+            files[book.id] = downloads[book.id]?.coverFile
+        }
+        return GalleryCacheItem.CoverFile.snapshots(files)
+    }
+
     var body: some View {
-        let books = Self.visibleBooks(galleries)
         return SubSection(title: section.title, showAllAction: showAll) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: GalleryStyle.spacing) {
-                    ForEach(books) { gallery in
+                    ForEach(books) { entry in
+                        let gallery = entry.gallery
                         Button { open(gallery) } label: {
-                            ShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume)
-                                .frame(width: 116)
+                            ShelfBook(
+                                gallery: gallery, cover: covers[gallery.id],
+                                memoryOnly: localIDs.contains(gallery.id), progress: section == .resume
+                            )
+                            .equatable()
+                            .frame(width: 116)
                         }
                         .buttonStyle(.plain)
                         .galleryContextMenu(gallery: gallery)
@@ -136,20 +236,41 @@ struct HomeShelf: View {
     }
 }
 
-struct ShelfBook: View {
+// Compare the label only. The parent owns the latest actions and menus;
+// reading progress and display scale remain independent view dependencies.
+struct ShelfBook: View, Equatable {
     let gallery: Gallery
-    let local: GalleryCacheItem?
+    let cover: GalleryCacheItem.CoverFile.Snapshot?
+    private let memoryOnly: Bool
     let progress: Bool
     @Environment(\.displayScale) private var scale
+
+    init(gallery: Gallery, local: GalleryCacheItem?, progress: Bool) {
+        self.init(gallery: gallery, cover: local?.coverFile?.snapshot,
+                  memoryOnly: local?.coverFileName != nil, progress: progress)
+    }
+
+    init(gallery: Gallery, cover: GalleryCacheItem.CoverFile.Snapshot?, memoryOnly: Bool, progress: Bool) {
+        self.gallery = gallery
+        self.cover = cover
+        self.memoryOnly = memoryOnly
+        self.progress = progress
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.progress == rhs.progress && lhs.memoryOnly == rhs.memoryOnly
+            && lhs.cover == rhs.cover && lhs.gallery.hasSameContent(as: rhs.gallery)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Color.clear.aspectRatio(Defaults.ImageSize.rowAspect, contentMode: .fit)
                 .overlay {
-                    KFImage(local?.coverFileURL ?? gallery.coverURL)
+                    let cacheKey = cover.map { $0.url.cacheKey + "|" + $0.revision }
+                    KFImage.url(cover?.url ?? gallery.coverURL, cacheKey: cacheKey)
                         .placeholder { Color(.tertiarySystemFill) }
                         .downsampling(size: CGSize(width: 170 * scale, height: 240 * scale))
-                        .cacheMemoryOnly(local?.coverFileName != nil)
+                        .cacheMemoryOnly(memoryOnly)
                         .backgroundDecode()
                         .cancelOnDisappear(true)
                         .loadDiskFileSynchronously(false)
@@ -246,6 +367,20 @@ struct LocalShelfView: View {
     }
 }
 
+// Navigation destinations can retain the same value when the download
+// manifest is unchanged. Only mounted local labels need to recheck the file.
+private struct GridShelfBook: View {
+    let gallery: Gallery
+    let local: GalleryCacheItem?
+    let progress: Bool
+    let cache: StoreOf<CacheReducer>?
+
+    var body: some View {
+        let _ = local?.coverFileName == nil ? nil : cache?.shelfRevision
+        ShelfBook(gallery: gallery, local: local, progress: progress).equatable()
+    }
+}
+
 struct ShelfGrid: View {
     let section: HomeSectionType
     let downloadsList: [Gallery]
@@ -258,18 +393,23 @@ struct ShelfGrid: View {
     let open: (Gallery) -> Void
     var title: String?
     var library: ReadingLibrary = .shared
+    var cache: StoreOf<CacheReducer>?
+
+    private func book(_ gallery: Gallery) -> some View {
+        GridShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume, cache: cache)
+    }
 
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 12, alignment: .top)],
                       spacing: 20) {
-                ForEach(galleries) { gallery in
-                    let book = ShelfBook(gallery: gallery, local: downloads[gallery.id], progress: section == .resume)
+                ForEach(GalleryListSnapshot(galleries)) { entry in
+                    let gallery = entry.gallery
                     if selecting {
                         Button {
                             if !selection.insert(gallery.id).inserted { selection.remove(gallery.id) }
                         } label: {
-                            book.overlay(alignment: .topTrailing) {
+                            book(gallery).overlay(alignment: .topTrailing) {
                                 Image(systemName: selection.contains(gallery.id) ? "checkmark.circle.fill" : "circle")
                                     .font(.title2).foregroundStyle(.white, Color.accentColor)
                                     .background(.black.opacity(0.4), in: .circle).padding(5)
@@ -278,7 +418,7 @@ struct ShelfGrid: View {
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selection.contains(gallery.id) ? .isSelected : [])
                     } else {
-                        Button { open(gallery) } label: { book }
+                        Button { open(gallery) } label: { book(gallery) }
                             .buttonStyle(.plain)
                             .galleryContextMenu(gallery: gallery)
                     }

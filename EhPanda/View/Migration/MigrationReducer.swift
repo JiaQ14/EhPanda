@@ -51,6 +51,7 @@ struct MigrationReducer {
                 return .run { send in
                     let result = await databaseClient.prepareDatabase()
                     if case .success = result {
+                        await databaseClient.prepareLaunchTags()
                         await ReadingLibrary.shared.prepare(
                             context: PersistenceController.shared.container.newBackgroundContext()
                         )

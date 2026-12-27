@@ -248,10 +248,20 @@ extension DatabaseClient {
     }
 
     @MainActor func galleries(withIDs ids: [String]) -> [Gallery] {
-        batchFetch(
-            entityType: GalleryMO.self, predicate: NSPredicate(format: "gid IN %@", ids),
-            findBeforeFetch: false
-        ).map { $0.toEntity() }.removeDuplicates(by: \.id)
+        Self.galleries(withIDs: ids, in: PersistenceController.shared.container.viewContext)
+    }
+
+    @MainActor static func galleries(withIDs ids: [String], in context: NSManagedObjectContext) -> [Gallery] {
+        guard !ids.isEmpty else { return [] }
+        let request = GalleryMO.fetchRequest()
+        request.predicate = NSPredicate(format: "gid IN %@", ids)
+        request.returnsObjectsAsFaults = false
+        guard let rows = try? context.fetch(request) else { return [] }
+        var seen = Set<String>(minimumCapacity: rows.count)
+        return rows.compactMap { row in
+            guard seen.insert(row.gid).inserted else { return nil }
+            return row.toEntity(deferringTags: true)
+        }
     }
 
     @MainActor func prepareDownload(_ item: GalleryCacheItem) {
@@ -274,8 +284,20 @@ extension DatabaseClient {
         }
         return entity
     }
-    @MainActor func fetchAppEnv() -> AppEnv {
-        fetchOrCreate(entityType: AppEnvMO.self).toEntity()
+    @MainActor private static let launchTags = LaunchTagPreparation()
+
+    @MainActor func prepareLaunchTags() {
+        let row = fetch(entityType: AppEnvMO.self)
+        Self.launchTags.start(row?.tagTranslator)
+    }
+
+    @MainActor func fetchAppEnv() async -> AppEnv {
+        let prepared = await Self.launchTags.take()
+        // Read the current row after the suspension, never before it.
+        return fetchOrCreate(entityType: AppEnvMO.self).toEntity(prepared: prepared)
+    }
+    @MainActor func fetchSearchPreferences() -> AppEnv.SearchPreferences {
+        fetchOrCreate(entityType: AppEnvMO.self).searchPreferences()
     }
     @MainActor func fetchSetting() -> Setting {
         fetchOrCreate(entityType: AppEnvMO.self).setting?.toObject() ?? Setting()
@@ -284,28 +306,29 @@ extension DatabaseClient {
         guard gid.isValidGID else { return nil }
         return fetchOrCreate(entityType: GalleryStateMO.self, gid: gid).toEntity()
     }
-    func historySnapshot() async -> [Gallery] {
+    func historySnapshot(preloadTags: Bool) async -> [Gallery] {
         let context = PersistenceController.shared.container.newBackgroundContext()
         return await context.perform {
-            let request = NSFetchRequest<GalleryMO>(entityName: "GalleryMO")
-            request.predicate = NSPredicate(format: "lastOpenDate != nil")
-            request.sortDescriptors = [NSSortDescriptor(keyPath: \GalleryMO.lastOpenDate, ascending: false)]
-            request.fetchBatchSize = 250
-            return (try? context.fetch(request).map { $0.toEntity() }) ?? []
+            (try? Self.history(in: context, limit: nil, preloadTags: preloadTags)) ?? []
         }
     }
 
     @MainActor func fetchHistoryGalleries(fetchLimit: Int = 0) -> [Gallery] {
-        let predicate = NSPredicate(format: "lastOpenDate != nil")
-        let sortDescriptor = NSSortDescriptor(
-            keyPath: \GalleryMO.lastOpenDate, ascending: false
-        )
-        let galleries = batchFetch(
-            entityType: GalleryMO.self, fetchLimit: fetchLimit, predicate: predicate,
-            findBeforeFetch: false, sortDescriptors: [sortDescriptor]
-        )
-        .map { $0.toEntity() }
-        return galleries
+        let context = PersistenceController.shared.container.viewContext
+        return (try? Self.history(in: context, limit: fetchLimit, preloadTags: false)) ?? []
+    }
+
+    // Run on the owning context's queue. A nil limit is a background history
+    // snapshot; zero keeps the unbounded view-context request used by intents.
+    static func history(
+        in context: NSManagedObjectContext, limit: Int?, preloadTags: Bool
+    ) throws -> [Gallery] {
+        let request = GalleryMO.fetchRequest()
+        request.predicate = NSPredicate(format: "lastOpenDate != nil")
+        request.sortDescriptors = [NSSortDescriptor(keyPath: \GalleryMO.lastOpenDate, ascending: false)]
+        request.returnsObjectsAsFaults = false
+        if let limit { request.fetchLimit = limit } else { request.fetchBatchSize = 250 }
+        return try context.fetch(request).map { $0.toEntity(deferringTags: !preloadTags) }
     }
 }
 // MARK: FetchAccessor
@@ -325,10 +348,10 @@ extension DatabaseClient {
         return range == .popular ? filter.forPopular : filter
     }
     @MainActor func fetchHistoryKeywords() -> [String] {
-        fetchAppEnv().historyKeywords
+        fetchOrCreate(entityType: AppEnvMO.self).historyKeywords?.toObject() ?? []
     }
     @MainActor func fetchQuickSearchWords() -> [QuickSearchWord] {
-        fetchAppEnv().quickSearchWords
+        fetchOrCreate(entityType: AppEnvMO.self).quickSearchWords?.toObject() ?? []
     }
     @MainActor func fetchGalleryPreviewURLs(gid: String) async -> [Int: URL]? {
         guard gid.isValidGID else { return nil }
@@ -380,28 +403,66 @@ extension DatabaseClient {
         await SystemSearchIndexService.shared.synchronize(using: fetchSetting(), historyCleared: true)
     }
     @MainActor func cacheGalleries(_ galleries: [Gallery]) {
-        for gallery in galleries.filter({ $0.id.isValidGID }) {
-            let storedMO = fetch(
-                entityType: GalleryMO.self, gid: gallery.gid
-            ) { managedObject in
-                managedObject?.category = gallery.category.rawValue
-                managedObject?.coverURL = gallery.coverURL
-                managedObject?.galleryURL = gallery.galleryURL
-                managedObject?.pageCount = Int64(gallery.pageCount)
-                managedObject?.postedDate = gallery.postedDate
-                managedObject?.rating = gallery.rating
-                managedObject?.tags = gallery.tags.toData()
-                managedObject?.title = gallery.title
-                managedObject?.token = gallery.token
-                if let uploader = gallery.uploader {
-                    managedObject?.uploader = uploader
-                }
-            }
-            if storedMO == nil {
-                gallery.toManagedObject(in: PersistenceController.shared.container.viewContext)
+        do {
+            try Self.upsertGalleries(galleries, in: PersistenceController.shared.container.viewContext)
+            saveContext()
+        } catch {
+            Logger.error(error)
+        }
+    }
+
+    @MainActor static func upsertGalleries(_ galleries: [Gallery], in context: NSManagedObjectContext) throws {
+        let valid = galleries.filter { $0.id.isValidGID }
+        guard !valid.isEmpty else { return }
+        guard let entity = NSEntityDescription.entity(forEntityName: "GalleryMO", in: context) else {
+            throw AppError.databaseCorrupted("Missing GalleryMO entity.")
+        }
+
+        // Keep the materialized-object fast path, but scan the context only once.
+        var missing = Set(valid.lazy.map(\.gid))
+        var rows = [String: GalleryMO](minimumCapacity: missing.count)
+        for case let row as GalleryMO in context.registeredObjects where !row.isFault && !row.isDeleted {
+            if missing.remove(row.gid) != nil {
+                rows[row.gid] = row
+                if missing.isEmpty { break }
             }
         }
-        saveContext()
+
+        // Resolve all misses before mutating anything: a failed fetch is not an empty result.
+        let ids = Array(missing)
+        let batchSize = 250
+        let request = NSFetchRequest<GalleryMO>()
+        request.entity = entity
+        request.returnsObjectsAsFaults = false
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            request.predicate = NSPredicate(format: "gid IN %@", Array(ids[start...].prefix(batchSize)))
+            for row in try context.fetch(request) where rows[row.gid] == nil {
+                rows[row.gid] = row
+            }
+        }
+
+        // Replay in input order: only the first insert supplies history, nil uploaders never erase a value.
+        for gallery in valid {
+            let row: GalleryMO
+            if let existing = rows[gallery.gid] {
+                row = existing
+            } else {
+                row = GalleryMO(entity: entity, insertInto: context)
+                row.gid = gallery.gid
+                row.lastOpenDate = gallery.lastOpenDate
+                rows[gallery.gid] = row
+            }
+            row.category = gallery.category.rawValue
+            row.coverURL = gallery.coverURL
+            row.galleryURL = gallery.galleryURL
+            row.pageCount = Int64(gallery.pageCount)
+            row.postedDate = gallery.postedDate
+            row.rating = gallery.rating
+            row.tags = gallery.tags.toData()
+            row.title = gallery.title
+            row.token = gallery.token
+            if let uploader = gallery.uploader { row.uploader = uploader }
+        }
     }
 }
 
@@ -512,20 +573,79 @@ extension DatabaseClient {
             }
         }
     }
-    @MainActor func removeExpiredImageURLs() async {
-        let context = PersistenceController.shared.container.viewContext
-        let request = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
-        request.resultType = .dictionaryResultType
-        request.propertiesToFetch = ["gid"]
-        request.predicate = NSPredicate(format: "lastOpenDate < %@", Date.now.addingTimeInterval(-.oneWeek) as NSDate)
-        guard let rows = try? context.fetch(request) else { return }
-        let ids = rows.compactMap { $0["gid"] as? String }
-        for start in stride(from: 0, to: ids.count, by: 250) {
-            let batch = Array(ids[start...].prefix(250))
-            let predicate = NSPredicate(
-                format: "gid IN %@ AND (imageURLs != nil OR previewURLs != nil OR thumbnailURLs != nil OR originalImageURLs != nil)",
-                batch
-            )
+    private static var hasImageURLs: NSPredicate {
+        NSPredicate(format: "imageURLs != nil OR previewURLs != nil OR thumbnailURLs != nil OR originalImageURLs != nil")
+    }
+
+    // Main-context saves can refresh reader links even without a new history date (private mode).
+    @MainActor private final class LinkRefreshes {
+        private(set) var ids = Set<String>()
+
+        func record(_ notification: Notification) {
+            for key in [NSInsertedObjectsKey, NSUpdatedObjectsKey] {
+                guard let objects = notification.userInfo?[key] as? Set<NSManagedObject> else { continue }
+                for case let state as GalleryStateMO in objects {
+                    if state.imageURLs != nil || state.previewURLs != nil
+                        || state.thumbnailURLs != nil || state.originalImageURLs != nil {
+                        ids.insert(state.gid)
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor func removeExpiredImageURLs(before cutoff: Date = Date.now.addingTimeInterval(-.oneWeek)) async {
+        let container = PersistenceController.shared.container
+        let context = container.viewContext
+        guard !context.hasChanges else { return }
+
+        let touched = LinkRefreshes()
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSManagedObjectContext.didSaveObjectsNotification, object: context, queue: nil
+        ) { notification in
+            MainActor.assumeIsolated { touched.record(notification) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Prefer a bounded date-index lookup when most links are recent. With a long
+        // history, switch to the remaining linked states rather than enumerating it.
+        let batchSize = 250
+        let reader = container.newBackgroundContext()
+        let ids: [String] = await reader.perform {
+            let probe = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
+            probe.resultType = .dictionaryResultType
+            probe.propertiesToFetch = ["gid"]
+            probe.predicate = NSPredicate(format: "lastOpenDate < %@", cutoff as NSDate)
+            probe.sortDescriptors = [NSSortDescriptor(key: "lastOpenDate", ascending: true)]
+            probe.fetchLimit = 4 * batchSize + 1
+            guard let rows = try? reader.fetch(probe) else { return [] }
+            if rows.count < probe.fetchLimit {
+                return rows.compactMap { $0["gid"] as? String }
+            }
+            let request = NSFetchRequest<NSDictionary>(entityName: "GalleryStateMO")
+            request.resultType = .dictionaryResultType
+            request.propertiesToFetch = ["gid"]
+            request.predicate = Self.hasImageURLs
+            return (try? reader.fetch(request).compactMap { $0["gid"] as? String }) ?? []
+        }
+        let history = NSFetchRequest<NSDictionary>(entityName: "GalleryMO")
+        history.resultType = .dictionaryResultType
+        history.propertiesToFetch = ["gid"]
+        let expired = NSPredicate(format: "lastOpenDate < %@", cutoff as NSDate)
+        let links = Self.hasImageURLs
+        for start in stride(from: 0, to: ids.count, by: batchSize) {
+            if start > 0 { await Task.yield() }
+            // Never commit another operation's pending edits. The next launch can retry.
+            guard !context.hasChanges else { return }
+            let batch = ids[start...].prefix(batchSize).filter { !touched.ids.contains($0) }
+            guard !batch.isEmpty else { continue }
+            history.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                expired, NSPredicate(format: "gid IN %@", batch)
+            ])
+            guard let rows = try? context.fetch(history), !rows.isEmpty else { continue }
+            let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                links, NSPredicate(format: "gid IN %@", rows.compactMap { $0["gid"] as? String })
+            ])
             batchUpdate(entityType: GalleryStateMO.self, predicate: predicate) { states in
                 for row in states {
                     row.imageURLs = nil
@@ -534,7 +654,6 @@ extension DatabaseClient {
                     row.originalImageURLs = nil
                 }
             }
-            await Task.yield()
         }
     }
     @MainActor func updateThumbnailURLs(gid: String, thumbnailURLs: [Int: URL]) {
@@ -647,7 +766,7 @@ extension DatabaseClient {
 
     // Update User
     @MainActor func updateUserProperty(_ commitChanges: @escaping (inout User) -> Void) {
-        var user = fetchAppEnv().user
+        var user: User = fetchOrCreate(entityType: AppEnvMO.self).user?.toObject() ?? User()
         commitChanges(&user)
         updateUser(user)
     }

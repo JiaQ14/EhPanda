@@ -118,9 +118,14 @@ extension String {
         return (nil, self)
     }
     var emojisRipped: String {
-        unicodeScalars
-            .filter { !$0.properties.isEmojiPresentation }
-            .reduce("") { $0 + .init($1) }
+        guard let first = unicodeScalars.firstIndex(where: { $0.properties.isEmojiPresentation }) else {
+            return self
+        }
+        var result = String(unicodeScalars[..<first])
+        for scalar in unicodeScalars[first...] where !scalar.properties.isEmojiPresentation {
+            result.unicodeScalars.append(scalar)
+        }
+        return result
     }
 
     var urlEncoded: String {
@@ -133,16 +138,11 @@ extension String {
         prefix(1).capitalized + dropFirst()
     }
 
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
     var isValidURL: Bool {
-        if let detector = try? NSDataDetector(
-            types: NSTextCheckingResult.CheckingType.link.rawValue
-        ) {
-            if let match = detector.firstMatch(in: self, options: [],
-                range: NSRange(location: 0, length: utf16.count)
-            ) {
-                return match.range.length == utf16.count
-            } else { return false }
-        } else { return false }
+        let range = NSRange(location: 0, length: utf16.count)
+        return Self.linkDetector?.firstMatch(in: self, range: range)?.range == range
     }
 
     var barcesAndSpacesRemoved: String {

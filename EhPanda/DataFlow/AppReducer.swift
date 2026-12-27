@@ -267,7 +267,8 @@ struct AppReducer {
                             if state.homeState.historyState.route != nil {
                                 effects.append(.send(.home(.history(.setNavigation(nil)))))
                             } else {
-                                effects.append(.send(.home(.history(.fetchGalleries))))
+                                let preload = state.settingState.setting.preloadsHistoryTags
+                                effects.append(.send(.home(.history(.fetchGalleries(preloadTags: preload)))))
                             }
                         case .favorites:
                             if state.favoritesState.route != nil {

@@ -96,46 +96,71 @@ struct LibraryFilter: Hashable {
     var language: Language?
     var category: Category?
 
+    // Sort only the keys for this selection, not entire books and their page metadata.
+    private struct Match {
+        enum Key {
+            case added
+            case lastRead(Date)
+            case title(String)
+            case count(Int64)
+        }
+
+        let index: Int
+        let key: Key
+        let createdDate: Date
+        let id: String
+
+        func precedes(_ other: Match) -> Bool {
+            switch (key, other.key) {
+            case let (.lastRead(left), .lastRead(right)) where left != right: return left > right
+            case let (.count(left), .count(right)) where left != right: return left > right
+            case let (.title(left), .title(right)):
+                let result = left.localizedStandardCompare(right)
+                if result != .orderedSame { return result == .orderedAscending }
+            default: break
+            }
+            if createdDate != other.createdDate { return createdDate > other.createdDate }
+            return id < other.id
+        }
+    }
+
     func select(
         _ items: [GalleryCacheItem], sortedBy sort: LibrarySort,
         records: [String: ReadingRecord], displaysJapaneseTitle: Bool, tags: [String: [GalleryTag]] = [:],
         assignments: [String: UUID] = [:], searchText: String = ""
     ) -> [GalleryCacheItem] {
         let matcher = GalleryLocalSearchMatcher(searchText)
-        return items.filter { item in
+        let needsRecord = status != nil || smart != nil || sort == .lastRead
+        var matches = [Match]()
+        for (index, item) in items.enumerated() {
             guard item.isLibraryBook, language == nil || language == item.detail.language,
-                  category == nil || category == item.gallery.category else { return false }
+                  category == nil || category == item.gallery.category else { continue }
+            if let addedSince, item.createdDate < addedSince { continue }
+            let reading = needsRecord ? records[item.id] : nil
+            if let status, status != (reading ?? .init()).status(total: item.pageCount) { continue }
             if !matcher.terms.isEmpty {
                 var gallery = item.gallery
                 if let detailTags = tags[item.id] { gallery.tags = detailTags }
                 let metadata = [item.detail.title, item.detail.jpnTitle, item.id].compactMap { $0 }
-                guard matcher.matches(gallery, additional: metadata) else { return false }
+                guard matcher.matches(gallery, additional: metadata) else { continue }
             }
-            if let addedSince, item.createdDate < addedSince { return false }
-            if let facet, !facet.kind.values(of: item, tags: tags[item.id]).contains(facet.value) { return false }
-            let reading = records[item.id] ?? .init()
-            if let smart, !smart.matches(item, record: reading, tags: tags[item.id], group: assignments[item.id]) {
-                return false
+            if let facet, !facet.kind.values(of: item, tags: tags[item.id]).contains(facet.value) { continue }
+            if let smart, !smart.matches(item, record: reading ?? .init(), tags: tags[item.id],
+                                         group: assignments[item.id]) {
+                continue
             }
-            return status == nil || status == reading.status(total: item.pageCount)
-        }.sorted { lhs, rhs in
+            let key: Match.Key
             switch sort {
-            case .lastRead:
-                let left = records[lhs.id]?.metadata.lastRead ?? .distantPast
-                let right = records[rhs.id]?.metadata.lastRead ?? .distantPast
-                if left != right { return left > right }
-            case .title:
-                let left = displaysJapaneseTitle ? lhs.displayTitle : lhs.detail.title
-                let right = displaysJapaneseTitle ? rhs.displayTitle : rhs.detail.title
-                let result = left.localizedStandardCompare(right)
-                if result != .orderedSame { return result == .orderedAscending }
-            case .size where lhs.byteCount != rhs.byteCount: return lhs.byteCount > rhs.byteCount
-            case .pages where lhs.pageCount != rhs.pageCount: return lhs.pageCount > rhs.pageCount
-            default: break
+            case .added: key = .added
+            case .lastRead: key = .lastRead(reading?.metadata.lastRead ?? .distantPast)
+            case .title: key = .title(displaysJapaneseTitle ? item.displayTitle : item.detail.title)
+            case .size: key = .count(item.byteCount)
+            case .pages: key = .count(Int64(item.pageCount))
             }
-            if lhs.createdDate != rhs.createdDate { return lhs.createdDate > rhs.createdDate }
-            return lhs.id < rhs.id
+            matches.append(Match(index: index, key: key, createdDate: item.createdDate, id: item.id))
         }
+        matches.sort { $0.precedes($1) }
+        return matches.map { items[$0.index] }
     }
 }
 
@@ -146,25 +171,22 @@ struct CacheReducer {
         case detail(String)
     }
 
-    private enum CancelID {
-        case observeUpdates
-        case observeGroups
-    }
-
     @ObservableState
     struct State: Equatable {
         var route: Route?
         var items = [GalleryCacheItem]() {
             didSet {
+                // An equal manifest can still point to a replaced cover. Only
+                // shelf observers need this signal in addition to item equality.
+                shelfRevision &+= 1
                 let ids = Set(items.lazy.filter(\.isLibraryBook).map(\.id))
                 if ids != completedIDs { completedIDs = ids }
             }
         }
+        private(set) var shelfRevision = 0
         private(set) var completedIDs = Set<String>()
         var searchText = ""
         var hasStartedObservation = false
-        var hasRefreshedLibrary = false
-        var hasRestoredDownloads = false
         var groups = DownloadGroupLibrary()
         var groupFilter: DownloadGroupFilter = .all
         var hasLoadedGroups = false
@@ -172,17 +194,18 @@ struct CacheReducer {
         var groupError: DownloadGroupError?
 
         var groupItems: [GalleryCacheItem] {
-            items.filter { groupFilter.includes($0.id, in: groups) }
+            let filter = groupFilter
+            if filter == .all { return items }
+            let library = groups
+            return items.filter { filter.includes($0.id, in: library) }
         }
     }
 
     enum Action: BindableAction {
         case binding(BindingAction<State>)
         case onAppear(CacheDownloadOptions, resumesAutomatically: Bool)
-        case observeUpdates
         case itemsUpdated([GalleryCacheItem])
         case refresh
-        case observeGroups
         case groupsUpdated(Result<DownloadGroupLibrary, DownloadGroupError>)
         case mutateGroups(DownloadGroupMutation)
         case groupMutationFinished(DownloadGroupError?)
@@ -212,53 +235,33 @@ struct CacheReducer {
                 return .none
 
             case .onAppear(let options, let resumesAutomatically):
-                var effects = [Effect<Action>]()
-                if !state.hasStartedObservation {
-                    state.hasStartedObservation = true
-                    effects.append(.send(.observeUpdates))
-                    effects.append(.send(.observeGroups))
-                }
-                let shouldRefreshLibrary = !state.hasRefreshedLibrary
-                if shouldRefreshLibrary {
-                    state.hasRefreshedLibrary = true
-                }
-                let shouldRestoreDownloads = !state.hasRestoredDownloads && resumesAutomatically
-                if !state.hasRestoredDownloads {
-                    state.hasRestoredDownloads = true
-                }
-                if shouldRefreshLibrary || shouldRestoreDownloads {
-                    effects.append(.run { send in
-                        await send(.itemsUpdated(await cacheClient.items()))
-                        if shouldRefreshLibrary {
-                            _ = await cacheClient.refresh()
+                guard !state.hasStartedObservation else { return .none }
+                state.hasStartedObservation = true
+                return .merge(
+                    .run { send in
+                        // Registration already yields the latest index. Deliver it before scanning,
+                        // then keep draining this same stream while interrupted downloads restart.
+                        var updates = await cacheClient.updates().makeAsyncIterator()
+                        if let initial = await updates.next() {
+                            await send(.itemsUpdated(initial))
                         }
-                        if shouldRestoreDownloads {
-                            await cacheClient.restoreInterrupted(options)
+                        guard !Task.isCancelled else { return }
+                        async let startup: Void = refreshLibrary(restoring: resumesAutomatically ? options : nil)
+                        while let items = await updates.next() {
+                            await send(.itemsUpdated(items))
                         }
-                    })
-                }
-                return effects.isEmpty ? .none : .merge(effects)
-
-            case .observeUpdates:
-                return .run { send in
-                    let stream = await cacheClient.updates()
-                    for await items in stream {
-                        await send(.itemsUpdated(items))
+                        await startup
+                    },
+                    .run { send in
+                        for await result in await downloadGroupsClient.updates() {
+                            await send(.groupsUpdated(result))
+                        }
                     }
-                }
-                .cancellable(id: CancelID.observeUpdates, cancelInFlight: true)
+                )
 
             case .itemsUpdated(let items):
                 state.items = items
                 return .none
-
-            case .observeGroups:
-                return .run { send in
-                    for await result in await downloadGroupsClient.updates() {
-                        await send(.groupsUpdated(result))
-                    }
-                }
-                .cancellable(id: CancelID.observeGroups, cancelInFlight: true)
 
             case .groupsUpdated(.success(let library)):
                 state.groups = library
@@ -332,6 +335,14 @@ struct CacheReducer {
                 return .run { _ in await cacheClient.deleteAll() }
 
             }
+        }
+    }
+
+    private func refreshLibrary(restoring options: CacheDownloadOptions?) async {
+        guard !Task.isCancelled else { return }
+        _ = await cacheClient.refresh()
+        if let options, !Task.isCancelled {
+            await cacheClient.restoreInterrupted(options)
         }
     }
 }

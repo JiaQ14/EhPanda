@@ -472,7 +472,7 @@ struct ReadingReducer {
 
             case .observeCache(let gid):
                 return .run { send in
-                    let stream = await cacheClient.updates()
+                    let stream = await cacheClient.itemUpdates(gid)
                     var lastSnapshot: GalleryCacheImageSnapshot?
                     for await _ in stream {
                         let snapshot = await cacheClient.localImageSnapshot(gid)

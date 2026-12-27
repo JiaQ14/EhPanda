@@ -6,6 +6,12 @@
 import Foundation
 import ComposableArchitecture
 
+extension Setting {
+    // Only the tagged waterfall measures every card up front. Decode on the
+    // database queue in that mode rather than moving the work to layout.
+    var preloadsHistoryTags: Bool { listDisplayMode == .waterfall && showsTagsInList }
+}
+
 @Reducer
 struct HistoryReducer {
     @CasePathable
@@ -38,7 +44,7 @@ struct HistoryReducer {
         case setNavigation(Route?)
         case clearHistoryGalleries
 
-        case fetchGalleries
+        case fetchGalleries(preloadTags: Bool)
         case fetchGalleriesDone([Gallery], scope: UUID)
         case filter
         case filtered(String, [Gallery], scope: UUID)
@@ -86,16 +92,19 @@ struct HistoryReducer {
             case .clearHistoryGalleries:
                 return .run { _ in await databaseClient.clearHistoryGalleries() }
 
-            case .fetchGalleries:
+            case .fetchGalleries(let preloadTags):
                 guard state.loadingState != .loading else { return .none }
                 state.loadingState = .loading
                 return .run { [scope = state.scope] send in
-                    let historyGalleries = await databaseClient.historySnapshot()
+                    let historyGalleries = await databaseClient.historySnapshot(preloadTags: preloadTags)
                     await send(.fetchGalleriesDone(historyGalleries, scope: scope))
                 }
 
             case .fetchGalleriesDone(let galleries, let scope):
                 guard state.scope == scope else { return .none }
+                // A result already sent by an old filter can outlive cancellation,
+                // even when the user kept the same query across a refresh.
+                state.scope = UUID()
                 state.galleries = galleries
                 if galleries.isEmpty {
                     state.loadingState = .failed(.notFound)
@@ -103,7 +112,7 @@ struct HistoryReducer {
                     state.loadingState = .idle
                 }
                 state.matched = nil
-                return state.keyword.isEmpty ? .none : .send(.filter)
+                return state.keyword.isEmpty ? .cancel(id: scope) : .merge(.cancel(id: scope), .send(.filter))
 
             }
         }

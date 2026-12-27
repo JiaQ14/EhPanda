@@ -5,6 +5,7 @@
 
 import OpenCC
 import Foundation
+import os
 
 struct TagTranslation: Codable, Equatable, Hashable {
     let namespace: TagNamespace
@@ -13,16 +14,31 @@ struct TagTranslation: Codable, Equatable, Hashable {
     var description: String?
     var linksString: String?
 
-    var displayValue: String {
-        valuePlainText ?? value
+    var displayValue: String { valuePlainText ?? value }
+    var valuePlainText: String? { label.text }
+    var valueImageURL: URL? { label.imageURL }
+
+    // The key must survive dictionary replacement and distinguish canonically
+    // equivalent strings with different UTF-8. Never retain descriptions or keys.
+    private static let labels = OSAllocatedUnfairLock(
+        initialState: (current: [Data: MarkdownUtil.Label](), previous: [Data: MarkdownUtil.Label]())
+    )
+
+    private var label: MarkdownUtil.Label {
+        guard value.utf8.count <= 1024 else { return MarkdownUtil.label(markdown: value) }
+        let key = Data(value.utf8)
+        if let hit = Self.labels.withLock({ $0.current[key] ?? $0.previous[key] }) { return hit }
+        let parsed = MarkdownUtil.label(markdown: value)
+        Self.labels.withLock { cache in
+            if cache.current.count == 256 {
+                cache.previous = cache.current
+                cache.current = [:]
+            }
+            cache.current[key] = parsed
+        }
+        return parsed
     }
 
-    var valuePlainText: String? {
-        MarkdownUtil.parseTexts(markdown: value).first
-    }
-    var valueImageURL: URL? {
-        MarkdownUtil.parseImages(markdown: value).first
-    }
     var descriptionPlainText: String? {
         if let description = description {
             return MarkdownUtil.parseTexts(markdown: description.replacingOccurrences(of: "`", with: " ")).joined()

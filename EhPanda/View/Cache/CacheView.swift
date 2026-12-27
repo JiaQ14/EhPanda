@@ -118,15 +118,16 @@ struct CacheView: View {
     }
 
     private func listPresentations(_ items: [GalleryCacheItem]) -> [String: GalleryListPresentation] {
-        Dictionary(uniqueKeysWithValues: items.map { item in
+        let revision = cacheActionRevision
+        let assignments = store.groups.assignments
+        return Dictionary(uniqueKeysWithValues: items.lazy.map { item in
             (
                 item.id,
                 GalleryListPresentation(
-                    coverURL: item.coverFileURL
-                        ?? item.detail.coverURL
-                        ?? item.gallery.coverURL,
+                    coverURL: item.detail.coverURL ?? item.gallery.coverURL,
                     status: nil,
-                    actionRevision: AnyHashable([cacheActionRevision, AnyHashable(store.groups.assignments[item.id])])
+                    actionRevision: AnyHashable([revision, AnyHashable(assignments[item.id])]),
+                    localCover: item.coverFile
                 )
             )
         })
@@ -242,7 +243,7 @@ struct CacheView: View {
             isRoot: embedsInNavigationStack
         )
         .toolbar {
-            if !showGroups { toolbarContent }
+            if !showGroups { toolbarContent(hasResults: !items.isEmpty) }
             else {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(L10n.Localizable.DownloadGroups.manage, systemImage: "folder.badge.gearshape") {
@@ -413,19 +414,25 @@ struct CacheView: View {
     }
 
     private func listActions(for gid: String) -> [GalleryListAction] {
-        guard let item = store.items.first(where: { $0.id == gid }) else {
+        let isBook = store.completedIDs.contains(gid)
+        let status: GalleryCacheStatus
+        if isBook {
+            status = .completed
+        } else if let item = store.items.first(where: { $0.id == gid }) {
+            status = item.status
+        } else {
             return []
         }
 
         var actions = [GalleryListAction]()
-        if item.isLibraryBook, directReading {
+        if isBook, directReading {
             actions.append(GalleryListAction(
                 title: L10n.Localizable.DetailView.ContextMenu.Button.detail,
                 systemImage: "info.circle", role: .normal, edge: .leading, tint: .accent,
                 action: { openBook(gid, in: orderedItems, directly: false) }
             ))
         }
-        if item.status.isActive {
+        if status.isActive {
             actions.append(
                 GalleryListAction(
                     title: L10n.Localizable.CacheView.Button.pause,
@@ -436,7 +443,7 @@ struct CacheView: View {
                     action: { store.send(.pause(gid)) }
                 )
             )
-        } else if !item.isLibraryBook {
+        } else if !isBook {
             actions.append(GalleryListAction(
                 title: L10n.Localizable.Beta.failedPages, systemImage: "doc.badge.arrow.up",
                 role: .normal, edge: .trailing, tint: .accent,
@@ -444,10 +451,10 @@ struct CacheView: View {
             ))
             actions.append(
                 GalleryListAction(
-                    title: item.status == .failed
+                    title: status == .failed
                         ? L10n.Localizable.CacheView.Button.retry
                         : L10n.Localizable.CacheView.Button.resume,
-                    systemImage: item.status == .failed
+                    systemImage: status == .failed
                         ? "arrow.clockwise"
                         : "play.fill",
                     role: .normal,
@@ -459,7 +466,7 @@ struct CacheView: View {
         }
 
         if store.hasLoadedGroups && !store.isSavingGroups {
-            if item.isLibraryBook, let id = store.groups.assignments[gid] {
+            if isBook, let id = store.groups.assignments[gid] {
                 actions.append(GalleryListAction(
                     title: Strings.cover, systemImage: "photo", role: .normal, edge: .leading, tint: .green,
                     action: { store.send(.mutateGroups(.cover(id, gid))) }
@@ -560,15 +567,13 @@ struct CacheView: View {
             if !isSearchPresented && !store.groups.groups.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 18) {
-                        let books = store.items.filter(\.isLibraryBook)
-                        let groups = Dictionary(grouping: books) { store.groups.assignments[$0.id] }
-                        groupButton(.all, name: L10n.Localizable.DownloadGroups.all, members: books)
+                        let strip = LibraryGroupStrip(items: store.items, library: store.groups)
+                        groupButton(.all, name: L10n.Localizable.DownloadGroups.all, preview: strip.all)
                         ForEach(store.groups.groups) { group in
-                            groupButton(.group(group.id), name: group.name, members: groups[group.id] ?? [],
-                                        cover: group.coverID)
+                            groupButton(.group(group.id), name: group.name, preview: strip.groups[group.id] ?? .init())
                         }
                         groupButton(.ungrouped, name: L10n.Localizable.DownloadGroups.ungrouped,
-                                    members: groups[nil] ?? [])
+                                    preview: strip.ungrouped)
                     }
                 }
                 .contentMargins(.horizontal, GalleryStyle.gutter, for: .scrollContent)
@@ -580,10 +585,9 @@ struct CacheView: View {
     }
 
     private func groupButton(
-        _ selection: DownloadGroupFilter, name: String, members: [GalleryCacheItem], cover: String? = nil
+        _ selection: DownloadGroupFilter, name: String, preview: DownloadGroupPreview
     ) -> some View {
         let selected = store.groupFilter == selection
-        let custom = cover.flatMap { id in members.first { $0.id == id } }
         return Button {
             filter.facet = nil
             filter.smart = nil
@@ -591,11 +595,11 @@ struct CacheView: View {
             store.groupFilter = selection
         } label: {
             HStack(spacing: 8) {
-                if members.isEmpty {
+                if preview.count == 0 {
                     Image(systemName: "folder")
                 } else {
                     ZStack {
-                        ForEach(Array((custom.map { [$0] } ?? Array(members.prefix(2))).enumerated().reversed()),
+                        ForEach(Array(preview.covers.enumerated().reversed()),
                                 id: \.element.id) { index, item in
                             KFImage(item.coverFileURL ?? item.gallery.coverURL)
                                 .placeholder { Color(.tertiarySystemFill) }
@@ -611,7 +615,7 @@ struct CacheView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(name).font(.subheadline.weight(selected ? .bold : .medium))
                         .foregroundStyle(selected ? Color.accentColor : .primary)
-                    Text(members.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(preview.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
                 .frame(maxWidth: 150, alignment: .leading)
@@ -648,14 +652,14 @@ struct CacheView: View {
     }
 
     @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
+    private func toolbarContent(hasResults: Bool) -> some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button(L10n.Localizable.Beta.check, systemImage: "checkmark.shield") { checking = true }
                 Button(L10n.Localizable.DownloadGroups.organize, systemImage: "folder.badge.plus") {
                     groupSheet = .organize
                 }
-                .disabled(!store.hasLoadedGroups || orderedItems.isEmpty)
+                .disabled(!store.hasLoadedGroups || !hasResults)
 
                 Divider()
                 GalleryDisplayPicker(mode: $setting.listDisplayMode)
@@ -911,7 +915,8 @@ struct DownloadGroupManagerView: View {
                     }
                 }
                 Section {
-                    let grouped = Dictionary(grouping: store.items) { store.groups.assignments[$0.id] }
+                    let assignments = store.groups.assignments
+                    let grouped = Dictionary(grouping: store.items) { assignments[$0.id] }
                     ForEach(store.groups.groups) { group in
                         let members = grouped[group.id] ?? []
                         HStack {

@@ -59,7 +59,7 @@ struct SearchRootReducer {
         case restore(SavedGallerySearch)
         case historyChanged([String])
         case fetchDatabaseInfos
-        case fetchDatabaseInfosDone(AppEnv)
+        case fetchDatabaseInfosDone(AppEnv.SearchPreferences)
         case removeHistoryKeyword(String)
         case fetchHistoryGalleries
         case fetchHistoryGalleriesDone([Gallery])
@@ -139,7 +139,7 @@ struct SearchRootReducer {
 
             case .fetchDatabaseInfos:
                 return .run { @MainActor send in
-                    send(.fetchDatabaseInfosDone(databaseClient.fetchAppEnv()))
+                    send(.fetchDatabaseInfosDone(databaseClient.fetchSearchPreferences()))
                 }
 
             case .fetchDatabaseInfosDone(let appEnv):

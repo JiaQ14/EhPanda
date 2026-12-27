@@ -56,6 +56,51 @@ struct ReaderAnimatedImageData {
     }
 }
 
+extension ReadingImageModel {
+    func processor(for url: URL, targetPixelSize: CGSize) -> ReaderImageProcessor {
+        ReaderImageProcessor(
+            targetPixelSize: targetPixelSize, crop: crop,
+            sourceKey: url.cacheKey + "|" + (revision?.uuidString ?? ""),
+            fileRevision: url.isFileURL ? revision : nil
+        )
+    }
+}
+
+// Serialize speculative work across windows, separate from Kingfisher's demand queue.
+actor ReaderLocalLookahead {
+    static let shared = ReaderLocalLookahead()
+
+    func prepare(_ url: URL, processor: ReaderImageProcessor) {
+        let size = processor.targetPixelSize
+        guard !Task.isCancelled, url.isFileURL, processor.fileRevision != nil,
+              size.width > 0, size.height > 0, max(size.width, size.height) <= 3072
+        else { return }
+        let cache = KingfisherManager.shared.cache
+        let options = KingfisherParsedOptionsInfo([.processor(processor), .cacheMemoryOnly, .backgroundDecode])
+        let key = processor.cacheKey(for: url)
+        guard cache.retrieveImageInMemoryCache(forKey: key, options: options) == nil else { return }
+        // A miss or a rejected input stays a normal on-demand load, never a page failure.
+        // Inspect the opened file, not URL resource values cached before a Files replacement.
+        let directory = open(url.deletingLastPathComponent().path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else { return }
+        defer { close(directory) }
+        let fd = openat(directory, url.lastPathComponent, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= 12 * 1024 * 1024 else { return }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        let length = Int(info.st_size)
+        guard !Task.isCancelled, let data = try? file.read(upToCount: length + 1), data.count == length,
+              !Task.isCancelled, ReaderAnimatedImageData(data: data) == nil,
+              let image = processor.process(item: .data(data), options: options), !Task.isCancelled,
+              cache.retrieveImageInMemoryCache(forKey: key, options: options) == nil
+        else { return }
+        cache.store(image, forKey: key, options: options, toDisk: false)
+    }
+}
+
 struct ReaderImageProcessor: ImageProcessor {
     let targetPixelSize: CGSize
     var crop: ReaderCrop = .off
@@ -67,6 +112,12 @@ struct ReaderImageProcessor: ImageProcessor {
         cache.countLimit = 1024
         return cache
     }()
+
+    // Kingfisher also looks up the unprocessed original, without our processor identifier.
+    func cacheKey(for url: URL) -> String {
+        guard url.isFileURL, let fileRevision else { return url.cacheKey }
+        return sourceKey ?? url.cacheKey + "|" + fileRevision.uuidString
+    }
 
     var identifier: String {
         let width = Int(targetPixelSize.width.rounded())
@@ -127,12 +178,43 @@ struct ReaderImageProcessor: ImageProcessor {
                 options: options
             )
         }
-        let image = DownsamplingImageProcessor(size: targetPixelSize).process(item: item, options: options)
+        let image = cachedThumbnail(item, scale: options.scaleFactor)
+            ?? DownsamplingImageProcessor(size: targetPixelSize).process(item: item, options: options)
         guard crop != .off, let image, let raw = image.cgImage, image.imageOrientation == .up,
               let bounds = Self.contentRect(raw, mode: crop, sourceKey: sourceKey),
               let cropped = raw.cropping(to: bounds)
         else { return image }
         return UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+    }
+
+    // The Kingfisher downsampler re-encodes .image inputs as full-size PNGs before decoding them.
+    private func cachedThumbnail(_ item: ImageProcessItem, scale: CGFloat) -> UIImage? {
+        guard case .image(let image) = item, image.imageOrientation == .up,
+              let raw = image.cgImage, raw.bitsPerComponent == 8,
+              let space = raw.colorSpace, space.model == .rgb,
+              image.kf.frameSource == nil, image.images == nil else { return nil }
+        let limit = targetPixelSize.maximumDimension * scale
+        guard limit.isFinite, limit >= 1, limit == limit.rounded() else { return nil }
+        let longest = CGFloat(max(raw.width, raw.height))
+        if longest <= limit {
+            guard let ready = image.preparingForDisplay()?.cgImage else { return nil }
+            return UIImage(cgImage: ready, scale: scale, orientation: .up)
+        }
+        // Keep ImageIO's subsampling and tie-breaking for 2:1 or greater reductions and half pixels.
+        guard longest < 2 * limit else { return nil }
+        let short = CGFloat(min(raw.width, raw.height)) * limit / longest
+        guard abs(short - short.rounded()) < 0.5 else { return nil }
+        let width = raw.width >= raw.height ? Int(limit) : Int(short.rounded())
+        let height = raw.height >= raw.width ? Int(limit) : Int(short.rounded())
+        guard width > 0, height > 0, let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.setBlendMode(.copy)
+        context.draw(raw, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let thumbnail = context.makeImage() else { return nil }
+        return UIImage(cgImage: thumbnail, scale: scale, orientation: .up)
     }
 
     // Keep the 224-point edge measurements (including no-crop results) across rotations and resizes.

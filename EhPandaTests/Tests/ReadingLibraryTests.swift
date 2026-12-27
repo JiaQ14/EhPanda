@@ -495,12 +495,13 @@ final class ReadingLibraryTests: XCTestCase {
 
     @MainActor func testSwitchingBooksCancelsEachCacheSubscription() async {
         for index in 1...20 {
-            let (stream, continuation) = AsyncStream<[GalleryCacheItem]>.makeStream()
+            let (stream, continuation) = AsyncStream<GalleryCacheItem?>.makeStream()
             let subscribed = expectation(description: "observing \(index)")
             let stopped = expectation(description: "released \(index)")
             continuation.onTermination = { _ in stopped.fulfill() }
             let store = TestStore(initialState: ReadingReducer.State()) { ReadingReducer() } withDependencies: {
-                $0.cacheClient.updates = {
+                $0.cacheClient.itemUpdates = { gid in
+                    XCTAssertEqual(gid, String(index))
                     subscribed.fulfill()
                     return stream
                 }

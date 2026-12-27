@@ -8,16 +8,20 @@ import Kingfisher
 import ComposableArchitecture
 
 struct GalleryListPresentation: Equatable {
-    let coverURL: URL?
+    private let remoteCoverURL: URL?
+    private let localCover: GalleryCacheItem.CoverFile?
+    var coverURL: URL? { localCover?.url ?? remoteCoverURL }
     let status: GalleryListStatus?
     let actionRevision: AnyHashable?
 
     init(
         coverURL: URL?,
         status: GalleryListStatus?,
-        actionRevision: AnyHashable? = nil
+        actionRevision: AnyHashable? = nil,
+        localCover: GalleryCacheItem.CoverFile? = nil
     ) {
-        self.coverURL = coverURL
+        remoteCoverURL = coverURL
+        self.localCover = localCover
         self.status = status
         self.actionRevision = actionRevision
     }
@@ -164,7 +168,7 @@ extension View {
     ) -> some View {
         modifier(
             GalleryContextMenuModifier(
-                gallery: gallery,
+                entry: .init(gallery: gallery),
                 actions: actions,
                 isFavorited: isFavorited
             )
@@ -182,7 +186,8 @@ private struct GalleryContextMenuModifier: ViewModifier {
     @State private var presentationRevision = 0
     @State private var shareURL: URL?
 
-    let gallery: Gallery
+    let entry: GalleryListSnapshot.Entry
+    private var gallery: Gallery { entry.gallery }
     let actions: [GalleryListAction]
     let isFavorited: Bool?
 
@@ -207,7 +212,7 @@ private struct GalleryContextMenuModifier: ViewModifier {
                     GalleryReadingActions(gallery: gallery)
                 } preview: {
                     GalleryDetailContextPreview(
-                        gallery: gallery,
+                        entry: entry,
                         configuration: configuration
                     )
                     .onDisappear {
@@ -455,20 +460,27 @@ private struct GalleryStandardContextMenu: View {
     }
 }
 
-private struct GalleryDetailContextPreview: View {
-    private let gallery: Gallery
+struct GalleryDetailContextPreview: View {
+    private let entry: GalleryListSnapshot.Entry
     private let configuration: GalleryContextMenuConfiguration
-    private let store: StoreOf<DetailReducer>
+    @StateObject private var store: StoreOf<DetailReducer>
 
     init(
-        gallery: Gallery,
-        configuration: GalleryContextMenuConfiguration
+        entry: GalleryListSnapshot.Entry,
+        configuration: GalleryContextMenuConfiguration,
+        makeStore: @escaping @MainActor (Gallery) -> StoreOf<DetailReducer> = GalleryDetailContextPreview.makeStore
     ) {
-        self.gallery = gallery
+        self.entry = entry
         self.configuration = configuration
+        // SwiftUI builds the preview value while scrolling. Only allocate the
+        // reducer when the preview mounts; PreviewID gives each opening a fresh store.
+        _store = StateObject(wrappedValue: makeStore(entry.gallery))
+    }
+
+    private static func makeStore(_ gallery: Gallery) -> StoreOf<DetailReducer> {
         var state = DetailReducer.State()
         state.gallery = gallery
-        store = Store(initialState: state) {
+        return Store(initialState: state) {
             DetailReducer()
         }
     }
@@ -477,7 +489,7 @@ private struct GalleryDetailContextPreview: View {
         NavigationStack {
             DetailView(
                 store: store,
-                gid: gallery.id,
+                gid: entry.id,
                 user: configuration.user,
                 setting: .constant(configuration.setting),
                 blurRadius: configuration.blurRadius,
@@ -494,7 +506,7 @@ private struct GalleryDetailContextPreview: View {
             idealHeight: 620
         )
         .onAppear {
-            store.send(.onPreviewAppear(gallery.id))
+            store.send(.onPreviewAppear(entry.id))
         }
         .onDisappear {
             store.send(.teardown)
@@ -569,7 +581,8 @@ struct GalleryDetailCell: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
-    private let gallery: Gallery
+    private let entry: GalleryListSnapshot.Entry
+    private var gallery: Gallery { entry.gallery }
     private let setting: Setting
     private let presentation: GalleryListPresentation?
     private let actions: [GalleryListAction]
@@ -582,7 +595,7 @@ struct GalleryDetailCell: View {
         actions: [GalleryListAction] = [],
         translateAction: ((String) -> (String, TagTranslation?))? = nil
     ) {
-        self.gallery = gallery
+        entry = .init(gallery: gallery)
         self.setting = setting
         self.presentation = presentation
         self.actions = actions
@@ -598,11 +611,8 @@ struct GalleryDetailCell: View {
             height: Defaults.ImageSize.rowH * displayScale
         )
     }
-    private var coverURL: URL? {
-        presentation?.coverURL ?? gallery.coverURL
-    }
-
     var body: some View {
+        let coverURL = presentation?.coverURL ?? gallery.coverURL
         HStack(alignment: .top, spacing: GalleryStyle.spacing) {
             KFImage(coverURL)
                 .placeholder { Placeholder(style: .activity(ratio: Defaults.ImageSize.rowAspect)) }
@@ -635,13 +645,13 @@ struct GalleryDetailCell: View {
                         .foregroundStyle(.secondary)
                 }
 
-                let tagContents = gallery.tagContents(maximum: setting.listTagsNumberMaximum)
-                if setting.showsTagsInList, !tagContents.isEmpty {
+                let tagContents = setting.showsTagsInList ? gallery.tagContents(maximum: setting.listTagsNumberMaximum) : []
+                if !tagContents.isEmpty {
                     TagCloudView(data: tagContents) { content in
                         let translation = translateAction?(content.rawNamespace + content.text).1
                         TagCloudCell(
                             text: translation?.displayValue ?? content.text,
-                            imageURL: translation?.valueImageURL,
+                            imageURL: setting.showsImagesInTags ? translation?.valueImageURL : nil,
                             showsImages: setting.showsImagesInTags,
                             font: .caption2, padding: .init(top: 2, leading: 4, bottom: 2, trailing: 4),
                             textColor: content.backgroundColor != nil ? content.textColor ?? .secondary : .secondary,

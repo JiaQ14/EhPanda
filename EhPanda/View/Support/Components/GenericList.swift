@@ -84,8 +84,38 @@ private struct GalleryListHeader<Header: View>: ViewModifier {
     }
 }
 
+// Gallery equality is identity-only. SwiftUI may compare the entire array
+// before it reaches the collection view, so carry content equality through
+// each list layer without copying the array or changing navigation identity.
+struct GalleryListSnapshot: RandomAccessCollection, Equatable {
+    struct Entry: Identifiable, Equatable {
+        let gallery: Gallery
+        var id: String { gallery.id }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.gallery.hasSameContent(as: rhs.gallery)
+        }
+    }
+
+    private let items: [Gallery]
+    init(_ items: [Gallery]) { self.items = items }
+    var startIndex: Int { items.startIndex }
+    var endIndex: Int { items.endIndex }
+    subscript(index: Int) -> Entry { .init(gallery: items[index]) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        // A loading-state change commonly carries the very same Swift array.
+        // Compare addresses only while both immutable buffers are borrowed.
+        let shared = lhs.items.withUnsafeBufferPointer { left in
+            rhs.items.withUnsafeBufferPointer { right in left.baseAddress == right.baseAddress }
+        }
+        return shared || lhs.elementsEqual(rhs)
+    }
+}
+
 struct GenericList: View {
-    private let galleries: [Gallery]
+    private let galleries: GalleryListSnapshot
     private let setting: Setting
     private let translationRevision: TagTranslator.RenderRevision?
     private let datasetIdentity: AnyHashable
@@ -112,7 +142,7 @@ struct GenericList: View {
         navigateAction: ((String) -> Void)? = nil,
         translateAction: ((String) -> (String, TagTranslation?))? = nil
     ) {
-        self.galleries = galleries
+        self.galleries = GalleryListSnapshot(galleries)
         self.setting = setting
         self.translationRevision = translationRevision
         self.datasetIdentity = datasetIdentity
@@ -180,7 +210,7 @@ struct GenericList: View {
 // MARK: DetailList
 private struct DetailList: View {
     @Environment(\.galleryContentHeaderHeight) private var contentHeaderHeight
-    private let galleries: [Gallery]
+    private let galleries: GalleryListSnapshot
     private let setting: Setting
     private let pageNumber: PageNumber?
     private let presentations: [String: GalleryListPresentation]
@@ -191,7 +221,7 @@ private struct DetailList: View {
     private let translateAction: ((String) -> (String, TagTranslation?))?
 
     init(
-        galleries: [Gallery], setting: Setting, pageNumber: PageNumber?,
+        galleries: GalleryListSnapshot, setting: Setting, pageNumber: PageNumber?,
         presentations: [String: GalleryListPresentation],
         actionsProvider: ((String) -> [GalleryListAction])?,
         footerLoadingState: LoadingState,
@@ -210,69 +240,38 @@ private struct DetailList: View {
         self.translateAction = translateAction
     }
 
-    private func shouldShowFooter(gallery: Gallery) -> Bool {
-        guard let pageNumber = pageNumber else { return false }
-
-        let isLastGallery = gallery == galleries.last
-        let isPageNumberValid = pageNumber.hasNextPage()
-        let isLoadingStateIdle = footerLoadingState == .idle
-
-        return isLastGallery && isPageNumberValid && !isLoadingStateIdle
-    }
-
     var body: some View {
         List {
-            ForEach(galleries) { gallery in
-                let actions = actionsProvider?(gallery.id) ?? []
-
-                GalleryDetailCell(
-                    gallery: gallery,
-                    setting: setting,
-                    presentation: presentations[gallery.id],
-                    actions: actions,
-                    translateAction: translateAction
-                )
-                .galleryContextMenu(gallery: gallery, actions: actions)
-                .onTapGesture {
-                    navigateAction?(gallery.id)
-                }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction {
-                    navigateAction?(gallery.id)
-                }
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    swipeButtons(
-                        actions.filter { $0.edge == .leading }
-                    )
-                }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    swipeButtons(
-                        actions.filter { $0.edge == .trailing }
+            ForEach(galleries) { entry in
+                // Isolate the preview's changing identity from List's row enumeration.
+                VStack(spacing: 0) {
+                    DetailRow(
+                        entry: entry, setting: setting, presentation: presentations[entry.id],
+                        actionsProvider: actionsProvider, navigateAction: navigateAction, translateAction: translateAction
                     )
                 }
                 .listRowInsets(.init(
-                    top: 12 + (gallery.id == galleries.first?.id ? contentHeaderHeight : 0),
+                    top: 12 + (entry.id == galleries.first?.id ? contentHeaderHeight : 0),
                     leading: GalleryStyle.gutter, bottom: 12, trailing: GalleryStyle.gutter
                 ))
                 .listRowSeparator(.visible, edges: .bottom)
                 .listRowBackground(Color.clear)
                 .onAppear {
-                    if gallery == galleries.last,
+                    if entry.id == galleries.last?.id,
                        pageNumber?.hasNextPage() == true,
                        footerLoadingState == .idle
                     {
                         fetchMoreAction?()
                     }
                 }
-
-                if shouldShowFooter(gallery: gallery) {
-                    FetchMoreFooter(
-                        loadingState: footerLoadingState,
-                        retryAction: fetchMoreAction
-                    )
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-                }
+            }
+            if !galleries.isEmpty, pageNumber?.hasNextPage() == true, footerLoadingState != .idle {
+                FetchMoreFooter(
+                    loadingState: footerLoadingState,
+                    retryAction: fetchMoreAction
+                )
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain)
@@ -281,6 +280,47 @@ private struct DetailList: View {
         .background(Color(uiColor: .systemBackground))
         // Preserve the list behind the translucent keyboard, including its dismissal.
         .ignoresSafeArea(.all, edges: .bottom)
+    }
+}
+
+// SwiftUI can enumerate all List IDs up front. Resolve menus only for mounted rows.
+private struct DetailRow: View {
+    let entry: GalleryListSnapshot.Entry
+    let setting: Setting
+    let presentation: GalleryListPresentation?
+    let actionsProvider: ((String) -> [GalleryListAction])?
+    let navigateAction: ((String) -> Void)?
+    let translateAction: ((String) -> (String, TagTranslation?))?
+
+    var body: some View {
+        let gallery = entry.gallery
+        let actions = actionsProvider?(gallery.id) ?? []
+
+        GalleryDetailCell(
+            gallery: gallery,
+            setting: setting,
+            presentation: presentation,
+            actions: actions,
+            translateAction: translateAction
+        )
+        .galleryContextMenu(gallery: gallery, actions: actions)
+        .onTapGesture {
+            navigateAction?(gallery.id)
+        }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            navigateAction?(gallery.id)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            swipeButtons(
+                actions.filter { $0.edge == .leading }
+            )
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            swipeButtons(
+                actions.filter { $0.edge == .trailing }
+            )
+        }
     }
 
     @ViewBuilder
@@ -300,7 +340,7 @@ private struct WaterfallList: View {
     @AppStorage("gallery.columnOffset") private var columnOffset = 0
     @State private var refreshRevision = 0
 
-    private let galleries: [Gallery]
+    private let galleries: GalleryListSnapshot
     private let setting: Setting
     private let translationRevision: TagTranslator.RenderRevision?
     private let datasetIdentity: AnyHashable
@@ -315,7 +355,7 @@ private struct WaterfallList: View {
     private let translateAction: ((String) -> (String, TagTranslation?))?
 
     init(
-        galleries: [Gallery], setting: Setting,
+        galleries: GalleryListSnapshot, setting: Setting,
         translationRevision: TagTranslator.RenderRevision?,
         datasetIdentity: AnyHashable,
         pageNumber: PageNumber?,

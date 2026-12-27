@@ -384,7 +384,9 @@ private struct ReadingBook: View {
                     shareImageAction: { store.send(.shareImage($0)) },
                     reportWide: { index in
                         if !wide.contains(index) { wide.insert(index) }
-                    }
+                    },
+                    preparesLocalPages: !sources.pageIDs.isEmpty && setting.prefetchLimit > 0 && scenePhase == .active
+                        && !store.showsSliderPreview && store.route == nil && textMode != .translation
                 )
                 .coordinateSpace(name: imageCoordinates)
                 .scaleEffect(gestureHandler.scale, anchor: gestureHandler.scaleAnchor)

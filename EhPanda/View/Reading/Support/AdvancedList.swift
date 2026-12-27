@@ -80,6 +80,7 @@ struct ReadingCollectionView: UIViewRepresentable {
     let saveImageAction: (URL) -> Void
     let shareImageAction: (URL) -> Void
     var reportWide: (Int) -> Void = { _ in }
+    var preparesLocalPages = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -133,6 +134,9 @@ extension ReadingCollectionView {
         private var lastBoundsSize = CGSize.zero
         private var lastPageIndex: Int
         private var isConnected = false
+        private var lookahead: Task<Void, Never>?
+        private var lookaheadStep = 1
+        private var receivedMemoryWarning = false
 
         init(parent: ReadingCollectionView) {
             self.parent = parent
@@ -160,12 +164,21 @@ extension ReadingCollectionView {
                 }
             }
             isConnected = true
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(stopLookahead), name: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil
+            )
             applyConfiguration(to: collectionView)
             collectionView.reloadData()
             scheduleScrollToCurrentPage(animated: false)
         }
 
         func disconnect(from collectionView: UICollectionView) {
+            NotificationCenter.default.removeObserver(
+                self, name: UIApplication.didReceiveMemoryWarningNotification, object: nil
+            )
+            lookahead?.cancel()
+            lookahead = nil
             parent.translator.handleTap = nil
             collectionView.visibleCells
                 .compactMap { $0 as? ReadingPageCell }
@@ -187,7 +200,7 @@ extension ReadingCollectionView {
             let oldParent = parent
             parent = newParent
             let pageIndexChanged = lastPageIndex != newParent.pageIndex
-            lastPageIndex = newParent.pageIndex
+            recordPageIndex(newParent.pageIndex)
 
             let dataChanged = oldParent.pages != newParent.pages
             let layoutChanged =
@@ -202,7 +215,12 @@ extension ReadingCollectionView {
 
             applyConfiguration(to: collectionView)
 
+            if needsReload || !newParent.preparesLocalPages || pageIndexChanged {
+                lookahead?.cancel()
+                lookahead = nil
+            }
             if needsReload {
+                lookaheadStep = 1
                 if oldParent.reloadID != newParent.reloadID {
                     collectionView.visibleCells
                         .compactMap { $0 as? ReadingPageCell }
@@ -224,6 +242,8 @@ extension ReadingCollectionView {
                    !isUserInteracting(with: collectionView)
                 {
                     scrollToCurrentPage(animated: true)
+                } else if newParent.preparesLocalPages && !oldParent.preparesLocalPages {
+                    scheduleLookahead()
                 }
             }
         }
@@ -259,6 +279,7 @@ extension ReadingCollectionView {
 
         private func boundsSizeDidChange(_ size: CGSize) {
             guard isConnected, size != lastBoundsSize else { return }
+            lookahead?.cancel()
             lastBoundsSize = size
             collectionView?.collectionViewLayout.invalidateLayout()
             reconfigureVisibleCells()
@@ -324,23 +345,12 @@ extension ReadingCollectionView {
                     for index in removedPages { parent.fetchAction(index) }
                 }
             }
-            let pointWidth = collectionView.bounds.width
-                / (model.second != nil ? 2 : 1)
-            let displayScale = max(collectionView.traitCollection.displayScale, 1)
-            let targetPixelSize = CGSize(
-                width: max((pointWidth * displayScale).rounded(), 1),
-                height: max(
-                    (pointWidth / Defaults.ImageSize.contentAspect * displayScale).rounded(),
-                    1
-                )
-            )
-
             cell.translator = parent.translator
             cell.configure(
                 model: model,
                 isDualPage: model.second != nil,
                 backgroundColor: parent.backgroundColor,
-                targetPixelSize: targetPixelSize,
+                targetPixelSize: targetPixelSize(for: model, in: collectionView),
                 retryAction: parent.retryAction,
                 loadSucceededAction: parent.loadSucceededAction,
                 loadFailedAction: parent.loadFailedAction,
@@ -356,6 +366,61 @@ extension ReadingCollectionView {
             )
         }
 
+        private func targetPixelSize(for model: ReadingPageModel, in collectionView: UICollectionView) -> CGSize {
+            let width = collectionView.bounds.width / (model.second == nil ? 1 : 2)
+            let scale = max(collectionView.traitCollection.displayScale, 1)
+            return CGSize(
+                width: max((width * scale).rounded(), 1),
+                height: max((width / Defaults.ImageSize.contentAspect * scale).rounded(), 1)
+            )
+        }
+
+        @objc private func stopLookahead() {
+            receivedMemoryWarning = true
+            lookahead?.cancel()
+            lookahead = nil
+        }
+
+        // Predict only adjacent movement in reading order. After a jump, wait
+        // for the next turn before spending CPU or cache space on a direction.
+        private func recordPageIndex(_ index: Int) {
+            guard index != lastPageIndex else { return }
+            let delta = index - lastPageIndex
+            lookaheadStep = delta == 1 || delta == -1 ? delta : 0
+            lastPageIndex = index
+        }
+
+        private func scheduleLookahead() {
+            lookahead?.cancel()
+            guard parent.preparesLocalPages, !receivedMemoryWarning, isConnected, !parent.isDatabaseLoading,
+                  lookaheadStep != 0, parent.pages.indices.contains(lastPageIndex) else { return }
+            let targetIndex = lastPageIndex + lookaheadStep
+            guard parent.pages.indices.contains(targetIndex) else { return }
+            lookahead = Task(priority: .utility) { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+                guard let self, !Task.isCancelled, isConnected, parent.preparesLocalPages,
+                      let collectionView, let window = collectionView.window, !window.isHidden, !parent.isDatabaseLoading,
+                      !isUserInteracting(with: collectionView), parent.isScrollEnabled,
+                      !ProcessInfo.processInfo.isLowPowerModeEnabled,
+                      ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+                else { return }
+                let index = parent.pageIndex
+                guard index == lastPageIndex, parent.pages.indices.contains(index),
+                      parent.pages.indices.contains(targetIndex) else { return }
+                let visible = collectionView.indexPathsForVisibleItems
+                let target = IndexPath(item: displayIndex(forLogicalIndex: targetIndex), section: 0)
+                guard visible.contains(IndexPath(item: displayIndex(forLogicalIndex: index), section: 0)),
+                      !visible.contains(target) else { return }
+                let model = parent.pageModel(parent.pages[targetIndex])
+                let size = targetPixelSize(for: model, in: collectionView)
+                for image in model.images where image.loadingState == .idle {
+                    guard !Task.isCancelled, let url = image.imageURL, url.isFileURL else { continue }
+                    let processor = image.processor(for: url, targetPixelSize: size)
+                    await ReaderLocalLookahead.shared.prepare(url, processor: processor)
+                }
+            }
+        }
+
         private func loadPageIfNeeded(at indexPath: IndexPath, visible: Bool = true) {
             guard !parent.isDatabaseLoading,
                   let page = page(atDisplayIndex: indexPath.item)
@@ -364,7 +429,10 @@ extension ReadingCollectionView {
             for image in model.images where image.imageURL == nil {
                 parent.fetchAction(image.index)
             }
-            if visible, let first = model.images.first { parent.prefetchAction(first.index) }
+            if visible, let first = model.images.first {
+                parent.prefetchAction(first.index)
+                if first.imageURL?.isFileURL == true { scheduleLookahead() }
+            }
         }
 
         private func imageAspectRatioDidChange(
@@ -401,16 +469,14 @@ extension ReadingCollectionView {
             in collectionView: UICollectionView
         ) -> (IndexPath, CGFloat)? {
             guard parent.axis == .vertical else { return nil }
-            let visible = collectionView.indexPathsForVisibleItems.sorted()
-            guard let indexPath = visible.first,
-                  let attributes = collectionView.layoutAttributesForItem(
-                    at: indexPath
-                  )
-            else { return nil }
-            return (
-                indexPath,
-                collectionView.contentOffset.y - attributes.frame.minY
-            )
+            // During reuse UIKit can still report offscreen cells as visible.
+            // Anchor to the first frame actually intersecting the viewport.
+            let viewport = collectionView.bounds
+            let attributes = collectionView.collectionViewLayout.layoutAttributesForElements(in: viewport)
+            guard let first = attributes?.filter({
+                $0.representedElementCategory == .cell && $0.frame.intersects(viewport)
+            }).min(by: { $0.frame.minY < $1.frame.minY }) else { return nil }
+            return (first.indexPath, viewport.minY - first.frame.minY)
         }
 
         private func restoreVerticalAnchor(
@@ -439,9 +505,10 @@ extension ReadingCollectionView {
 
             let logicalIndex = logicalIndex(forDisplayIndex: indexPath.item)
             if parent.pageIndex != logicalIndex {
-                lastPageIndex = logicalIndex
+                recordPageIndex(logicalIndex)
                 parent.pageIndex = logicalIndex
             }
+            scheduleLookahead()
         }
 
         private func nearestVisibleIndexPath(
@@ -582,7 +649,10 @@ extension ReadingCollectionView.Coordinator:
         didEndDisplaying cell: UICollectionViewCell,
         forItemAt indexPath: IndexPath
     ) {
-        (cell as? ReadingPageCell)?.cancelImageLoading()
+        guard let cell = cell as? ReadingPageCell else { return }
+        // A late end-display callback must not cancel a newer request on a reused cell.
+        if let current = collectionView.indexPath(for: cell), current != indexPath { return }
+        cell.cancelImageLoading()
     }
 
     func collectionView(
@@ -594,6 +664,10 @@ extension ReadingCollectionView.Coordinator:
         DispatchQueue.main.async { [weak self] in
             uniquePaths.prefix(3).forEach { self?.loadPageIfNeeded(at: $0, visible: false) }
         }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        lookahead?.cancel()
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -879,8 +953,8 @@ final class ReadingImageSlotView: UIView {
     private let activityIndicator = UIActivityIndicatorView(style: .large)
     private let retryButton = UIButton(type: .system)
 
-    private let imageAnalyzer = ImageAnalyzer()
-    private let imageAnalysisInteraction = ImageAnalysisInteraction()
+    private lazy var imageAnalyzer = ImageAnalyzer()
+    private var imageAnalysisInteraction: ImageAnalysisInteraction?
     private weak var translator: ReaderTranslator?
     private var translationOverlay: ReaderTranslationOverlay?
     private var imageAnalysisTask: Task<Void, Never>?
@@ -901,8 +975,6 @@ final class ReadingImageSlotView: UIView {
         imageView.contentMode = .scaleAspectFit
         imageView.clipsToBounds = true
         imageView.isUserInteractionEnabled = true
-        imageAnalysisInteraction.preferredInteractionTypes = .automaticTextOnly
-        imageView.addInteraction(imageAnalysisInteraction)
 
         pageLabel.textAlignment = .center
         pageLabel.textColor = .gray
@@ -1056,7 +1128,6 @@ final class ReadingImageSlotView: UIView {
         loadSucceededHandler = nil
         loadFailedHandler = nil
         imageAspectChangedHandler = nil
-        clearLiveTextAnalysis()
         placeholderView.isHidden = true
         imageView.isHidden = true
         progressView.isHidden = true
@@ -1070,29 +1141,36 @@ final class ReadingImageSlotView: UIView {
     }
 
     private func loadImage(from imageURL: URL) {
+        guard let model else { return }
         cancelImageLoading()
         representedURL = imageURL
         imageView.image = nil
         showLoading(usesProgress: true)
         let requestID = imageLoadRequestGate.begin()
 
-        let processor = ReaderImageProcessor(
-            targetPixelSize: targetPixelSize, crop: model?.crop ?? .off,
-            sourceKey: imageURL.cacheKey + "|" + (model?.revision?.uuidString ?? ""),
-            fileRevision: imageURL.isFileURL ? model?.revision : nil
-        )
+        let processor = model.processor(for: imageURL, targetPixelSize: targetPixelSize)
+        let key = processor.cacheKey(for: imageURL)
         var options: KingfisherOptionsInfo = [
             .processor(processor),
             .cacheSerializer(ReaderImageCacheSerializer()),
+            // A memory hit must not re-enter vertical layout while UIKit is dequeuing a cell.
+            .callbackQueue(.mainAsync),
             .backgroundDecode
         ]
         if imageURL.isFileURL {
             options.append(.cacheMemoryOnly)
+            // These renditions never go to disk. Skip both synchronous disk probes on a miss.
+            if processor.fileRevision != nil,
+               KingfisherManager.shared.cache.retrieveImageInMemoryCache(
+                   forKey: key, options: [.processor(processor), .memoryCacheAccessExtendingExpiration(.none)]
+               ) == nil {
+                options.append(.forceRefresh)
+            }
         } else {
             options.append(.cacheOriginalImage)
         }
         imageView.kf.setImage(
-            with: imageURL,
+            with: imageURL.convertToSource(overrideCacheKey: key),
             options: options,
             progressBlock: { [weak self] received, total in
                 guard let self, total > 0,
@@ -1189,6 +1267,15 @@ final class ReadingImageSlotView: UIView {
 
         guard force || analyzedURL != imageURL else { return }
 
+        // Attaching VisionKit gesture recognizers is expensive, even with no analysis.
+        // Leave ordinary and translated pages alone until Live Text has an image.
+        if imageAnalysisInteraction == nil {
+            let interaction = ImageAnalysisInteraction()
+            interaction.preferredInteractionTypes = .automaticTextOnly
+            imageView.addInteraction(interaction)
+            imageAnalysisInteraction = interaction
+        }
+        guard let imageAnalysisInteraction else { return }
         imageAnalysisTask?.cancel()
         imageAnalysisInteraction.analysis = nil
         imageAnalysisInteraction.selectableItemsHighlighted = false
@@ -1223,6 +1310,7 @@ final class ReadingImageSlotView: UIView {
     }
 
     private func clearLiveTextAnalysis() {
+        guard let imageAnalysisInteraction, analyzedURL != nil else { return }
         imageAnalysisTask?.cancel()
         imageAnalysisTask = nil
         analyzedURL = nil

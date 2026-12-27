@@ -4,6 +4,12 @@
 //
 
 struct AppEnv: Codable, Equatable {
+    struct SearchPreferences: Equatable {
+        let searchFilter: Filter
+        let historyKeywords: [String]
+        let quickSearchWords: [QuickSearchWord]
+    }
+
     let user: User
     let setting: Setting
     let searchFilter: Filter

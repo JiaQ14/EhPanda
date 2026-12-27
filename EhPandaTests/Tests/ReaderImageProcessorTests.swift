@@ -93,6 +93,31 @@ final class ReaderImageProcessorTests: XCTestCase {
         XCTAssertEqual(restoredImage.kf.frameSource?.frameCount, 2)
     }
 
+    #if targetEnvironment(simulator) && !PERF_BASELINE
+    func testLookaheadLeavesAnimatedFilesToDemand() async throws {
+        // Synthetic 1x1 black/red lossless WebP frames, 100 ms each.
+        let webP = try XCTUnwrap(Data(base64Encoded:
+            "UklGRngAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAAAAAD/AABBTk1GIgAAAAAAAAAAAAAAAAAAAGQA"
+            + "AAJWUDhMCQAAAC8AAAAAiIj+BwBBTk1GIgAAAAAAAAAAAAAAAAAAAGQAAAJWUDhMCgAAAC8AAAAAiP5H/wM="
+        ))
+        for data in [try makeAnimatedGIF(), webP] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+            try data.write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let processor = ReaderImageProcessor(targetPixelSize: CGSize(width: 120, height: 230),
+                                                 fileRevision: UUID())
+            let options = KingfisherParsedOptionsInfo([.processor(processor)])
+            let image = try XCTUnwrap(processor.process(item: .data(data), options: options))
+            XCTAssertEqual(image.kf.frameSource?.frameCount, 2)
+            XCTAssertNotNil(image.kf.frameSource?.frame(at: 1, maxSize: nil))
+            await ReaderLocalLookahead.shared.prepare(url, processor: processor)
+            XCTAssertNil(KingfisherManager.shared.cache.retrieveImageInMemoryCache(
+                forKey: processor.cacheKey(for: url), options: options
+            ))
+        }
+    }
+    #endif
+
     private func makeAnimatedGIF() throws -> Data {
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(

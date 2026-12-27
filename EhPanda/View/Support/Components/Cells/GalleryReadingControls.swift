@@ -107,10 +107,26 @@ struct GalleryProgressOverlay: View {
     var showPageCount = false
 
     var body: some View {
-        let library = ReadingLibrary.shared
-        let record = library.record(gallery.id)
-        let status = record.status(total: gallery.pageCount)
-        let downloaded = library.downloaded.contains(gallery.id)
+        ProgressBadgeContent(
+            id: gallery.id,
+            downloaded: ReadingLibrary.shared.downloaded.contains(gallery.id),
+            showPageCount: showPageCount,
+            pageCount: gallery.pageCount
+        )
+    }
+}
+
+// The completed ID set is shared by all covers. Keep its observation above
+// this boundary so unrelated downloads don't re-read each book's progress.
+private struct ProgressBadgeContent: View {
+    let id: String
+    let downloaded: Bool
+    let showPageCount: Bool
+    let pageCount: Int
+
+    var body: some View {
+        let record = ReadingLibrary.shared.record(id)
+        let status = record.status(total: pageCount)
         VStack(alignment: .leading, spacing: 6) {
             if downloaded || status != .unread || showPageCount {
                 HStack(spacing: 4) {
@@ -122,11 +138,11 @@ struct GalleryProgressOverlay: View {
                         Image(systemName: "checkmark")
                             .accessibilityLabel(status.title)
                     } else if status == .reading {
-                        Text(record.fraction(total: gallery.pageCount).formatted(.percent.precision(.fractionLength(0))))
+                        Text(record.fraction(total: pageCount).formatted(.percent.precision(.fractionLength(0))))
                     } else if showPageCount {
                         ViewThatFits(in: .horizontal) {
-                            Text(L10n.Localizable.Common.Value.pages("\(gallery.pageCount)")).fixedSize()
-                            Text(gallery.pageCount.formatted())
+                            Text(L10n.Localizable.Common.Value.pages("\(pageCount)")).fixedSize()
+                            Text(pageCount.formatted())
                         }
                     }
                 }
@@ -142,7 +158,7 @@ struct GalleryProgressOverlay: View {
             if status == .reading {
                 GeometryReader { proxy in
                     Rectangle().fill(Color.accentColor)
-                        .frame(width: proxy.size.width * record.fraction(total: gallery.pageCount))
+                        .frame(width: proxy.size.width * record.fraction(total: pageCount))
                 }
                 .frame(height: 3)
                 .background(.black.opacity(0.4))

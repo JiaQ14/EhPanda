@@ -370,9 +370,9 @@ struct DetailReducer {
 
             case .observeCache(let gid):
                 return .run { send in
-                    let stream = await cacheClient.updates()
-                    for await items in stream {
-                        await send(.cacheItemUpdated(items.first(where: { $0.id == gid })))
+                    let stream = await cacheClient.itemUpdates(gid)
+                    for await item in stream {
+                        await send(.cacheItemUpdated(item))
                     }
                 }
                 .cancellable(

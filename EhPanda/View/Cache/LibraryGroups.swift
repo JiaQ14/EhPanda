@@ -193,6 +193,58 @@ struct SmartGroupEditor: View {
     }
 }
 
+struct DownloadGroupPreview {
+    private(set) var count = 0
+    private(set) var covers = [GalleryCacheItem]()
+
+    static func collect(
+        from items: [GalleryCacheItem], pinned: [DownloadGroup], assignments: [String: UUID]
+    ) -> [UUID: Self] {
+        let groups = Dictionary(pinned.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var previews = [UUID: Self]()
+        for index in items.indices where items[index].isLibraryBook {
+            guard let groupID = assignments[items[index].id], let group = groups[groupID] else { continue }
+            previews[groupID, default: Self()].include(items[index], cover: group.coverID)
+        }
+        return previews
+    }
+
+    mutating func include(_ item: GalleryCacheItem, cover: String?, limit: Int = 4) {
+        count += 1
+        // A selected cover may be well beyond the visible prefix.
+        if let cover {
+            if covers.first?.id == cover { return }
+            if item.id == cover {
+                covers = [item]
+                return
+            }
+        }
+        if covers.count < limit { covers.append(item) }
+    }
+}
+
+// Build only the two cover candidates per button. Count every eligible book,
+// including custom covers found after the visible prefix.
+struct LibraryGroupStrip {
+    private(set) var all = DownloadGroupPreview()
+    private(set) var ungrouped = DownloadGroupPreview()
+    private(set) var groups = [UUID: DownloadGroupPreview]()
+
+    init(items: [GalleryCacheItem], library: DownloadGroupLibrary) {
+        let custom = Dictionary(library.groups.compactMap { group in
+            group.coverID.map { (group.id, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        for index in items.indices where items[index].isLibraryBook {
+            all.include(items[index], cover: nil, limit: 2)
+            if let id = library.assignments[items[index].id] {
+                groups[id, default: .init()].include(items[index], cover: custom[id], limit: 2)
+            } else {
+                ungrouped.include(items[index], cover: nil, limit: 2)
+            }
+        }
+    }
+}
+
 struct LibraryIndex {
     private(set) var tags = [String: [GalleryTag]]()
     private var keys = [String: [LibraryGrouping: Set<String>]]()

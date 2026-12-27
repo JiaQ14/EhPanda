@@ -21,7 +21,7 @@ struct WaterfallCollectionView: UIViewControllerRepresentable {
     private var galleryContextMenuConfiguration
 
     @Binding var columnOffset: Int
-    let galleries: [Gallery]
+    let galleries: GalleryListSnapshot
     let setting: Setting
     let translationRevision: TagTranslator.RenderRevision?
     let datasetIdentity: AnyHashable
@@ -109,8 +109,7 @@ extension WaterfallCollectionView {
         private var layout: WaterfallCollectionLayout?
         private var dataSource: UICollectionViewDiffableDataSource<WaterfallSection, WaterfallItemID>!
 
-        private var galleriesByID = [String: Gallery]()
-        private var gallerySignatures = [String: GalleryRenderSignature]()
+        private var galleriesByID = [String: GalleryListSnapshot.Entry]()
         private var presentationsByID = [String: GalleryListPresentation]()
         private var itemIdentifiers = [WaterfallItemID]()
         private var settingSignature: WaterfallSettingSignature
@@ -235,7 +234,7 @@ extension WaterfallCollectionView {
             let oldRefreshRevision = refreshRevision
             let oldItemIdentifiers = itemIdentifiers
             let oldPresentationsByID = presentationsByID
-            let existingSnapshot = dataSource.snapshot()
+            let oldParent = self.parent
 
             self.parent = parent
             settingSignature = .init(setting: parent.setting)
@@ -261,17 +260,35 @@ extension WaterfallCollectionView {
             }
             let datasetChanged = datasetIdentityChanged || completedFullReload
 
-            var newGalleriesByID = [String: Gallery]()
-            var newGallerySignatures = [String: GalleryRenderSignature]()
+            // Do not rebuild all ID maps for loading-only or callback updates.
+            // The coordinator already holds the new parent, including actions.
+            if !itemIdentifiers.isEmpty, !datasetChanged, layout?.needsLayoutUpdate == false,
+               refreshStateMachine.phase == .idle, oldRefreshRevision == refreshRevision,
+               oldSettingSignature == settingSignature, oldEnvironment == environment,
+               oldTranslationRevision == translationRevision, oldFooterLoadingState == footerLoadingState,
+               (oldParent.pageNumber?.hasNextPage() == true) == (parent.pageNumber?.hasNextPage() == true),
+               oldParent.galleries == parent.galleries, oldParent.presentations == parent.presentations {
+                // The provider reads the latest closure through self.parent.
+                layout?.discardEstimates()
+                if beganReload || parent.pageNumber?.hasNextPage() != true {
+                    lastPaginationTrigger = nil
+                }
+                flushMeasuredHeightsIfPossible()
+                fetchMoreIfNeeded(in: collectionView)
+                return
+            }
+
+            let existingSnapshot = dataSource.snapshot()
+            var newGalleriesByID = [String: GalleryListSnapshot.Entry](minimumCapacity: parent.galleries.count)
             var newPresentationsByID = [String: GalleryListPresentation]()
             var newItemIdentifiers = [WaterfallItemID]()
-            var seenIDs = Set<String>()
-
-            for gallery in parent.galleries where seenIDs.insert(gallery.id).inserted {
-                newGalleriesByID[gallery.id] = gallery
-                newGallerySignatures[gallery.id] = .init(gallery: gallery)
-                newPresentationsByID[gallery.id] = parent.presentations[gallery.id]
-                newItemIdentifiers.append(.gallery(gallery.id))
+            newItemIdentifiers.reserveCapacity(parent.galleries.count + 1)
+            for entry in parent.galleries where newGalleriesByID[entry.id] == nil {
+                newGalleriesByID[entry.id] = entry
+                if let presentation = parent.presentations[entry.id] {
+                    newPresentationsByID[entry.id] = presentation
+                }
+                newItemIdentifiers.append(.gallery(entry.id))
             }
             if parent.pageNumber?.hasNextPage() == true {
                 newItemIdentifiers.append(.footer)
@@ -283,8 +300,8 @@ extension WaterfallCollectionView {
                 || oldEnvironment.locale != environment.locale
             let environmentChanged = oldEnvironment != environment
             let translationChanged = oldTranslationRevision != translationRevision
-            let changedGalleryIDs = newGallerySignatures.compactMap { id, signature in
-                gallerySignatures[id] == signature ? nil : id
+            let changedGalleryIDs = newGalleriesByID.compactMap { id, entry in
+                galleriesByID[id] == entry ? nil : id
             }
             let presentationIDs = Set(oldPresentationsByID.keys)
                 .union(newPresentationsByID.keys)
@@ -321,7 +338,6 @@ extension WaterfallCollectionView {
                 )
             let anchor = shouldPreserveAnchor ? captureAnchor(in: collectionView) : nil
             galleriesByID = newGalleriesByID
-            gallerySignatures = newGallerySignatures
             presentationsByID = newPresentationsByID
             itemIdentifiers = newItemIdentifiers
 
@@ -397,7 +413,7 @@ extension WaterfallCollectionView {
                 estimatedGalleryExtraHeightProvider: { [weak self] identifier, itemWidth in
                     guard let self,
                           case .gallery(let id) = identifier,
-                          let gallery = self.galleriesByID[id]
+                          let gallery = self.galleriesByID[id]?.gallery
                     else { return galleryExtraHeight }
                     return GalleryThumbnailCell.informationHeight(
                         gallery: gallery,
@@ -579,7 +595,7 @@ private extension WaterfallCollectionView.Coordinator {
 
         switch itemIdentifier {
         case .gallery(let id):
-            guard let gallery = galleriesByID[id] else {
+            guard let gallery = galleriesByID[id]?.gallery else {
                 cell.contentConfiguration = nil
                 return
             }
@@ -749,23 +765,12 @@ private extension WaterfallCollectionView.Coordinator {
         {
             contentChanged = true
         } else {
-            var identifiers = [WaterfallItemID]()
-            var signatures = [String: GalleryRenderSignature]()
-            var presentations = [String: GalleryListPresentation]()
-            var seenIDs = Set<String>()
-            for gallery in parent.galleries where seenIDs.insert(gallery.id).inserted {
-                identifiers.append(.gallery(gallery.id))
-                signatures[gallery.id] = .init(gallery: gallery)
-                presentations[gallery.id] = parent.presentations[gallery.id]
-            }
-            if parent.pageNumber?.hasNextPage() == true {
-                identifiers.append(.footer)
-            }
-
-            contentChanged =
-                identifiers != itemIdentifiers
-                || signatures != gallerySignatures
-                || presentations != presentationsByID
+            // A pending commit is always deferred; avoid building and throwing
+            // away a second snapshot while diffable data source is busy.
+            contentChanged = hasPendingCommit
+                || parent.galleries != self.parent.galleries
+                || parent.presentations != self.parent.presentations
+                || (parent.pageNumber?.hasNextPage() == true) != (self.parent.pageNumber?.hasNextPage() == true)
         }
 
         return WaterfallContentCommitGate.shouldDefer(
@@ -1146,7 +1151,7 @@ extension WaterfallCollectionView.Coordinator:
             guard let itemIdentifier = dataSource.itemIdentifier(for: indexPath),
                   case .gallery(let id) = itemIdentifier,
                   let url = presentationsByID[id]?.coverURL
-                    ?? galleriesByID[id]?.coverURL
+                    ?? galleriesByID[id]?.gallery.coverURL
             else { continue }
             startPrefetching(galleryID: id, url: url, targetSize: targetSize)
         }
@@ -1333,28 +1338,6 @@ private struct WaterfallSettingSignature: Equatable {
         listTagsNumberMaximum = setting.listTagsNumberMaximum
         showsImagesInTags = setting.showsImagesInTags
         translatesTags = setting.translatesTags
-    }
-}
-
-private struct GalleryRenderSignature: Equatable {
-    let title: String
-    let rating: Float
-    let tags: [GalleryTag]
-    let category: Category
-    let uploader: String?
-    let pageCount: Int
-    let postedDate: Date
-    let coverURL: URL?
-
-    init(gallery: Gallery) {
-        title = gallery.title
-        rating = gallery.rating
-        tags = gallery.tags
-        category = gallery.category
-        uploader = gallery.uploader
-        pageCount = gallery.pageCount
-        postedDate = gallery.postedDate
-        coverURL = gallery.coverURL
     }
 }
 
@@ -1654,6 +1637,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
     }
 
     private static let spatialBucketHeight: CGFloat = 512
+    private static let maxCachedCandidates = 256
 
     private var itemIdentifiers = [WaterfallItemID]()
     private var indexPathsByIdentifier = [WaterfallItemID: IndexPath]()
@@ -1662,17 +1646,23 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
     private var itemAttributes = [UICollectionViewLayoutAttributes]()
     private var statesAfterItems = [WaterfallLayoutState]()
     private var itemIndexesByVerticalBucket = [Int: [Int]]()
+    private var cachedCandidates: (buckets: ClosedRange<Int>, indexes: [Int])?
     private var calculatedContentSize = CGSize.zero
     private var lastBoundsWidth = CGFloat.zero
     private var lastColumnCount = 0
     private var lastSectionInsets = UIEdgeInsets.zero
     private var lastDisplayScale = CGFloat.zero
+    private var lastContentSizeCategory: UIContentSizeCategory?
     private var invalidFromIndex: Int? = 0
     private var invalidThroughIndex = 0
 
     private var estimatedGalleryExtraHeight: CGFloat = 125
     private var estimatedGalleryExtraHeightProvider:
         ((WaterfallItemID, CGFloat) -> CGFloat)?
+    // Only valid for one provider snapshot. In particular, the translation
+    // revision alone cannot identify the dictionary captured by a closure.
+    private var estimatedHeights = [CGFloat?]()
+    private var estimatedWidth: CGFloat?
     private var estimatedFooterHeight: CGFloat = 1
 
     private(set) var currentItemWidth: CGFloat = 0
@@ -1687,6 +1677,11 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         true
     }
 
+    func discardEstimates() {
+        estimatedHeights.removeAll()
+        estimatedWidth = nil
+    }
+
     func setItems(
         _ newItemIdentifiers: [WaterfallItemID],
         estimatedGalleryExtraHeight newGalleryExtraHeight: CGFloat,
@@ -1695,6 +1690,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         estimatedFooterHeight newFooterHeight: CGFloat
     ) {
         estimatedGalleryExtraHeightProvider = newGalleryExtraHeightProvider
+        discardEstimates()
         if itemIdentifiers != newItemIdentifiers {
             let commonPrefixCount = zip(itemIdentifiers, newItemIdentifiers)
                 .prefix { $0.0 == $0.1 }
@@ -1779,6 +1775,9 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             indexPathsByIdentifier[$0]?.item
         }
         guard let first = affectedIndices.min() else { return }
+        for index in affectedIndices where estimatedHeights.indices.contains(index) {
+            estimatedHeights[index] = nil
+        }
         markInvalid(from: first, through: max(first, itemIdentifiers.count - 1))
     }
 
@@ -1815,11 +1814,14 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         var sectionInsets = Self.sectionInsets(for: bounds)
         sectionInsets.top += contentHeaderHeight
         let displayScale = max(collectionView.traitCollection.displayScale, 1)
+        let category = collectionView.traitCollection.preferredContentSizeCategory
+        let fontChanged = lastContentSizeCategory != category
         let geometryChanged =
             abs(lastBoundsWidth - bounds.width) > 0.5
             || lastColumnCount != columnCount
             || lastSectionInsets != sectionInsets
             || abs(lastDisplayScale - displayScale) > 0.01
+            || fontChanged
         if geometryChanged {
             measuredHeights.removeAll()
             if lastColumnCount != 0, lastColumnCount != columnCount {
@@ -1832,6 +1834,7 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
         lastColumnCount = columnCount
         lastSectionInsets = sectionInsets
         lastDisplayScale = displayScale
+        lastContentSizeCategory = category
         let availableWidth = max(
             0,
             bounds.width
@@ -1860,11 +1863,13 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             calculatedContentSize.width = bounds.width
             return
         }
+        if estimatedGalleryExtraHeightProvider != nil, fontChanged || estimatedWidth != currentItemWidth {
+            estimatedHeights = Array(repeating: nil, count: itemIdentifiers.count)
+            estimatedWidth = currentItemWidth
+        }
 
-        let previousAttributes = itemAttributes
-        let previousStates = statesAfterItems
         var startIndex = min(requestedStartIndex, itemCount)
-        if startIndex > previousAttributes.count || startIndex > previousStates.count {
+        if startIndex > itemAttributes.count || startIndex > statesAfterItems.count {
             startIndex = 0
         }
         let invalidThrough = min(
@@ -1872,8 +1877,13 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             max(startIndex, itemCount - 1)
         )
 
-        itemAttributes = Array(previousAttributes.prefix(startIndex))
-        statesAfterItems = Array(previousStates.prefix(startIndex))
+        // Stage only the changed span. Keeping a snapshot of either array here
+        // would force a copy of the entire grid even for a footer measurement.
+        var newAttributes = [UICollectionViewLayoutAttributes]()
+        var newStates = [WaterfallLayoutState]()
+        let minimumCount = min(itemCount, invalidThrough + 1) - startIndex
+        newAttributes.reserveCapacity(minimumCount)
+        newStates.reserveCapacity(minimumCount)
         var state = startIndex == 0
             ? WaterfallLayoutCalculator.initialState(
                 columnCount: columnCount,
@@ -1881,13 +1891,14 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
             )
             : statesAfterItems[startIndex - 1]
 
-        var index = startIndex
-        var reusedSuffixStart: Int?
-        while index < itemCount {
+        let hasReusableSuffix = itemAttributes.count == itemCount && statesAfterItems.count == itemCount
+        var replacedEnd = itemAttributes.count
+        for index in startIndex..<itemCount {
             let identifier = itemIdentifiers[index]
             let item = WaterfallLayoutItem(
                 height: measuredHeights[identifier] ?? estimatedHeight(
                     for: identifier,
+                    at: index,
                     itemWidth: currentItemWidth
                 ),
                 spansAllColumns: identifier == .footer
@@ -1918,40 +1929,31 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
                 forCellWith: IndexPath(item: index, section: 0)
             )
             attributes.frame = frame
-            itemAttributes.append(attributes)
-            statesAfterItems.append(state)
+            newAttributes.append(attributes)
+            newStates.append(state)
 
-            let suffixStart = index + 1
-            let hasReusableSuffix =
-                previousAttributes.count == itemCount
-                && previousStates.count == itemCount
-            let canReuseUnchangedSuffix =
-                index >= invalidThrough
-                && previousAttributes.indices.contains(index)
-                && previousStates.indices.contains(index)
-                && frame.isApproximatelyEqual(to: previousAttributes[index].frame)
-                && state.isApproximatelyEqual(to: previousStates[index])
-                && hasReusableSuffix
-            if canReuseUnchangedSuffix {
-                reusedSuffixStart = suffixStart
-                if suffixStart < itemCount {
-                    itemAttributes.append(contentsOf: previousAttributes[suffixStart..<itemCount])
-                    statesAfterItems.append(contentsOf: previousStates[suffixStart..<itemCount])
-                }
+            if hasReusableSuffix, index >= invalidThrough,
+               frame.isApproximatelyEqual(to: itemAttributes[index].frame),
+               state.isApproximatelyEqual(to: statesAfterItems[index]) {
+                replacedEnd = index + 1
                 break
             }
-            index += 1
+        }
+
+        let replacedRange = startIndex..<replacedEnd
+        updateSpatialIndex(replacing: replacedRange, with: newAttributes)
+        if replacedRange == itemAttributes.indices {
+            itemAttributes = newAttributes
+            statesAfterItems = newStates
+        } else {
+            itemAttributes.replaceSubrange(replacedRange, with: newAttributes)
+            statesAfterItems.replaceSubrange(replacedRange, with: newStates)
         }
 
         let contentHeight = itemCount == 0
             ? 0
             : (statesAfterItems.last?.columnBottoms.max() ?? 0) + sectionInsets.bottom
         calculatedContentSize = CGSize(width: bounds.width, height: contentHeight)
-        updateSpatialIndex(
-            replacing: startIndex..<(reusedSuffixStart ?? previousAttributes.count),
-            with: startIndex..<(reusedSuffixStart ?? itemAttributes.count),
-            previousAttributes: previousAttributes
-        )
         invalidFromIndex = nil
         invalidThroughIndex = 0
     }
@@ -1961,20 +1963,27 @@ final class WaterfallCollectionLayout: UICollectionViewLayout {
               let bucketRange = Self.verticalBucketRange(for: rect)
         else { return [] }
 
-        var candidateIndexes = Set<Int>()
-        for bucket in bucketRange {
-            itemIndexesByVerticalBucket[bucket]?.forEach {
-                candidateIndexes.insert($0)
+        // Adjacent scroll positions often span the same buckets, not the same cells.
+        let indexes: [Int]
+        if let cachedCandidates, cachedCandidates.buckets == bucketRange {
+            indexes = cachedCandidates.indexes
+        } else {
+            var candidates = Set<Int>()
+            for bucket in bucketRange {
+                if let bucketIndexes = itemIndexesByVerticalBucket[bucket] {
+                    candidates.formUnion(bucketIndexes)
+                }
+            }
+            indexes = candidates.sorted()
+            if indexes.count <= Self.maxCachedCandidates {
+                cachedCandidates = (bucketRange, indexes)
             }
         }
-        return candidateIndexes
-            .sorted()
-            .compactMap { index in
-                guard itemAttributes.indices.contains(index),
-                      itemAttributes[index].frame.intersects(rect)
-                else { return nil }
-                return itemAttributes[index]
-            }
+        return indexes.compactMap { index in
+            guard itemAttributes.indices.contains(index) else { return nil }
+            let attributes = itemAttributes[index]
+            return attributes.frame.intersects(rect) ? attributes : nil
+        }
     }
 
     override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
@@ -2016,14 +2025,17 @@ private extension WaterfallCollectionLayout {
         )
     }
 
-    func estimatedHeight(for identifier: WaterfallItemID, itemWidth: CGFloat) -> CGFloat {
+    func estimatedHeight(for identifier: WaterfallItemID, at index: Int, itemWidth: CGFloat) -> CGFloat {
         switch identifier {
         case .gallery:
-            let informationHeight = estimatedGalleryExtraHeightProvider?(
-                identifier,
-                itemWidth
-            ) ?? estimatedGalleryExtraHeight
-            return itemWidth / Defaults.ImageSize.rowAspect + informationHeight
+            let coverHeight = itemWidth / Defaults.ImageSize.rowAspect
+            guard let provider = estimatedGalleryExtraHeightProvider else {
+                return coverHeight + estimatedGalleryExtraHeight
+            }
+            if let cached = estimatedHeights[index] { return cached }
+            let height = coverHeight + provider(identifier, itemWidth)
+            estimatedHeights[index] = height
+            return height
         case .footer:
             return estimatedFooterHeight
         }
@@ -2038,32 +2050,29 @@ private extension WaterfallCollectionLayout {
 
     func updateSpatialIndex(
         replacing previousRange: Range<Int>,
-        with currentRange: Range<Int>,
-        previousAttributes: [UICollectionViewLayoutAttributes]
+        with newAttributes: [UICollectionViewLayoutAttributes]
     ) {
-        let startIndex = min(previousRange.lowerBound, currentRange.lowerBound)
-        let endIndex = max(previousRange.upperBound, currentRange.upperBound)
-        var affectedBuckets = Set<Int>()
-        for attributes in previousAttributes[previousRange] {
-            guard let range = Self.verticalBucketRange(for: attributes.frame) else { continue }
-            affectedBuckets.formUnion(range)
-        }
-        for index in currentRange {
-            guard let range = Self.verticalBucketRange(
-                for: itemAttributes[index].frame
-            ) else { continue }
-            affectedBuckets.formUnion(range)
-        }
-        for bucket in affectedBuckets {
-            guard var indexes = itemIndexesByVerticalBucket[bucket] else { continue }
-            indexes.removeAll { $0 >= startIndex && $0 < endIndex }
-            itemIndexesByVerticalBucket[bucket] = indexes.isEmpty ? nil : indexes
+        cachedCandidates = nil
+        if previousRange == itemAttributes.indices {
+            itemIndexesByVerticalBucket.removeAll()
+        } else {
+            // Only old buckets can contain indexes that need removing.
+            var affectedBuckets = Set<Int>()
+            for attributes in itemAttributes[previousRange] {
+                guard let range = Self.verticalBucketRange(for: attributes.frame) else { continue }
+                affectedBuckets.formUnion(range)
+            }
+            for bucket in affectedBuckets {
+                itemIndexesByVerticalBucket[bucket]?.removeAll { previousRange.contains($0) }
+                if itemIndexesByVerticalBucket[bucket]?.isEmpty == true {
+                    itemIndexesByVerticalBucket[bucket] = nil
+                }
+            }
         }
 
-        for index in currentRange {
-            guard let range = Self.verticalBucketRange(
-                for: itemAttributes[index].frame
-            ) else { continue }
+        for (offset, attributes) in newAttributes.enumerated() {
+            guard let range = Self.verticalBucketRange(for: attributes.frame) else { continue }
+            let index = previousRange.lowerBound + offset
             for bucket in range {
                 itemIndexesByVerticalBucket[bucket, default: []].append(index)
             }

@@ -63,26 +63,12 @@ struct HomeView: View {
 
     private var layout: HomeLayout { HomeLayout(layoutValue) }
 
-    private var downloads: [String: GalleryCacheItem] {
-        Dictionary(cache?.items.filter(\.isLibraryBook).map { ($0.id, $0) } ?? [],
-                   uniquingKeysWith: { _, latest in latest })
-    }
-
     private var pinned: [DownloadGroup] {
         cache?.groups.groups.filter { $0.pinned == true } ?? []
     }
 
-    private var recentDownloads: [Gallery] {
-        downloads.values.sorted {
-            $0.createdDate == $1.createdDate ? $0.id < $1.id : $0.createdDate > $1.createdDate
-        }.map { item in
-            var gallery = item.gallery
-            gallery.pageCount = item.pageCount
-            if setting.displaysJapaneseTitle, let title = item.detail.jpnTitle, !title.isEmpty {
-                gallery.title = title
-            }
-            return gallery
-        }
+    private func downloads(preview: Bool) -> HomeDownloads {
+        HomeDownloads(cache?.items ?? [], japanese: setting.displaysJapaneseTitle, preview: preview)
     }
 
     private var content: some View {
@@ -94,7 +80,7 @@ struct HomeView: View {
                 if layout.visible.allSatisfy({ $0 == .resume || $0 == .downloads || $0 == .pinned }),
                    (layout.hidden.contains(.pinned) || pinned.isEmpty),
                    (layout.hidden.contains(.resume) || recent.isEmpty),
-                   (layout.hidden.contains(.downloads) || downloads.isEmpty) {
+                   (layout.hidden.contains(.downloads) || cache?.completedIDs.isEmpty != false) {
                     ContentUnavailableView(layout.visible == [.pinned] ? L10n.Localizable.Session.noGroups
                                            : L10n.Localizable.Books.empty, systemImage: "books.vertical")
                 }
@@ -123,10 +109,18 @@ struct HomeView: View {
     @ViewBuilder private func module(_ section: HomeSectionType) -> some View {
         let all = { _ = store.send(.setNavigation(.section(section))) }
         switch section {
-        case .resume, .downloads:
-            let galleries = section == .resume ? recent : recentDownloads
+        case .resume:
+            let galleries = recent
             if !galleries.isEmpty {
-                HomeShelf(section: section, galleries: galleries, downloads: downloads, showAll: all, open: read)
+                let local = HomeDownloads.localBooks(in: cache?.items ?? [], matching: galleries)
+                let _ = local.isEmpty ? nil : cache?.shelfRevision
+                HomeShelf(section: section, galleries: galleries, downloads: local, showAll: all, open: read)
+            }
+        case .downloads:
+            let books = downloads(preview: true)
+            if !books.galleries.isEmpty {
+                let _ = cache?.shelfRevision
+                HomeShelf(section: section, galleries: books.galleries, downloads: books.byID, showAll: all, open: read)
             }
         case .pinned:
             if !pinned.isEmpty {
@@ -135,7 +129,7 @@ struct HomeView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: GalleryStyle.spacing) {
                             ForEach(pinned) { group in
-                                groupLink(group, books: grouped[group.id] ?? [])
+                                groupLink(group, preview: grouped[group.id] ?? .init())
                             }
                         }
                     }
@@ -200,7 +194,9 @@ struct HomeView: View {
     }
 
     private func read(_ gallery: Gallery) {
-        if let item = downloads[gallery.id] { DatabaseClient.live.prepareDownload(item) }
+        if let item = cache?.items.last(where: { $0.id == gallery.id && $0.isLibraryBook }) {
+            DatabaseClient.live.prepareDownload(item)
+        }
         selectedBook = gallery
     }
 
@@ -242,16 +238,17 @@ private extension HomeView {
             )
         case .section(let section):
             switch section {
-            case .resume, .downloads:
-                ShelfGrid(
-                    section: section, downloadsList: section == .downloads ? recentDownloads : [],
-                    downloads: downloads, open: read
-                )
+            case .resume:
+                ShelfGrid(section: section, downloadsList: [],
+                          downloads: HomeDownloads.localBooks(in: cache?.items ?? []), open: read, cache: cache)
+            case .downloads:
+                let books = downloads(preview: false)
+                ShelfGrid(section: section, downloadsList: books.galleries, downloads: books.byID, open: read, cache: cache)
             case .pinned:
                 let grouped = pinnedBooks
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 144))], spacing: 20) {
-                        ForEach(pinned) { group in groupLink(group, books: grouped[group.id] ?? []) }
+                        ForEach(pinned) { group in groupLink(group, preview: grouped[group.id] ?? .init()) }
                     }.padding()
                 }.appNavigationTitle(section.title)
             case .popular:
@@ -274,27 +271,21 @@ private extension HomeView {
         }
     }
 
-    private var pinnedBooks: [UUID: [GalleryCacheItem]] {
+    private var pinnedBooks: [UUID: DownloadGroupPreview] {
         guard let cache else { return [:] }
-        let groups = cache.groups.assignments
-        let ids = Set(pinned.map(\.id))
-        var result = [UUID: [GalleryCacheItem]]()
-        for item in cache.items where item.isLibraryBook {
-            if let id = groups[item.id], ids.contains(id) { result[id, default: []].append(item) }
-        }
-        return result
+        return DownloadGroupPreview.collect(from: cache.items, pinned: pinned, assignments: cache.groups.assignments)
     }
 
-    private func groupLink(_ group: DownloadGroup, books: [GalleryCacheItem]) -> some View {
+    private func groupLink(_ group: DownloadGroup, preview: DownloadGroupPreview) -> some View {
         Button {
             localShelf = .group(group.id, group.name)
         } label: {
             VStack(alignment: .leading, spacing: 7) {
-                GroupCollage(books: books, cover: group.coverID, style: group)
+                GroupCollage(books: preview.covers, cover: group.coverID, style: group)
                     .frame(width: 136, height: 104)
                     .clipShape(.rect(cornerRadius: GalleryStyle.coverRadius))
                 Text(group.name).lineLimit(1).font(.subheadline.weight(.medium))
-                Text(books.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(preview.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             .frame(width: 136, alignment: .leading)
         }

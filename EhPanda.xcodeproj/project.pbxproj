@@ -31,6 +31,19 @@
 		EAF003022F00000100000003 /* ReaderTranslationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF003012F00000100000003 /* ReaderTranslationTests.swift */; };
 		EAF340022F00000100000005 /* Beta4Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF340012F00000100000005 /* Beta4Tests.swift */; };
 		EAF350022F00000100000005 /* Beta5Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF350012F00000100000005 /* Beta5Tests.swift */; };
+		DB1810022F0000010000000B /* PerfMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F0000010000000B /* PerfMigrationTests.swift */; };
+		DB1810022F00000100000008 /* PerfIndexesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000008 /* PerfIndexesTests.swift */; };
+		DB1810022F00000100000009 /* PerfReadingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000009 /* PerfReadingTests.swift */; };
+		DB1810022F0000010000000D /* PerfCleanupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F0000010000000D /* PerfCleanupTests.swift */; };
+		DB1810022F0000010000000C /* PerfReaderPixelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F0000010000000C /* PerfReaderPixelsTests.swift */; };
+		DB1810022F0000010000000A /* PerfAppEnvTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F0000010000000A /* PerfAppEnvTests.swift */; };
+		DB1810022F00000100000001 /* PerfDatabaseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000001 /* PerfDatabaseTests.swift */; };
+		DB1810022F00000100000002 /* PerfDownloadsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000002 /* PerfDownloadsTests.swift */; };
+		DB1810022F00000100000003 /* PerfGridTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000003 /* PerfGridTests.swift */; };
+		DB1810022F00000100000004 /* PerfLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000004 /* PerfLibraryTests.swift */; };
+		DB1810022F00000100000005 /* PerfParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000005 /* PerfParserTests.swift */; };
+		DB1810022F00000100000006 /* PerfShelfTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000006 /* PerfShelfTests.swift */; };
+		DB1810022F00000100000007 /* PerfTagsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1810012F00000100000007 /* PerfTagsTests.swift */; };
 		EAF030022F00000100000002 /* ReadingLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF030012F00000100000002 /* ReadingLibraryTests.swift */; };
 		CACE10000000000000000001 /* GalleryCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = CACE00000000000000000001 /* GalleryCache.swift */; };
 		CACE10000000000000000002 /* CacheClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CACE00000000000000000002 /* CacheClient.swift */; };
@@ -464,6 +477,7 @@
 		AB41DB3A27B760D700DD3604 /* WatchedMinimalList.html */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.html; path = WatchedMinimalList.html; sourceTree = "<group>"; };
 		AB41DB3B27B760D700DD3604 /* PopularCompactList.html */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.html; path = PopularCompactList.html; sourceTree = "<group>"; };
 		AB41DB3C27B760D700DD3604 /* PopularMinimalList.html */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.html; path = PopularMinimalList.html; sourceTree = "<group>"; };
+		DB18100827B7EC5500DD3604 /* Model 8.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Model 8.xcdatamodel"; sourceTree = "<group>"; };
 		AB41DB5227B7EC5500DD3604 /* Model 7.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Model 7.xcdatamodel"; sourceTree = "<group>"; };
 		AB48BCF626D2539B0021A06C /* Model 2.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "Model 2.xcdatamodel"; sourceTree = "<group>"; };
 		AB4FD2C0268AB83300A95968 /* GalleryDetailMO+CoreDataProperties.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "GalleryDetailMO+CoreDataProperties.swift"; sourceTree = "<group>"; };
@@ -516,6 +530,19 @@
 		EAF003012F00000100000003 /* ReaderTranslationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderTranslationTests.swift; sourceTree = "<group>"; };
 		EAF340012F00000100000005 /* Beta4Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Beta4Tests.swift; sourceTree = "<group>"; };
 		EAF350012F00000100000005 /* Beta5Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Beta5Tests.swift; sourceTree = "<group>"; };
+		DB1810012F0000010000000B /* PerfMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfMigrationTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000008 /* PerfIndexesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfIndexesTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000009 /* PerfReadingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfReadingTests.swift; sourceTree = "<group>"; };
+		DB1810012F0000010000000D /* PerfCleanupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfCleanupTests.swift; sourceTree = "<group>"; };
+		DB1810012F0000010000000C /* PerfReaderPixelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfReaderPixelsTests.swift; sourceTree = "<group>"; };
+		DB1810012F0000010000000A /* PerfAppEnvTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfAppEnvTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000001 /* PerfDatabaseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfDatabaseTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000002 /* PerfDownloadsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfDownloadsTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000003 /* PerfGridTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfGridTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000004 /* PerfLibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfLibraryTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000005 /* PerfParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfParserTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000006 /* PerfShelfTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfShelfTests.swift; sourceTree = "<group>"; };
+		DB1810012F00000100000007 /* PerfTagsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerfTagsTests.swift; sourceTree = "<group>"; };
 		EAF030012F00000100000002 /* ReadingLibraryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingLibraryTests.swift; sourceTree = "<group>"; };
 		AB7BF2A827A63C89001865A3 /* Language.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Language.swift; sourceTree = "<group>"; };
 		AB7BF2AA27A642FB001865A3 /* BrowsingCountry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowsingCountry.swift; sourceTree = "<group>"; };
@@ -1179,6 +1206,19 @@
 				EAF003012F00000100000003 /* ReaderTranslationTests.swift */,
 				EAF340012F00000100000005 /* Beta4Tests.swift */,
 				EAF350012F00000100000005 /* Beta5Tests.swift */,
+				DB1810012F0000010000000B /* PerfMigrationTests.swift */,
+				DB1810012F00000100000008 /* PerfIndexesTests.swift */,
+				DB1810012F00000100000009 /* PerfReadingTests.swift */,
+				DB1810012F0000010000000D /* PerfCleanupTests.swift */,
+				DB1810012F0000010000000C /* PerfReaderPixelsTests.swift */,
+				DB1810012F0000010000000A /* PerfAppEnvTests.swift */,
+				DB1810012F00000100000001 /* PerfDatabaseTests.swift */,
+				DB1810012F00000100000002 /* PerfDownloadsTests.swift */,
+				DB1810012F00000100000003 /* PerfGridTests.swift */,
+				DB1810012F00000100000004 /* PerfLibraryTests.swift */,
+				DB1810012F00000100000005 /* PerfParserTests.swift */,
+				DB1810012F00000100000006 /* PerfShelfTests.swift */,
+				DB1810012F00000100000007 /* PerfTagsTests.swift */,
 				EAF030012F00000100000002 /* ReadingLibraryTests.swift */,
 				C0DE00000000000000000011 /* WaterfallLayoutTests.swift */,
 				ABD9770C27B65A5300983DE7 /* Parser */,
@@ -2155,6 +2195,19 @@
 				EAF003022F00000100000003 /* ReaderTranslationTests.swift in Sources */,
 				EAF340022F00000100000005 /* Beta4Tests.swift in Sources */,
 				EAF350022F00000100000005 /* Beta5Tests.swift in Sources */,
+				DB1810022F0000010000000B /* PerfMigrationTests.swift in Sources */,
+				DB1810022F00000100000008 /* PerfIndexesTests.swift in Sources */,
+				DB1810022F00000100000009 /* PerfReadingTests.swift in Sources */,
+				DB1810022F0000010000000D /* PerfCleanupTests.swift in Sources */,
+				DB1810022F0000010000000C /* PerfReaderPixelsTests.swift in Sources */,
+				DB1810022F0000010000000A /* PerfAppEnvTests.swift in Sources */,
+				DB1810022F00000100000001 /* PerfDatabaseTests.swift in Sources */,
+				DB1810022F00000100000002 /* PerfDownloadsTests.swift in Sources */,
+				DB1810022F00000100000003 /* PerfGridTests.swift in Sources */,
+				DB1810022F00000100000004 /* PerfLibraryTests.swift in Sources */,
+				DB1810022F00000100000005 /* PerfParserTests.swift in Sources */,
+				DB1810022F00000100000006 /* PerfShelfTests.swift in Sources */,
+				DB1810022F00000100000007 /* PerfTagsTests.swift in Sources */,
 				EAF030022F00000100000002 /* ReadingLibraryTests.swift in Sources */,
 				C0DE10000000000000000011 /* WaterfallLayoutTests.swift in Sources */,
 				AB31CD3D27B66F7D00F40E0A /* GalleryImageURLParserTests.swift in Sources */,
@@ -2235,7 +2288,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 181;
+				CURRENT_PROJECT_VERSION = 182;
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2264,7 +2317,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 181;
+				CURRENT_PROJECT_VERSION = 182;
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2416,7 +2469,7 @@
 				CODE_SIGN_ENTITLEMENTS = EhPanda/EhPanda.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 181;
+				CURRENT_PROJECT_VERSION = 182;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				ENABLE_PREVIEWS = YES;
@@ -2446,7 +2499,7 @@
 				CODE_SIGN_ENTITLEMENTS = EhPanda/EhPanda.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 181;
+				CURRENT_PROJECT_VERSION = 182;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				ENABLE_PREVIEWS = YES;
@@ -2762,6 +2815,7 @@
 		ABC681F126898D46007BBD69 /* Model.xcdatamodeld */ = {
 			isa = XCVersionGroup;
 			children = (
+				DB18100827B7EC5500DD3604 /* Model 8.xcdatamodel */,
 				AB41DB5227B7EC5500DD3604 /* Model 7.xcdatamodel */,
 				AB706F93278A6F2B0025A48A /* Model 6.xcdatamodel */,
 				ABC4A07A2753084100968A4F /* Model 5.xcdatamodel */,
@@ -2770,7 +2824,7 @@
 				AB48BCF626D2539B0021A06C /* Model 2.xcdatamodel */,
 				ABC681F226898D46007BBD69 /* Model.xcdatamodel */,
 			);
-			currentVersion = AB41DB5227B7EC5500DD3604 /* Model 7.xcdatamodel */;
+			currentVersion = DB18100827B7EC5500DD3604 /* Model 8.xcdatamodel */;
 			path = Model.xcdatamodeld;
 			sourceTree = "<group>";
 			versionGroupType = wrapper.xcdatamodel;
