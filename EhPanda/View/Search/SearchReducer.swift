@@ -6,6 +6,26 @@
 import ComposableArchitecture
 import Foundation
 
+struct GallerySearchClient: DependencyKey {
+    var fetch: @Sendable (String, Filter, String?) async -> Result<(PageNumber, [Gallery]), AppError>
+
+    static let liveValue = Self { keyword, filter, lastID in
+        if let lastID {
+            return await MoreSearchGalleriesRequest(keyword: keyword, filter: filter, lastID: lastID).response()
+        }
+        return await SearchGalleriesRequest(keyword: keyword, filter: filter).response()
+    }
+    static let testValue = Self { _, _, _ in .failure(.unknown) }
+    static let previewValue = testValue
+}
+
+extension DependencyValues {
+    var gallerySearchClient: GallerySearchClient {
+        get { self[GallerySearchClient.self] }
+        set { self[GallerySearchClient.self] = newValue }
+    }
+}
+
 enum GallerySearchOrder: String, Codable, CaseIterable {
     case site, rating, pages, title
 
@@ -166,6 +186,7 @@ struct SearchReducer {
     }
 
     @Dependency(\.databaseClient) private var databaseClient
+    @Dependency(\.gallerySearchClient) private var gallerySearchClient
     @Dependency(\.hapticsClient) private var hapticsClient
 
     var body: some Reducer<State, Action> {
@@ -225,7 +246,7 @@ struct SearchReducer {
                 return .merge(
                     .cancel(id: CancelID.fetchMoreGalleries),
                     .run { [lastKeyword = state.lastKeyword, revision = state.requestRevision] send in
-                        let response = await SearchGalleriesRequest(keyword: lastKeyword, filter: filter).response()
+                        let response = await gallerySearchClient.fetch(lastKeyword, filter, nil)
                         await send(.fetchGalleriesDone(response, revision: revision))
                     }
                     .cancellable(id: CancelID.fetchGalleries, cancelInFlight: true)
@@ -260,10 +281,7 @@ struct SearchReducer {
                 state.footerLoadingState = .loading
                 let filter = state.committedFilter
                 return .run { [lastKeyword = state.lastKeyword, revision = state.requestRevision] send in
-                    let response = await MoreSearchGalleriesRequest(
-                        keyword: lastKeyword, filter: filter, lastID: lastID
-                    )
-                    .response()
+                    let response = await gallerySearchClient.fetch(lastKeyword, filter, lastID)
                     await send(.fetchMoreGalleriesDone(response, revision: revision))
                 }
                 .cancellable(id: CancelID.fetchMoreGalleries)

@@ -1,8 +1,84 @@
 import XCTest
+import Combine
 import ComposableArchitecture
 @testable import EhPanda
 
 final class Beta5Tests: XCTestCase {
+    private struct ListFixture: GalleryListRequest {
+        let publisher: AnyPublisher<Int, AppError>
+    }
+
+    func testCancelledGalleryListStopsUpstreamBeforeResponse() async {
+        let started = expectation(description: "List subscribed")
+        let stopped = expectation(description: "Subscription cancelled before response")
+        let source = PassthroughSubject<Int, AppError>()
+        let request = ListFixture(publisher: source.handleEvents(
+            receiveCancel: { stopped.fulfill() }, receiveRequest: { _ in started.fulfill() }
+        ).eraseToAnyPublisher())
+        let task = Task { await request.response() }
+        await fulfillment(of: [started], timeout: 2)
+        task.cancel()
+        await fulfillment(of: [stopped], timeout: 1)
+        source.send(42)
+        source.send(completion: .finished)
+        let result = await task.value
+        if case .success = result { XCTFail("A cancelled list returned a late value") }
+    }
+
+    func testGalleryListCompletionPreservesValuesAndFailures() async {
+        func fetch<R: Request>(_ request: R) async -> Result<R.Response, AppError> {
+            await request.response()
+        }
+        let values = [1, 2].publisher.setFailureType(to: AppError.self)
+        let first = await fetch(ListFixture(publisher: values.eraseToAnyPublisher()))
+        XCTAssertEqual(first, .success(1))
+        let empty = await ListFixture(publisher: Empty().eraseToAnyPublisher()).response()
+        XCTAssertEqual(empty, .failure(.unknown))
+        let error = await ListFixture(publisher: Fail(error: AppError.parseFailed).eraseToAnyPublisher()).response()
+        XCTAssertEqual(error, .failure(.parseFailed))
+    }
+
+    func testAlreadyCancelledListDoesNotSubscribe() async {
+        let source = Deferred {
+            XCTFail("Unexpected subscription for a cancelled list")
+            return Just(1).setFailureType(to: AppError.self)
+        }
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await ListFixture(publisher: source.eraseToAnyPublisher()).response()
+        }
+        let result = await task.value
+        XCTAssertEqual(result, .failure(.unknown))
+    }
+
+    @MainActor func testReplacingSearchCancelsSubscribedPageAndSkipsRetries() async {
+        let started = expectation(description: "Page subscribed once")
+        let stopped = expectation(description: "Page stopped")
+        let page = PassthroughSubject<Int, AppError>()
+        let request = ListFixture(publisher: page.handleEvents(
+            receiveCancel: { stopped.fulfill() }, receiveRequest: { _ in started.fulfill() }
+        ).retry(3).eraseToAnyPublisher())
+        var initial = SearchReducer.State()
+        initial.filterOverride = sample
+        initial.results.replace([book], page: PageNumber(nextGalleryID: "123", isNextButtonEnabled: true))
+        let store = Store(initialState: initial) { SearchReducer() } withDependencies: {
+            $0.gallerySearchClient.fetch = { _, _, cursor in
+                if cursor == nil { return .failure(.networkingFailed) }
+                _ = await request.response()
+                return .failure(.parseFailed)
+            }
+        }
+        let first = store.send(.fetchMoreGalleries)
+        await fulfillment(of: [started], timeout: 2)
+        await store.send(.fetchGalleries("Replacement")).finish()
+        await fulfillment(of: [stopped], timeout: 2)
+        page.send(completion: .failure(.networkingFailed))
+        await first.finish()
+        XCTAssertEqual(store.lastKeyword, "Replacement")
+        XCTAssertEqual(store.loadingState, .failed(.networkingFailed))
+        XCTAssertEqual(store.footerLoadingState, .idle)
+    }
+
     private var book: Gallery {
         Gallery(gid: "123", token: "", title: "Test", rating: 4, tags: [], category: .manga,
                 pageCount: 80, postedDate: .distantPast, coverURL: nil, galleryURL: nil)
@@ -146,6 +222,67 @@ final class Beta5Tests: XCTestCase {
         _ = reducer._reduce(into: &state, action: .fetchMoreGalleriesDone(.success((.init(), [book])), revision: old))
         XCTAssertEqual(state.loadingState, .loading)
         XCTAssertTrue(state.results.galleries.isEmpty)
+    }
+
+    @MainActor func testSearchWindowsDoNotCancelEachOther() async {
+        for paging in [false, true] {
+            let started = expectation(description: "Request in first window started")
+            let (pending, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            let filter = sample
+            var initial = SearchReducer.State()
+            initial.filterOverride = filter
+            initial.committedFilter = filter
+            initial.lastKeyword = "First"
+            initial.results.replace([book], page: PageNumber(nextGalleryID: "123", isNextButtonEnabled: true))
+            let first = Store(initialState: initial) { SearchReducer() } withDependencies: {
+                $0.gallerySearchClient.fetch = { keyword, activeFilter, cursor in
+                    XCTAssertEqual(keyword, "First")
+                    XCTAssertEqual(activeFilter, filter)
+                    XCTAssertEqual(cursor, paging ? "123" : nil)
+                    started.fulfill()
+                    for await _ in pending { break }
+                    XCTAssertFalse(Task.isCancelled)
+                    return .failure(.parseFailed)
+                }
+            }
+            var other = SearchReducer.State()
+            other.filterOverride = filter
+            let second = Store(initialState: other) { SearchReducer() } withDependencies: {
+                $0.gallerySearchClient.fetch = { _, _, _ in .failure(.networkingFailed) }
+            }
+            let request = first.send(paging ? .fetchMoreGalleries : .fetchGalleries("First"))
+            await fulfillment(of: [started], timeout: 2)
+            await second.send(.fetchGalleries("Second")).finish()
+            await second.send(.teardown).finish()
+            release.finish()
+            await request.finish()
+            XCTAssertEqual(paging ? first.footerLoadingState : first.loadingState, .failed(.parseFailed))
+        }
+    }
+
+    @MainActor func testSameWindowReplacementCancelsOnlySupersededSearch() async {
+        let started = expectation(description: "Initial search started")
+        let (pending, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        var initial = SearchReducer.State()
+        initial.filterOverride = sample
+        let store = Store(initialState: initial) { SearchReducer() } withDependencies: {
+            $0.gallerySearchClient.fetch = { keyword, _, _ in
+                guard keyword == "First" else { return .failure(.networkingFailed) }
+                started.fulfill()
+                for await _ in pending { break }
+                XCTAssertTrue(Task.isCancelled)
+                return .failure(.parseFailed)
+            }
+        }
+        let request = store.send(.fetchGalleries("First"))
+        await fulfillment(of: [started], timeout: 2)
+        await store.send(.fetchGalleries("Second")).finish()
+        release.finish()
+        await request.finish()
+        XCTAssertEqual(store.lastKeyword, "Second")
+        XCTAssertEqual(store.loadingState, .failed(.networkingFailed))
     }
 
     @MainActor func testPopularRefinesOnDeviceAndOmitsSiteOptions() {

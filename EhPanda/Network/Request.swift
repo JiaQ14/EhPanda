@@ -12,6 +12,7 @@ protocol Request {
     associatedtype Response
 
     var publisher: AnyPublisher<Response, AppError> { get }
+    func response() async -> Result<Response, AppError>
 }
 extension Request {
     func response() async -> Result<Response, AppError> {
@@ -155,7 +156,24 @@ struct TagTranslatorRequest: Request {
 }
 
 // MARK: Fetch ListItems
-struct SearchGalleriesRequest: Request {
+protocol GalleryListRequest: Request {}
+
+extension GalleryListRequest {
+    // Cancelling a superseded read should stop its subscription and retries.
+    // Mutations like favorites and ratings keep their existing completion semantics.
+    func response() async -> Result<Response, AppError> {
+        guard !Task.isCancelled else { return .failure(.unknown) }
+        do {
+            var iterator = publisher.first().values.makeAsyncIterator()
+            guard let value = try await iterator.next(), !Task.isCancelled else { return .failure(.unknown) }
+            return .success(value)
+        } catch {
+            return .failure(error as? AppError ?? .unknown)
+        }
+    }
+}
+
+struct SearchGalleriesRequest: GalleryListRequest {
     let keyword: String
     let filter: Filter
 
@@ -171,7 +189,7 @@ struct SearchGalleriesRequest: Request {
     }
 }
 
-struct MoreSearchGalleriesRequest: Request {
+struct MoreSearchGalleriesRequest: GalleryListRequest {
     let keyword: String
     let filter: Filter
     let lastID: String
@@ -188,7 +206,7 @@ struct MoreSearchGalleriesRequest: Request {
     }
 }
 
-struct FrontpageGalleriesRequest: Request {
+struct FrontpageGalleriesRequest: GalleryListRequest {
     let filter: Filter
 
     var publisher: AnyPublisher<(PageNumber, [Gallery]), AppError> {
@@ -201,7 +219,7 @@ struct FrontpageGalleriesRequest: Request {
     }
 }
 
-struct MoreFrontpageGalleriesRequest: Request {
+struct MoreFrontpageGalleriesRequest: GalleryListRequest {
     let filter: Filter
     let lastID: String
 
@@ -215,7 +233,7 @@ struct MoreFrontpageGalleriesRequest: Request {
     }
 }
 
-struct PopularGalleriesRequest: Request {
+struct PopularGalleriesRequest: GalleryListRequest {
     let filter: Filter
 
     var publisher: AnyPublisher<[Gallery], AppError> {
@@ -228,7 +246,7 @@ struct PopularGalleriesRequest: Request {
     }
 }
 
-struct WatchedGalleriesRequest: Request {
+struct WatchedGalleriesRequest: GalleryListRequest {
     let filter: Filter
     let keyword: String
 
@@ -258,7 +276,7 @@ struct WatchedGalleriesRequest: Request {
     }
 }
 
-struct MoreWatchedGalleriesRequest: Request {
+struct MoreWatchedGalleriesRequest: GalleryListRequest {
     let filter: Filter
     let lastID: String
     let keyword: String
@@ -272,7 +290,7 @@ struct MoreWatchedGalleriesRequest: Request {
     }
 }
 
-struct FavoritesGalleriesRequest: Request {
+struct FavoritesGalleriesRequest: GalleryListRequest {
     let favIndex: Int
     let keyword: String
     var sortOrder: FavoritesSortOrder?
@@ -295,7 +313,7 @@ struct FavoritesGalleriesRequest: Request {
     }
 }
 
-struct MoreFavoritesGalleriesRequest: Request {
+struct MoreFavoritesGalleriesRequest: GalleryListRequest {
     let favIndex: Int
     let lastID: String
     var lastTimestamp: String
@@ -321,7 +339,7 @@ struct MoreFavoritesGalleriesRequest: Request {
     }
 }
 
-struct ToplistsGalleriesRequest: Request {
+struct ToplistsGalleriesRequest: GalleryListRequest {
     let catIndex: Int
     var pageNum: Int?
 
@@ -337,7 +355,7 @@ struct ToplistsGalleriesRequest: Request {
     }
 }
 
-struct MoreToplistsGalleriesRequest: Request {
+struct MoreToplistsGalleriesRequest: GalleryListRequest {
     let catIndex: Int
     let pageNum: Int
 

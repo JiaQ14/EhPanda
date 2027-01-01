@@ -4,6 +4,7 @@
 //
 
 import UIKit
+import Combine
 import SwiftUI
 import XCTest
 import ComposableArchitecture
@@ -4122,6 +4123,31 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
         }
         XCTAssertEqual(received, [2])
         XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/image/200" }.count, 1)
+    }
+
+    func testCancelledListStopsInFlightURLSessionTask() async throws {
+        struct SlowList: GalleryListRequest {
+            let publisher: AnyPublisher<Data, AppError>
+        }
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        let url = try XCTUnwrap(URL(string: "https://gallery.invalid/image/200"))
+        let request = SlowList(publisher: worker.session.dataTaskPublisher(for: url)
+            .retry(3).map(\.data).mapError { _ in AppError.networkingFailed }.eraseToAnyPublisher())
+        let task = Task { await request.response() }
+        for _ in 0..<100 where !GalleryDownloadProtocol.hasSlowPage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(GalleryDownloadProtocol.hasSlowPage)
+        task.cancel()
+        for _ in 0..<100 where GalleryDownloadProtocol.hasSlowPage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(GalleryDownloadProtocol.hasSlowPage)
+        GalleryDownloadProtocol.releaseSlowPage()
+        let result = await task.value
+        if case .success = result { XCTFail("Cancelled request returned a page") }
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/image/200"])
     }
 
     func testReaderCancellationStopsOutstandingPageRequests() async throws {

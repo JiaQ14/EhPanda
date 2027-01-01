@@ -62,6 +62,7 @@ struct DetailSearchReducer {
     }
 
     @Dependency(\.databaseClient) private var databaseClient
+    @Dependency(\.gallerySearchClient) private var gallerySearchClient
     @Dependency(\.hapticsClient) private var hapticsClient
 
     var body: some Reducer<State, Action> {
@@ -135,7 +136,7 @@ struct DetailSearchReducer {
                     },
                     .cancel(id: cancelID(.fetchMoreGalleries, state: state)),
                     .run { [lastKeyword = state.lastKeyword, revision = state.requestRevision] send in
-                        let response = await SearchGalleriesRequest(keyword: lastKeyword, filter: filter).response()
+                        let response = await gallerySearchClient.fetch(lastKeyword, filter, nil)
                         await send(.fetchGalleriesDone(response, revision: revision))
                     }
                     .cancellable(id: cancelID(.fetchGalleries, state: state), cancelInFlight: true)
@@ -170,10 +171,7 @@ struct DetailSearchReducer {
                 state.footerLoadingState = .loading
                 let filter = state.committedFilter
                 return .run { [lastKeyword = state.lastKeyword, revision = state.requestRevision] send in
-                    let response = await MoreSearchGalleriesRequest(
-                        keyword: lastKeyword, filter: filter, lastID: lastID
-                    )
-                    .response()
+                    let response = await gallerySearchClient.fetch(lastKeyword, filter, lastID)
                     await send(.fetchMoreGalleriesDone(response, revision: revision))
                 }
                 .cancellable(id: cancelID(.fetchMoreGalleries, state: state))

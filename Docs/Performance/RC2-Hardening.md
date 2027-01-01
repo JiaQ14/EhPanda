@@ -68,6 +68,14 @@
 - 收益和代价：保留修正过的搜索词，省去单独构造 ID 集合，取消的任务不再遍历已取回的书库。多保存一份仅在当前视图存活的结果值（数组写时复制），不持久化。相同内容的结果视为同一批；未模拟真实漫画详情、跨窗口拖拽或正在下载时替换封面。
 - 验证：`WaterfallLayoutTests/testVisualSearchEditedQuerySurvivesReturnButNotReplacement` 断言编辑后返回仍是 Corrected、新批次改为 Replacement、无额外提交。iPad 27 冷启动首轮在窗口就绪前取 scene 失败，启动完成后重跑通过；两处测试共用有上限的前台窗口等待。最终 iPad mini 27 / 26.5（01:55:53 / 01:56:45）各 3/3 通过；iPhone 27 / 26.5（01:58:46 / 01:57:26）连同 AppIntentsTests 及单标签、多标签、清空后提交各 64 通过、0 失败、1 Vision 跳过。
 
+## 10 · 搜索取消传到实际订阅，02:15
+
+- 复核：给普通搜索和详情搜索共用一个可注入的 GallerySearchClient，生产走原有请求，测试用受控请求。两个独立 Store 并发搜索、翻页、关闭另一窗口均未互相取消；本地 TCA 的 Store.init 会为每个根追加 NavigationID。相同窗口的新查询能取消旧 Effect。因此保留原 CancelID，不额外引入一套窗口编号。此处是双 Store 测试，不是两台设备联网搜索。
+- 复现：旧版 `Request.response()` 的手写 continuation 不监听 Swift 任务取消。02:08:20，受控 Publisher 已订阅后取消任务，等待一秒上游仍未收到 cancel；随后发送的测试值 42 仍成为成功结果，两条断言均失败。TCA 能拦住已取消的回调，但不能替这个桥接层停止下载和重试。
+- 改动：仅为搜索、首页、热门、关注、收藏列表、排行榜及对应分页共 11 个只读请求采用 Combine 的 `first().values` 异步迭代器，让取消传播到订阅，已取消的任务不新建订阅。保留原首值、空完成和 AppError 语义，正常请求仍按原规则重试；写操作、下载和详情等其他请求不变。
+- 验证：iPhone 27 Release 02:13:28，Beta5Tests、SearchQueryEditingTests、FavoritesSearchTests、搜索翻页、三项键盘提交和三项 URLSession/阅读器测试共 42/42。七项新用例不重启进程各重复 10 次，70/70（02:14:37）。iPad mini 26.5 同组去除三项键盘与一项翻页 38/38（02:15:02）。专用临时 URLSession 的 URLProtocol 拦截全部请求，确认收到 stopLoading，重试上限为 3 时仍只启动 1 次；取消后无需等模拟服务器回包。未访问真实站点。
+- 代价与边界：只读列表多一层协议分派和轻量依赖；取消不能撤回服务端已经收到的请求，也不能中断已运行的同步 HTML 解析。未用模拟器数据推算真实流量或耗电。
+
 ## 本机复查
 
 使用同一份模拟器构建缓存，串行执行；替换测试选择器可复用。iPad mini 27 专用模拟器 `AD6558D7-8434-4455-B574-9F04863B279C`，iPhone 26.5 `45BDADF1-17C5-4F1F-A0EA-0F6935054E38`，iPad mini 26.5 `FF9C2A58-0CF6-496B-AC51-C1C3F1594EC0`。
@@ -78,6 +86,6 @@ xcodebuild -project EhPanda.xcodeproj -scheme EhPanda -configuration Release -de
 
 ## 待核对
 
-1. 转入搜索：`SearchReducer` 只有静态 CancelID，检查 TCA 在两个窗口同时查询、翻页和关闭其中一个时是否互相取消（对照 QuickSearchReducer 的 ReducerCancellationID）。检查关闭重进时旧响应版本号复用、SearchRootReducer 的清理与立即提交、历史记录刷新。测试须拦截请求，不访问站点。
+1. 搜索：`SearchRootReducer` 关闭后立即提交、旧响应版本复用与历史刷新；`SearchReducer` 和 `DetailSearchReducer` 同一条件下刷新时会先 resetPagination，若失败是否丢失已有翻页能力？对照收藏页现有回归。用 GallerySearchClient 注入失败和延迟，避免联网。再检查其他列表取消和阅读器请求。
 2. 回看近期修复：搜索和导航、阅读器生命周期、下载队列、书库刷新和 iPad 紧凑布局。以可复现问题为准。
 3. 最终多模块回归、差异审查和明确仍需真机验证的范围。
