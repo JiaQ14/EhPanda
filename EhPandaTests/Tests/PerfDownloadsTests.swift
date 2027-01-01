@@ -1021,6 +1021,91 @@ final class PerfDownloadsTests: XCTestCase {
         try await checkReaderReplacement(refreshFirst: false)
     }
 
+    func testReaderFailureAfterInPlaceWriteKeepsNewBytes() async throws {
+        try await checkReaderEdit(.overwrite)
+    }
+
+    func testReaderFailureAfterQueuedBookEditKeepsNewBytes() async throws {
+        try await checkReaderEdit(.queued)
+    }
+
+    func testReaderFailureAfterDirectoryTimestampRestoredKeepsNewBytes() async throws {
+        try await checkReaderEdit(.restored)
+    }
+
+    func testReaderFailureAfterPageBecomesDirectoryKeepsContents() async throws {
+        try await checkReaderEdit(.directory)
+    }
+
+    private enum ReaderEdit { case overwrite, queued, restored, directory }
+
+    private func checkReaderEdit(_ edit: ReaderEdit) async throws {
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let names = [1: "1.jpg", 2: "2.jpg"]
+        try writeFiles(Array(names.values), in: folder)
+        var item = makeItem(pageCount: edit == .queued ? 3 : 2, files: names)
+        item.folderName = folder.lastPathComponent
+        item.directoryIdentifier = UUID()
+        item.pageIdentifiers = names.mapValues { _ in UUID() }
+        item.coverFileName = "1.jpg"
+        try manifestData(item).write(to: folder.appendingPathComponent(GalleryCacheItem.manifestFileName))
+        _ = await manager.refresh(manual: true)
+        if edit == .queued {
+            // Preparing the operation without activating it must never start a download.
+            let options = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
+            let queued = await manager.resume(gid: item.id, options: options)
+            XCTAssertNotNil(queued)
+        }
+        let before = await manager.localImageSnapshot(gid: item.id)
+        let directoryID = try XCTUnwrap(before.directoryIdentifier)
+        let pageID = try XCTUnwrap(before.pageIdentifiers[2])
+        let page = try XCTUnwrap(before.urls[2])
+        let stamp = try XCTUnwrap(GalleryCacheDirectoryFingerprint.capture(at: folder))
+        let date = try XCTUnwrap(files.attributesOfItem(atPath: page.path)[.modificationDate] as? Date)
+        let data = Data([9])
+        switch edit {
+        case .directory:
+            try files.removeItem(at: page)
+            try files.createDirectory(at: page, withIntermediateDirectories: false)
+            try data.write(to: page.appendingPathComponent("keep"))
+        case .overwrite, .queued:
+            let handle = try FileHandle(forWritingTo: page)
+            try handle.write(contentsOf: data)
+            try handle.close()
+            try files.setAttributes([.modificationDate: date], ofItemAtPath: page.path)
+            XCTAssertEqual(GalleryCacheDirectoryFingerprint.capture(at: folder), stamp)
+        case .restored:
+            try data.write(to: page, options: .atomic)
+            try files.setAttributes([.modificationDate: date], ofItemAtPath: page.path)
+            try files.setAttributes([.modificationDate: XCTUnwrap(stamp.modificationDate)], ofItemAtPath: folder.path)
+        }
+        await manager.invalidatePage(gid: item.id, index: 2, directoryIdentifier: directoryID, pageIdentifier: pageID)
+        if edit == .queued { _ = await manager.pause(gid: item.id) }
+        let after = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertEqual(after.pageIdentifiers[1], before.pageIdentifiers[1])
+        if edit == .directory {
+            XCTAssertEqual(try Data(contentsOf: page.appendingPathComponent("keep")), data)
+            XCTAssertNil(after.urls[2])
+        } else {
+            XCTAssertEqual(try? Data(contentsOf: page), data)
+            XCTAssertEqual(after.urls[2], page)
+            XCTAssertNotEqual(after.pageIdentifiers[2], pageID)
+            let currentID = try XCTUnwrap(after.pageIdentifiers[2])
+            await manager.invalidatePage(gid: item.id, index: 2, directoryIdentifier: directoryID,
+                                         pageIdentifier: currentID)
+            XCTAssertFalse(files.fileExists(atPath: page.path), "The current failure must still allow repair")
+        }
+        try files.removeItem(at: folder)
+        _ = await manager.refresh(manual: true)
+    }
+
     private func checkReaderReplacement(refreshFirst: Bool) async throws {
         let manager = GalleryCacheManager.shared
         let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())

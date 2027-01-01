@@ -1410,6 +1410,8 @@ actor GalleryCacheManager {
     private var managedDirectoriesByGID = [String: [URL: ManagedCacheDirectory]]()
     private var needsRefresh = false
     private var deferredManualGIDs = Set<String>()
+    // A queued book may checkpoint its manifest before the next reconciliation.
+    private var editedPageIDs = [String: Set<UUID>]()
     private var continuations = [UUID: AsyncStream<[GalleryCacheItem]>.Continuation]()
     private var itemContinuations = [String: [UUID: AsyncStream<GalleryCacheItem?>.Continuation]]()
     private var directoryPresenter: GalleryCacheDirectoryPresenter?
@@ -1576,6 +1578,7 @@ actor GalleryCacheManager {
         guard manual || busy.isEmpty else { return false }
         guard reconcileLibrary(preserving: busy) else { return false }
         deferredManualGIDs.formIntersection(busy)
+        if !editedPageIDs.isEmpty { editedPageIDs = editedPageIDs.filter { busy.contains($0.key) } }
         publish()
         return true
     }
@@ -1765,14 +1768,33 @@ actor GalleryCacheManager {
         // Never apply an old failure to a different directory entry or manifest.
         guard let directoryURL = try? verifiedDirectoryURL(gid: gid),
               let fingerprint = indexedDirectories[item.folderName]?.fingerprint,
-              GalleryCacheDirectoryFingerprint.capture(at: directoryURL) == fingerprint,
               let fileURL = item.managedPageURL(index, in: directoryURL),
               fileURL.deletingLastPathComponent() == directoryURL else {
             _ = refresh(manual: true)
             return
         }
-        // A replacement directory must never be removed recursively.
-        guard unlink(fileURL.path) == 0 || errno == ENOENT else { return }
+        guard editedPageIDs[gid]?.contains(pageIdentifier) != true else { return }
+        let directoryChanged = GalleryCacheDirectoryFingerprint.capture(at: directoryURL) != fingerprint
+        // Editing a file in place need not change the directory or the file's mtime.
+        // Pin the parent for both checks and deletion, and never traverse a replacement link.
+        let descriptor = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return }
+        defer { close(descriptor) }
+        let name = fileURL.lastPathComponent
+        var info = stat()
+        if fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+            guard info.st_mode & S_IFMT == S_IFREG, !directoryChanged,
+                  let date = fingerprint.modificationDate, !Self.changed(info, after: date) else {
+                editedPageIDs[gid, default: []].insert(pageIdentifier)
+                deferredManualGIDs.insert(gid)
+                _ = refresh(manual: true)
+                return
+            }
+            guard unlinkat(descriptor, name, 0) == 0 || errno == ENOENT else { return }
+        } else if errno != ENOENT || directoryChanged {
+            _ = refresh(manual: true)
+            return
+        }
         item.pageFiles.removeValue(forKey: index)
         item.pageIdentifiers?.removeValue(forKey: index)
         localImageURLsByGID[gid]?.removeValue(forKey: index)
@@ -2132,6 +2154,11 @@ actor GalleryCacheManager {
         return true
     }
 
+    private static func changed(_ info: stat, after date: Date) -> Bool {
+        let changed = info.st_ctimespec
+        return Double(changed.tv_sec) + Double(changed.tv_nsec) / 1_000_000_000 > date.timeIntervalSince1970
+    }
+
     private func reconciledItem(from directoryURL: URL) -> GalleryCacheItem? {
         let decodedItem: GalleryCacheItem
         let importedFromJHenTai: Bool
@@ -2185,15 +2212,15 @@ actor GalleryCacheManager {
         }
         let previous = indexedDirectories[item.folderName]
         let previousDate = previous?.fingerprint.modificationDate
+        let edits = editedPageIDs[item.id]
         let bytes = byteCount(of: item) { index, info in
             // Files can atomically replace a page while preserving its name,
             // size and mtime. Reuse the existing stat and compare change time.
-            guard let previous, let previousDate,
+            guard let previous, let pageID = pageIdentifiers[index],
                   previous.item.directoryIdentifier == item.directoryIdentifier,
-                  previous.item.pageIdentifiers?[index] == pageIdentifiers[index] else { return }
-            let changed = info.st_ctimespec
-            let timestamp = Double(changed.tv_sec) + Double(changed.tv_nsec) / 1_000_000_000
-            if timestamp > previousDate.timeIntervalSince1970
+                  previous.item.pageIdentifiers?[index] == pageID else { return }
+            if edits?.contains(pageID) == true
+                || previousDate.map({ Self.changed(info, after: $0) }) == true
                 || previous.item.pageFiles[index] != item.pageFiles[index] {
                 pageIdentifiers[index] = UUID()
             }
