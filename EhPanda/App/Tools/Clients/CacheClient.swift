@@ -1761,12 +1761,18 @@ actor GalleryCacheManager {
               item.pageFiles[index] != nil
         else { return }
 
-        if let directoryURL = try? verifiedDirectoryURL(gid: gid),
-           let fileURL = item.managedPageURL(index, in: directoryURL),
-           fileURL.deletingLastPathComponent() == directoryURL
-        {
-            try? FileManager.default.removeItem(at: fileURL)
+        // A reader can fail before the debounced Files notification arrives.
+        // Never apply an old failure to a different directory entry or manifest.
+        guard let directoryURL = try? verifiedDirectoryURL(gid: gid),
+              let fingerprint = indexedDirectories[item.folderName]?.fingerprint,
+              GalleryCacheDirectoryFingerprint.capture(at: directoryURL) == fingerprint,
+              let fileURL = item.managedPageURL(index, in: directoryURL),
+              fileURL.deletingLastPathComponent() == directoryURL else {
+            _ = refresh(manual: true)
+            return
         }
+        // A replacement directory must never be removed recursively.
+        guard unlink(fileURL.path) == 0 || errno == ENOENT else { return }
         item.pageFiles.removeValue(forKey: index)
         item.pageIdentifiers?.removeValue(forKey: index)
         localImageURLsByGID[gid]?.removeValue(forKey: index)
@@ -2156,12 +2162,11 @@ actor GalleryCacheManager {
             (1...item.pageCount).contains($0.key) && item.pageFiles[$0.key] == nil
         }
         var pageIdentifiers = item.pageIdentifiers?.filter {
-            item.pageFiles[$0.key] != nil
+            item.pageFiles[$0.key] == decodedItem.pageFiles[$0.key]
         } ?? [:]
         for index in item.pageFiles.keys where pageIdentifiers[index] == nil {
             pageIdentifiers[index] = UUID()
         }
-        item.pageIdentifiers = pageIdentifiers
         item.remoteImageURLs = item.remoteImageURLs.filter {
             item.pageFiles[$0.key] == nil
         }
@@ -2178,7 +2183,23 @@ actor GalleryCacheManager {
         if item.coverFileName == nil {
             item.coverFileName = item.pageFiles.min(by: { $0.key < $1.key })?.value
         }
-        item.byteCount = byteCount(of: item)
+        let previous = indexedDirectories[item.folderName]
+        let previousDate = previous?.fingerprint.modificationDate
+        let bytes = byteCount(of: item) { index, info in
+            // Files can atomically replace a page while preserving its name,
+            // size and mtime. Reuse the existing stat and compare change time.
+            guard let previous, let previousDate,
+                  previous.item.directoryIdentifier == item.directoryIdentifier,
+                  previous.item.pageIdentifiers?[index] == pageIdentifiers[index] else { return }
+            let changed = info.st_ctimespec
+            let timestamp = Double(changed.tv_sec) + Double(changed.tv_nsec) / 1_000_000_000
+            if timestamp > previousDate.timeIntervalSince1970
+                || previous.item.pageFiles[index] != item.pageFiles[index] {
+                pageIdentifiers[index] = UUID()
+            }
+        }
+        item.pageIdentifiers = pageIdentifiers
+        item.byteCount = bytes
         if item.hasAllPages {
             item.status = .completed
             item.errorDescription = nil
@@ -3264,12 +3285,13 @@ actor GalleryCacheManager {
         return pageFiles
     }
 
-    private func byteCount(of item: GalleryCacheItem) -> Int64 {
+    private func byteCount(of item: GalleryCacheItem, inspect: (Int, stat) -> Void = { _, _ in }) -> Int64 {
         guard let directory = item.directoryURL else { return 0 }
         var seen = Set<String>()
         var count: Int64 = 0
-        item.forEachLocalPage(in: directory) { _, name, size in
-            if seen.insert(name).inserted { count += size }
+        item.forEachLocalPage(in: directory) { index, name, info in
+            if seen.insert(name).inserted { count += info.st_size }
+            inspect(index, info)
         }
         if let name = item.coverFileName, !seen.contains(name), let cover = item.coverFileURL {
             count += Int64((try? cover.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)

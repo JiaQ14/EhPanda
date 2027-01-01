@@ -1013,6 +1013,74 @@ final class PerfDownloadsTests: XCTestCase {
         _ = await manager.refresh(manual: true)
     }
 
+    func testReconciledReplacementRejectsStaleReaderFailure() async throws {
+        try await checkReaderReplacement(refreshFirst: true)
+    }
+
+    func testReaderFailureDoesNotDeleteReplacementBeforeRefresh() async throws {
+        try await checkReaderReplacement(refreshFirst: false)
+    }
+
+    private func checkReaderReplacement(refreshFirst: Bool) async throws {
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        let folder = root.appendingPathComponent("Perf-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let names = [1: "1.jpg", 2: "2.jpg", 3: "3.jpg"]
+        try writeFiles(Array(names.values), in: folder)
+        var item = makeItem(pageCount: 3, files: names)
+        item.folderName = folder.lastPathComponent
+        item.directoryIdentifier = UUID()
+        item.pageIdentifiers = names.mapValues { _ in UUID() }
+        item.coverFileName = "1.jpg"
+        let manifest = folder.appendingPathComponent(GalleryCacheItem.manifestFileName)
+        try manifestData(item).write(to: manifest)
+        _ = await manager.refresh(manual: true)
+        let before = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertEqual(before.pageIdentifiers, item.pageIdentifiers)
+        let directoryID = try XCTUnwrap(before.directoryIdentifier)
+        let oldID = try XCTUnwrap(before.pageIdentifiers[2])
+        let page = try XCTUnwrap(before.urls[2])
+        let date = try XCTUnwrap(files.attributesOfItem(atPath: page.path)[.modificationDate] as? Date)
+        try Data([2]).write(to: page, options: .atomic)
+        try files.setAttributes([.modificationDate: date], ofItemAtPath: page.path)
+        try files.removeItem(at: try XCTUnwrap(before.urls[3]))
+        try writeFiles(["003.png"], in: folder)
+        if refreshFirst {
+            _ = await manager.refresh(manual: true)
+            let changed = await manager.localImageSnapshot(gid: item.id)
+            XCTAssertNotEqual(changed.pageIdentifiers[2], oldID)
+            XCTAssertNotEqual(changed.pageIdentifiers[3], before.pageIdentifiers[3])
+        }
+        for index in [2, 3] {
+            await manager.invalidatePage(gid: item.id, index: index, directoryIdentifier: directoryID,
+                                         pageIdentifier: try XCTUnwrap(before.pageIdentifiers[index]))
+        }
+        XCTAssertEqual(try? Data(contentsOf: page), Data([2]))
+        XCTAssertTrue(files.fileExists(atPath: folder.appendingPathComponent("003.png").path))
+        _ = await manager.refresh(manual: true)
+        let after = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertEqual(after.directoryIdentifier, directoryID)
+        XCTAssertEqual(after.pageIdentifiers[1], before.pageIdentifiers[1])
+        XCTAssertEqual(after.urls[2], page)
+        XCTAssertNotEqual(after.pageIdentifiers[2], oldID)
+        XCTAssertEqual(after.urls[3]?.lastPathComponent, "003.png")
+        XCTAssertNotEqual(after.pageIdentifiers[3], before.pageIdentifiers[3])
+        let saved = try XCTUnwrap(manager.decodedCacheItem(from: folder))
+        XCTAssertEqual(saved.pageIdentifiers, after.pageIdentifiers)
+        XCTAssertEqual(saved.status, .completed)
+        XCTAssertEqual(saved.byteCount, 3)
+        _ = await manager.refresh(manual: true)
+        let stable = await manager.localImageSnapshot(gid: item.id)
+        XCTAssertEqual(stable, after)
+        try files.removeItem(at: folder)
+        _ = await manager.refresh(manual: true)
+    }
+
     func testReusedIndexPreservesRepairsAndRejectsReplacedDirectoryLink() async throws {
         let manager = GalleryCacheManager.shared
         let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())

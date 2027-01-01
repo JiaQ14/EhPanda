@@ -202,7 +202,7 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
 
     // Pin the parent once. A single filename and AT_SYMLINK_NOFOLLOW keep each
     // lookup inside this directory, including when a page was replaced by a link.
-    func forEachLocalPage(in directory: URL, _ visit: (Int, String, Int64) -> Void) {
+    func forEachLocalPage(in directory: URL, _ visit: (Int, String, stat) -> Void) {
         guard Self.isValidPageCount(pageCount), !pageFiles.isEmpty, directory.isFileURL else { return }
         // URL.path omits the directory URL's trailing slash; a slash would
         // cause open() to traverse a symlink before checking O_NOFOLLOW.
@@ -214,7 +214,7 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
             guard (1...pageCount).contains(index), Self.isFileComponent(name),
                   fstatat(descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
                   info.st_mode & S_IFMT == S_IFREG else { continue }
-            visit(index, name, info.st_size)
+            visit(index, name, info)
         }
     }
 
