@@ -11,15 +11,16 @@ final class PerfLibraryTests: XCTestCase {
 
     private func book(
         _ id: String, added: Int, title: String = "Volume 2", japanese: String? = nil,
-        pages: Int = 4, bytes: Int64 = 400, galleryTitle: String? = nil
+        pages: Int = 4, bytes: Int64 = 400, galleryTitle: String? = nil,
+        tags: [GalleryTag] = [], language: Language = .japanese
     ) -> GalleryCacheItem {
         let gallery = Gallery(
-            gid: id, token: "test", title: galleryTitle ?? title, rating: 0, tags: [], category: .manga, uploader: nil,
+            gid: id, token: "test", title: galleryTitle ?? title, rating: 0, tags: tags, category: .manga, uploader: nil,
             pageCount: pages, postedDate: .distantPast, coverURL: nil, galleryURL: nil
         )
         let detail = GalleryDetail(
             gid: id, title: title, jpnTitle: japanese, isFavorited: false, visibility: .yes,
-            rating: 0, userRating: 0, ratingCount: 0, category: .manga, language: .japanese,
+            rating: 0, userRating: 0, ratingCount: 0, category: .manga, language: language,
             uploader: "", postedDate: .distantPast, coverURL: nil, favoritedCount: 0,
             pageCount: pages, sizeCount: 1, sizeType: "MB", torrentCount: 0
         )
@@ -115,6 +116,72 @@ final class PerfLibraryTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testLibraryIndexRebuildsReplacedBooksWithUnchangedDates() {
+        let old = book("1", added: 10, tags: [tags("artist", ["First"])])
+        let new = book("1", added: 10, tags: [tags("artist", ["Second"])])
+        let translated = book("1", added: 10, tags: [tags("artist", ["Second"])], language: .english)
+        var moved = translated
+        moved.directoryIdentifier = UUID()
+        let unchanged = book("2", added: 11)
+        var task = book("3", added: 12)
+        task.status = .downloading
+        var index = LibraryIndex()
+        var indexed = LibraryIndex.versions(for: [old, unchanged])
+        index.update([old, unchanged], changed: ["1", "2"], fetched: [:])
+        for replacement in [new, translated, moved] {
+            let books = [replacement, unchanged, task]
+            let versions = LibraryIndex.versions(for: books)
+            let changed = Set(versions.keys.filter { indexed[$0] != versions[$0] })
+            XCTAssertEqual(changed, ["1"])
+            index.update(books, changed: changed, fetched: [:])
+            for kind in [LibraryGrouping.artist, .language, .tag] {
+                XCTAssertEqual(index.members(kind), kind.buckets(books).mapValues { Set($0.map(\.id)) })
+            }
+            indexed = versions
+        }
+        task.updatedDate = date(13)
+        XCTAssertEqual(indexed, LibraryIndex.versions(for: [task, unchanged, moved]))
+        var missing = moved
+        missing.pageFiles[1] = nil
+        index.update([missing, unchanged, task], changed: [], fetched: [:])
+        XCTAssertNil(index.members(.artist)["Second"])
+        XCTAssertNil(index.members(.language)[Language.english.value])
+    }
+
+    func testLibraryLoadsDetailTagsOnlyWhenFilteringNeedsThem() {
+        XCTAssertFalse(LibraryFilter().needsTagIndex(searchText: "Volume 12"))
+        XCTAssertTrue(LibraryFilter().needsTagIndex(searchText: "Volume -a:artist$"))
+        XCTAssertTrue(LibraryFilter().needsTagIndex(searchText: "exact$"))
+        for kind in LibraryGrouping.allCases {
+            let filter = LibraryFilter(facet: .init(kind: kind, value: "Sample"))
+            XCTAssertEqual(filter.needsTagIndex(searchText: ""), kind == .artist || kind == .tag)
+            XCTAssertTrue(filter.needsTagIndex(searchText: "l:chinese$"))
+        }
+        for field in SmartGroup.Field.allCases {
+            let smart = SmartGroup(rules: [.init(field: .status), .init(field: field)])
+            let filter = LibraryFilter(smart: smart)
+            XCTAssertEqual(filter.needsTagIndex(searchText: ""), field == .artist || field == .tag)
+            XCTAssertTrue(filter.needsTagIndex(searchText: "-l:english$"))
+        }
+    }
+
+    func testLibraryVersionProjectionCost() {
+        let metadata = tags("artist", ["First", "Second"])
+        var books = (1...2048).map { book(String($0), added: $0, tags: [metadata]) }
+        books[0].status = .downloading
+        let reference = LibraryIndex.versions(for: books)
+        XCTAssertEqual(reference.count, 2047)
+        var samples = [Double]()
+        for pass in 0..<6 {
+            let start = CACurrentMediaTime()
+            let same = LibraryIndex.versions(for: books) == reference
+            let duration = (CACurrentMediaTime() - start) * 1_000
+            if pass > 0 { samples.append(duration) }
+            XCTAssertTrue(same)
+        }
+        print("LibraryVersions medianMS=\(samples.sorted()[2]) samples=\(samples)")
     }
 
     func testLibraryFacetSelectionCost() {

@@ -35,11 +35,12 @@ struct CacheView: View {
     @State private var queue = [ReaderEntry]()
     @AppStorage("library.groupsView") private var showGroups = false
     @State private var index = LibraryIndex()
-    @State private var indexed = [String: Date]()
+    @State private var indexed = [String: LibraryIndex.Version]()
+    @State private var invalidatedTags = Set<String>()
     @State private var tagRevision = 0
 
     private struct IndexRequest: Equatable {
-        let versions: [String: Date]
+        let versions: [String: LibraryIndex.Version]
         let revision: Int
     }
     @State private var groupSearch = ""
@@ -205,6 +206,7 @@ struct CacheView: View {
 
     private var navigationContent: some View {
         let items = showGroups ? [] : orderedItems
+        let request = indexRequest
         // In a compact iPad window the system uses the top safe area to settle
         // the large title. Keep the pinned filters out of that calculation.
         let compactShelf = DeviceUtil.isPad && sizeClass == .compact && embedsInNavigationStack && !items.isEmpty
@@ -213,10 +215,12 @@ struct CacheView: View {
         .background(Color(uiColor: .systemBackground))
         .onReceive(NotificationCenter.default.publisher(for: DatabaseClient.galleryTagsChanged)) { note in
             guard let id = note.object as? String, store.completedIDs.contains(id) else { return }
-            indexed[id] = nil
+            invalidatedTags.insert(id)
             tagRevision &+= 1
         }
-        .task(id: IndexRequest(versions: indexVersions, revision: tagRevision)) { await refreshIndex() }
+        .task(id: request) {
+            if let request { await refreshIndex(request) }
+        }
         .navigationDestination(isPresented: $showBookmarks) {
             BookmarkShelf(items: store.items, setting: $setting, blurRadius: blurRadius)
         }
@@ -272,35 +276,41 @@ struct CacheView: View {
         }
     }
 
-    private var indexVersions: [String: Date] {
-        guard showGroups || filter.smart != nil || filter.facet != nil ||
-                GalleryLocalSearchMatcher(store.searchText).terms.contains(where: \.isTag) else { return indexed }
-        return Dictionary(uniqueKeysWithValues: store.items.filter(\.isLibraryBook).map { ($0.id, $0.updatedDate) })
+    private var indexRequest: IndexRequest? {
+        guard showGroups || filter.needsTagIndex(searchText: store.searchText) else { return nil }
+        // Gallery equality is identity-only. Observe even an otherwise equal library replacement.
+        let _ = store.shelfRevision
+        return IndexRequest(versions: LibraryIndex.versions(for: store.items), revision: tagRevision)
     }
 
-    private func refreshIndex() async {
-        let versions = indexVersions
-        guard versions != indexed else { return }
-        let changed = Set(versions.keys.filter { indexed[$0] != versions[$0] })
+    private func refreshIndex(_ request: IndexRequest) async {
+        let versions = request.versions
+        guard !Task.isCancelled, request.revision == tagRevision,
+              !invalidatedTags.isEmpty || versions != indexed else { return }
+        let invalidated = invalidatedTags
+        let previousVersions = indexed
+        let changed = Set(versions.keys.filter { invalidated.contains($0) || previousVersions[$0] != versions[$0] })
+        let books = store.items
         var fetched = [String: [GalleryTag]]()
         let ids = Array(changed)
         for start in stride(from: 0, to: ids.count, by: 64) {
             await Task.yield()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, request.revision == tagRevision else { return }
             let batch = Set(ids[start..<min(ids.count, start + 64)])
             fetched.merge(DatabaseClient.live.libraryTags(for: batch)) { _, new in new }
         }
-        guard !Task.isCancelled else { return }
-        let books = store.items.filter(\.isLibraryBook)
+        guard !Task.isCancelled, request.revision == tagRevision else { return }
         let previous = index
         let updated = await Task.detached(priority: .utility) {
             var result = previous
             result.update(books, changed: changed, fetched: fetched)
             return result
         }.value
-        guard !Task.isCancelled else { return }
+        // A tag notification may arrive before SwiftUI cancels the previous task.
+        guard !Task.isCancelled, request.revision == tagRevision, indexRequest == request else { return }
         index = updated
         indexed = versions
+        invalidatedTags.removeAll()
     }
 
     private func openBook(_ gid: String, in items: [GalleryCacheItem], directly: Bool) {

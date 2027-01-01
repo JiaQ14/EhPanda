@@ -246,12 +246,31 @@ struct LibraryGroupStrip {
 }
 
 struct LibraryIndex {
+    struct Version: Equatable {
+        let date: Date
+        let directory: UUID?
+        let language: Language
+        let tags: GalleryTags
+    }
+
+    // An imported manifest can preserve both the gallery ID and the original timestamp.
+    static func versions(for items: [GalleryCacheItem]) -> [String: Version] {
+        var versions = [String: Version](minimumCapacity: items.count)
+        for idx in items.indices where items[idx].isLibraryBook {
+            versions[items[idx].id] = Version(
+                date: items[idx].updatedDate, directory: items[idx].directoryIdentifier,
+                language: items[idx].detail.language, tags: items[idx].gallery.tagSnapshot
+            )
+        }
+        return versions
+    }
+
     private(set) var tags = [String: [GalleryTag]]()
     private var keys = [String: [LibraryGrouping: Set<String>]]()
     private var buckets = [LibraryGrouping: [String: Set<String>]]()
 
     mutating func update(_ items: [GalleryCacheItem], changed: Set<String>, fetched: [String: [GalleryTag]]) {
-        let removed = Set(keys.keys).subtracting(items.map(\.id))
+        let removed = Set(keys.keys).subtracting(items.lazy.filter(\.isLibraryBook).map(\.id))
         for id in changed.union(removed) {
             tags[id] = nil
             for (kind, names) in keys.removeValue(forKey: id) ?? [:] {

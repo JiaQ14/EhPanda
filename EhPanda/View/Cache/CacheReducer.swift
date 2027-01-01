@@ -110,6 +110,12 @@ struct LibraryFilter: Hashable {
     var language: Language?
     var category: Category?
 
+    func needsTagIndex(searchText: String) -> Bool {
+        if facet?.kind == .artist || facet?.kind == .tag { return true }
+        if smart?.rules.contains(where: { $0.field == .artist || $0.field == .tag }) == true { return true }
+        return !searchText.isEmpty && GalleryLocalSearchMatcher(searchText).terms.contains(where: \.isTag)
+    }
+
     // Sort only the keys for this selection, not entire books and their page metadata.
     private struct Match {
         enum Key {
