@@ -16,7 +16,8 @@ struct HomeReducer {
     @ObservableState
     struct State: Equatable {
         var route: Route?
-        var visibleSections = HomeSectionType.allCases
+        var visibleSections = [HomeSectionType]()
+        var shelfRevisions = [HomeSectionType: Int]()
 
         var popularGalleries = [Gallery]()
         var popularLoadingState: LoadingState = .idle
@@ -32,21 +33,36 @@ struct HomeReducer {
         var watchedState = WatchedReducer.State()
         var historyState = HistoryReducer.State()
 
+        // Discard responses already enqueued before cancellation, even if the shelf is shown again.
+        mutating func invalidate(_ section: HomeSectionType) -> Effect<Action> {
+            shelfRevisions[section, default: 0] &+= 1
+            switch section {
+            case .popular: popularLoadingState = .idle
+            case .frontpage: frontpageLoadingState = .idle
+            case .toplists: toplistsLoadingState.removeAll()
+            default: break
+            }
+            return .cancel(id: section)
+        }
+
         mutating func setPopularGalleries(_ galleries: [Gallery]) {
-            let sortedGalleries = galleries.sorted { lhs, rhs in
-                lhs.title.count > rhs.title.count
+            // Count grapheme clusters once per title and sort indices, not gallery values.
+            let ranked = galleries.indices.map { (index: $0, length: galleries[$0].title.count) }
+                .sorted { $0.length > $1.length }
+            var seen = Set<String>()
+            var selected = [Gallery]()
+            for entry in ranked.prefix(10) {
+                let gallery = galleries[entry.index]
+                guard seen.insert(gallery.trimmedTitle).inserted else { continue }
+                selected.append(gallery)
+                if selected.count == 6 { break }
             }
-            var trimmedGalleries = Array(sortedGalleries.prefix(min(sortedGalleries.count, 10)))
-                .removeDuplicates(by: \.trimmedTitle)
-            if trimmedGalleries.count >= 6 {
-                trimmedGalleries = Array(trimmedGalleries.prefix(6))
-            }
-            trimmedGalleries.shuffle()
-            popularGalleries = trimmedGalleries
+            selected.shuffle()
+            popularGalleries = selected
         }
 
         mutating func setFrontpageGalleries(_ galleries: [Gallery]) {
-            frontpageGalleries = Array(galleries.prefix(min(galleries.count, 25)))
+            frontpageGalleries = Array(galleries.prefix(25))
                 .removeDuplicates(by: \.trimmedTitle)
         }
     }
@@ -61,11 +77,11 @@ struct HomeReducer {
         case fetchAllGalleries
         case fetchAllToplistsGalleries
         case fetchPopularGalleries
-        case fetchPopularGalleriesDone(Result<[Gallery], AppError>)
+        case fetchPopularGalleriesDone(Result<[Gallery], AppError>, revision: Int)
         case fetchFrontpageGalleries
-        case fetchFrontpageGalleriesDone(Result<(PageNumber, [Gallery]), AppError>)
+        case fetchFrontpageGalleriesDone(Result<(PageNumber, [Gallery]), AppError>, revision: Int)
         case fetchToplistsGalleries(Int, Int? = nil)
-        case fetchToplistsGalleriesDone(Int, Result<(PageNumber, [Gallery]), AppError>)
+        case fetchToplistsGalleriesDone(Int, Result<(PageNumber, [Gallery]), AppError>, revision: Int)
 
         case frontpage(FrontpageReducer.Action)
         case toplists(ToplistsReducer.Action)
@@ -119,16 +135,18 @@ struct HomeReducer {
                         effects.append(.send(.popularSection(.fetchGalleries)))
                     }
                     state.popularGalleries = []
-                    state.popularLoadingState = .idle
+                    effects.append(state.invalidate(.popular))
                     if state.visibleSections.contains(.popular) { effects.append(.send(.fetchPopularGalleries)) }
                 case .frontpage:
-                    if state.frontpageState.filterOverride == change.filter { state.frontpageState.filterOverride = nil }
+                    if state.frontpageState.filterOverride == change.filter {
+                        state.frontpageState.filterOverride = nil
+                    }
                     if state.route == .section(.frontpage), state.frontpageState.filterOverride == nil,
                        state.frontpageState.pagination.filter != change.filter {
                         effects.append(.send(.frontpage(.fetchGalleries)))
                     }
                     state.frontpageGalleries = []
-                    state.frontpageLoadingState = .idle
+                    effects.append(state.invalidate(.frontpage))
                     if state.visibleSections.contains(.frontpage) { effects.append(.send(.fetchFrontpageGalleries)) }
                 case .watched:
                     if state.watchedState.filterOverride == change.filter { state.watchedState.filterOverride = nil }
@@ -142,34 +160,42 @@ struct HomeReducer {
                 return .merge(effects)
 
             case .loadModules(let sections):
+                var effects = [Effect<Action>]()
+                for section in [HomeSectionType.popular, .frontpage, .toplists]
+                    where state.visibleSections.contains(section) && !sections.contains(section) {
+                    effects.append(state.invalidate(section))
+                }
                 state.visibleSections = sections
-                return fetchModules(state, refresh: false)
+                effects.append(fetchModules(state, refresh: false))
+                return .merge(effects)
 
             case .fetchAllGalleries:
                 return fetchModules(state, refresh: true)
 
             case .fetchAllToplistsGalleries:
-                return .merge(
-                    ToplistsType.allCases
-                        .map { Action.fetchToplistsGalleries($0.categoryIndex) }
-                        .map(Effect<Action>.send)
-                )
+                return fetchToplists(state, refresh: true)
 
             case .fetchPopularGalleries:
-                guard state.popularLoadingState != .loading else { return .none }
+                guard state.visibleSections.contains(.popular), state.popularLoadingState != .loading
+                else { return .none }
+                let revision = state.shelfRevisions[.popular, default: 0]
                 state.popularLoadingState = .loading
                 let filter = databaseClient.fetchFilterSynchronously(range: .popular)
                 return .run { send in
                     let response = await PopularGalleriesRequest(filter: filter).response()
-                    await send(.fetchPopularGalleriesDone(response.map { $0.filter(filter.includes) }))
+                    let filtered = response.map { $0.filter(filter.includes) }
+                    await send(.fetchPopularGalleriesDone(filtered, revision: revision))
                 }
-                .cancellable(id: FilterRange.popular, cancelInFlight: true)
+                .cancellable(id: HomeSectionType.popular)
 
-            case .fetchPopularGalleriesDone(let result):
+            case .fetchPopularGalleriesDone(let result, let revision):
+                guard state.popularLoadingState == .loading, revision == state.shelfRevisions[.popular, default: 0]
+                else { return .none }
                 state.popularLoadingState = .idle
                 switch result {
                 case .success(let galleries):
                     guard !galleries.isEmpty else {
+                        state.popularGalleries = []
                         state.popularLoadingState = .failed(.notFound)
                         return .none
                     }
@@ -181,20 +207,25 @@ struct HomeReducer {
                 return .none
 
             case .fetchFrontpageGalleries:
-                guard state.frontpageLoadingState != .loading else { return .none }
+                guard state.visibleSections.contains(.frontpage), state.frontpageLoadingState != .loading
+                else { return .none }
+                let revision = state.shelfRevisions[.frontpage, default: 0]
                 state.frontpageLoadingState = .loading
                 let filter = databaseClient.fetchFilterSynchronously(range: .frontpage)
                 return .run { send in
                     let response = await FrontpageGalleriesRequest(filter: filter).response()
-                    await send(.fetchFrontpageGalleriesDone(response))
+                    await send(.fetchFrontpageGalleriesDone(response, revision: revision))
                 }
-                .cancellable(id: FilterRange.frontpage, cancelInFlight: true)
+                .cancellable(id: HomeSectionType.frontpage)
 
-            case .fetchFrontpageGalleriesDone(let result):
+            case .fetchFrontpageGalleriesDone(let result, let revision):
+                guard state.frontpageLoadingState == .loading, revision == state.shelfRevisions[.frontpage, default: 0]
+                else { return .none }
                 state.frontpageLoadingState = .idle
                 switch result {
                 case .success(let (_, galleries)):
                     guard !galleries.isEmpty else {
+                        state.frontpageGalleries = []
                         state.frontpageLoadingState = .failed(.notFound)
                         return .none
                     }
@@ -206,22 +237,29 @@ struct HomeReducer {
                 return .none
 
             case .fetchToplistsGalleries(let index, let pageNum):
-                guard state.toplistsLoadingState[index] != .loading else { return .none }
+                guard state.visibleSections.contains(.toplists), state.toplistsLoadingState[index] != .loading
+                else { return .none }
+                let revision = state.shelfRevisions[.toplists, default: 0]
                 state.toplistsLoadingState[index] = .loading
                 return .run { send in
                     let response = await ToplistsGalleriesRequest(catIndex: index, pageNum: pageNum).response()
-                    await send(.fetchToplistsGalleriesDone(index, response))
+                    await send(.fetchToplistsGalleriesDone(index, response, revision: revision))
                 }
+                .cancellable(id: HomeSectionType.toplists)
 
-            case .fetchToplistsGalleriesDone(let index, let result):
+            case .fetchToplistsGalleriesDone(let index, let result, let revision):
+                guard state.toplistsLoadingState[index] == .loading,
+                      revision == state.shelfRevisions[.toplists, default: 0] else { return .none }
                 state.toplistsLoadingState[index] = .idle
                 switch result {
                 case .success(let (_, galleries)):
                     guard !galleries.isEmpty else {
+                        state.toplistsGalleries[index] = nil
                         state.toplistsLoadingState[index] = .failed(.notFound)
                         return .none
                     }
-                    state.toplistsGalleries[index] = galleries
+                    // The shelf shows three entries on iPhone and at most six on iPad.
+                    state.toplistsGalleries[index] = Array(galleries.prefix(6))
                     return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
                 case .failure(let error):
                     state.toplistsLoadingState[index] = .failed(error)
@@ -259,9 +297,19 @@ struct HomeReducer {
             switch section {
             case .popular where refresh || state.popularGalleries.isEmpty: .send(.fetchPopularGalleries)
             case .frontpage where refresh || state.frontpageGalleries.isEmpty: .send(.fetchFrontpageGalleries)
-            case .toplists where refresh || state.toplistsGalleries.isEmpty: .send(.fetchAllToplistsGalleries)
+            case .toplists: fetchToplists(state, refresh: refresh)
             default: nil
             }
+        })
+    }
+
+    private func fetchToplists(_ state: State, refresh: Bool) -> Effect<Action> {
+        guard state.visibleSections.contains(.toplists) else { return .none }
+        return .merge(ToplistsType.allCases.compactMap { type in
+            let index = type.categoryIndex
+            guard state.toplistsLoadingState[index] != .loading,
+                  refresh || state.toplistsGalleries[index]?.isEmpty != false else { return nil }
+            return .send(.fetchToplistsGalleries(index))
         })
     }
 }

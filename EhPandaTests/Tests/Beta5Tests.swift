@@ -568,4 +568,173 @@ final class Beta5Tests: XCTestCase {
         _ = reducer._reduce(into: &state, action: .deleteWordWithOffsets([1, 3]))
         XCTAssertEqual(state.quickSearchWords, [words[0], words[2], words[4]])
     }
+
+    @MainActor func testHidingHomeShelvesInvalidatesTheirOutstandingRequests() {
+        let reducer = HomeReducer()
+        var state = HomeReducer.State()
+        state.visibleSections = [.popular, .frontpage, .toplists]
+        state.popularLoadingState = .loading
+        state.frontpageLoadingState = .loading
+        state.toplistsLoadingState[15] = .loading
+        _ = reducer._reduce(into: &state, action: .loadModules([.downloads]))
+        XCTAssertEqual(state.popularLoadingState, .idle)
+        XCTAssertEqual(state.frontpageLoadingState, .idle)
+        XCTAssertNil(state.toplistsLoadingState[15])
+        for range in [FilterRange.popular, .frontpage] {
+            let change = DefaultFilterChange(range: range, filter: sample)
+            _ = reducer._reduce(into: &state, action: .defaultFilterChanged(change))
+        }
+        // A reopened shelf may already have a different request running.
+        state.visibleSections = [.popular, .frontpage, .toplists]
+        state.popularLoadingState = .loading
+        state.frontpageLoadingState = .loading
+        state.toplistsLoadingState[15] = .loading
+        let old = (PageNumber(), [book])
+        _ = reducer._reduce(into: &state, action: .fetchPopularGalleriesDone(.success([book]), revision: 0))
+        _ = reducer._reduce(into: &state, action: .fetchFrontpageGalleriesDone(.success(old), revision: 0))
+        _ = reducer._reduce(into: &state, action: .fetchToplistsGalleriesDone(15, .success(old), revision: 0))
+        XCTAssertEqual(state.popularLoadingState, .loading)
+        XCTAssertEqual(state.frontpageLoadingState, .loading)
+        XCTAssertEqual(state.toplistsLoadingState[15], .loading)
+        XCTAssertTrue(state.popularGalleries.isEmpty)
+        XCTAssertTrue(state.frontpageGalleries.isEmpty)
+        XCTAssertTrue(state.toplistsGalleries.isEmpty)
+        let current = state.shelfRevisions[.frontpage, default: 0]
+        _ = reducer._reduce(into: &state, action: .fetchFrontpageGalleriesDone(.success(old), revision: current))
+        XCTAssertEqual(state.frontpageGalleries, [book])
+        XCTAssertEqual(state.frontpageLoadingState, .idle)
+        XCTAssertEqual(state.popularLoadingState, .loading)
+    }
+
+    @MainActor func testHomeWaitsForPreferencesBeforeRequestingShelves() async {
+        var requests = [HomeSectionType]()
+        let reducer = HomeReducer()
+        let store = Store(initialState: HomeReducer.State()) {
+            Reduce<HomeReducer.State, HomeReducer.Action> { state, action in
+                switch action {
+                case .fetchPopularGalleries: requests.append(.popular)
+                case .fetchFrontpageGalleries: requests.append(.frontpage)
+                case .fetchToplistsGalleries: requests.append(.toplists)
+                default: return reducer._reduce(into: &state, action: action)
+                }
+                return .none
+            }
+        }
+        let update = DefaultFilterChange(range: .popular, filter: sample)
+        await store.send(.defaultFilterChanged(update)).finish()
+        await store.send(.fetchAllGalleries).finish()
+        XCTAssertTrue(requests.isEmpty)
+        await store.send(.loadModules([.downloads, .frontpage])).finish()
+        await store.send(.defaultFilterChanged(update)).finish()
+        XCTAssertEqual(requests, [.frontpage])
+        await store.send(.loadModules([.downloads, .popular])).finish()
+        XCTAssertEqual(requests, [.frontpage, .popular])
+    }
+
+    @MainActor func testHomeEmptyPagesReplaceCardsButFailuresKeepCachedRows() {
+        let reducer = HomeReducer()
+        var state = HomeReducer.State()
+        state.visibleSections = [.popular, .frontpage, .toplists]
+        state.popularGalleries = [book]
+        state.frontpageGalleries = [book]
+        state.toplistsGalleries = [15: [book], 13: [book]]
+        state.popularLoadingState = .loading
+        state.frontpageLoadingState = .loading
+        state.toplistsLoadingState[15] = .loading
+        let failure = Result<(PageNumber, [Gallery]), AppError>.failure(.networkingFailed)
+        _ = reducer._reduce(into: &state, action: .fetchPopularGalleriesDone(.failure(.networkingFailed), revision: 0))
+        _ = reducer._reduce(into: &state, action: .fetchFrontpageGalleriesDone(failure, revision: 0))
+        _ = reducer._reduce(into: &state, action: .fetchToplistsGalleriesDone(15, failure, revision: 0))
+        XCTAssertEqual(state.popularGalleries, [book])
+        XCTAssertEqual(state.frontpageGalleries, [book])
+        XCTAssertEqual(state.toplistsGalleries[15], [book])
+        state.popularLoadingState = .loading
+        state.frontpageLoadingState = .loading
+        state.toplistsLoadingState[15] = .loading
+        let empty = (PageNumber(), [Gallery]())
+        _ = reducer._reduce(into: &state, action: .fetchPopularGalleriesDone(.success([]), revision: 0))
+        _ = reducer._reduce(into: &state, action: .fetchFrontpageGalleriesDone(.success(empty), revision: 0))
+        _ = reducer._reduce(into: &state, action: .fetchToplistsGalleriesDone(15, .success(empty), revision: 0))
+        XCTAssertTrue(state.popularGalleries.isEmpty)
+        XCTAssertTrue(state.frontpageGalleries.isEmpty)
+        XCTAssertNil(state.toplistsGalleries[15])
+        XCTAssertEqual(state.toplistsGalleries[13], [book])
+        XCTAssertEqual(state.popularLoadingState, .failed(.notFound))
+        XCTAssertEqual(state.frontpageLoadingState, .failed(.notFound))
+        XCTAssertEqual(state.toplistsLoadingState[15], .failed(.notFound))
+        var popular = PopularReducer.State()
+        popular.galleries = [book]
+        _ = PopularReducer()._reduce(into: &popular, action: .fetchGalleriesDone(.success([]), revision: 0))
+        XCTAssertEqual(popular.loadingState, .failed(.notFound))
+        XCTAssertTrue(popular.galleries.isEmpty)
+    }
+
+    @MainActor func testHomeRestoresMissingToplistsOnly() async {
+        var initial = HomeReducer.State()
+        initial.visibleSections = [.downloads]
+        initial.toplistsGalleries = [15: [book], 13: [book]]
+        var requests = [Int]()
+        let reducer = HomeReducer()
+        let store = Store(initialState: initial) {
+            Reduce<HomeReducer.State, HomeReducer.Action> { state, action in
+                if case .fetchToplistsGalleries(let index, _) = action {
+                    requests.append(index)
+                    return .none
+                }
+                return reducer._reduce(into: &state, action: action)
+            }
+        }
+        await store.send(.loadModules([.toplists])).finish()
+        XCTAssertEqual(requests.sorted(), [11, 12])
+        requests.removeAll()
+        await store.send(.fetchAllGalleries).finish()
+        XCTAssertEqual(requests.sorted(), [11, 12, 13, 15])
+    }
+
+    @MainActor func testHomeToplistsRetainOnlyVisiblePrefixAndKeepRanksIndependent() {
+        let reducer = HomeReducer()
+        var state = HomeReducer.State()
+        state.visibleSections = [.toplists]
+        let rows = (0..<100).map { _ in Gallery.empty }
+        for type in ToplistsType.allCases {
+            let index = type.categoryIndex
+            _ = reducer._reduce(into: &state, action: .fetchToplistsGalleries(index))
+            let response = HomeReducer.Action.fetchToplistsGalleriesDone(index, .success((.init(), rows)), revision: 0)
+            _ = reducer._reduce(into: &state, action: response)
+        }
+        XCTAssertEqual(state.toplistsGalleries.count, 4)
+        for list in state.toplistsGalleries.values {
+            XCTAssertEqual(list, Array(rows.prefix(6)))
+        }
+    }
+
+    @MainActor func testHomePopularDeduplicatesAfterLimitingToTen() {
+        var rows = (0..<12).map { _ in Gallery.empty }
+        for index in rows.indices {
+            rows[index].title = index < 10 ? "Long duplicate | version \(index)" : "Short \(index)"
+        }
+        var state = HomeReducer.State()
+        state.setPopularGalleries(rows)
+        XCTAssertEqual(state.popularGalleries, [rows[0]])
+        state.setPopularGalleries([])
+        XCTAssertTrue(state.popularGalleries.isEmpty)
+    }
+
+    @MainActor func testHomePopularSelectionCostAndStableTies() {
+        let rows = (0..<100).map { index in
+            Gallery(gid: String(index), token: "", title: String(repeating: "読み物", count: 8 + (index * 17) % 10)
+                        + String(format: " %03d", index), rating: 4, tags: [], category: .manga, pageCount: 1,
+                    postedDate: .distantPast, coverURL: nil, galleryURL: nil)
+        }
+        let expected = rows.sorted { $0.title.count > $1.title.count }.prefix(6).map(\.id).sorted()
+        var state = HomeReducer.State()
+        var samples = [Double]()
+        for round in 0...5 {
+            let start = CFAbsoluteTimeGetCurrent()
+            for _ in 0..<100 { state.setPopularGalleries(rows) }
+            if round > 0 { samples.append((CFAbsoluteTimeGetCurrent() - start) * 1_000) }
+            XCTAssertEqual(state.popularGalleries.map(\.id).sorted(), expected)
+        }
+        print("HomePopular 100x100 ms \(samples)")
+    }
 }

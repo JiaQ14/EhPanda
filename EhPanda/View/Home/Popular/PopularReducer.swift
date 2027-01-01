@@ -98,11 +98,11 @@ struct PopularReducer {
                 state.loadingState = .idle
                 switch result {
                 case .success(let galleries):
+                    state.galleries = galleries
                     guard !galleries.isEmpty else {
                         state.loadingState = .failed(.notFound)
                         return .none
                     }
-                    state.galleries = galleries
                     return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
                 case .failure(let error):
                     state.loadingState = .failed(error)
