@@ -278,6 +278,78 @@ final class WaterfallLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testOpenVisualRouteExpiresAcrossPrivacyAndPermissionChanges() async throws {
+        let window = try await activeWindow()
+        let previous = window.rootViewController
+        let session = BrowsingSession.shared
+        let original = session.isPrivate
+        let keys = ["appIntent.enablesVisualSearch", "appIntent.visualUploadHost"]
+        let values = keys.map { UserDefaults.standard.object(forKey: $0) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            window.endEditing(true)
+            window.rootViewController = previous
+            session.isPrivate = original
+            for (key, value) in zip(keys, values) { UserDefaults.standard.set(value, forKey: key) }
+            defaults.removePersistentDomain(forName: suite)
+        }
+        session.isPrivate = false
+        var setting = Setting()
+        setting.galleryHost = AppUtil.galleryHost
+        setting.enablesVisualSearch = true
+        setting.visualUploadHost = setting.galleryHost
+        AppIntentPreferences.update(using: setting)
+        var state = AppReducer.State()
+        state.settingState.hasLoadedInitialSetting = true
+        state.settingState.setting = setting
+        state.tabBarState.tabBarItemType = .search
+        state.searchRootState.keyword = "Draft"
+        let reducer = AppReducer()
+        let store = Store(initialState: state) {
+            Reduce<AppReducer.State, AppReducer.Action> { state, action in
+                switch action {
+                case .syncSystemSearchIndex, .onScenePhaseChange, .consumePendingIntentRoute,
+                     .searchRoot(.fetchDatabaseInfos), .searchRoot(.fetchHistoryGalleries): return .none
+                case .searchRoot(.search(.fetchGalleries)):
+                    XCTFail("A scope change must never submit the old OCR text")
+                    return .none
+                default: return reducer._reduce(into: &state, action: action)
+                }
+            }
+        } withDependencies: {
+            $0.deviceClient = .live
+            $0.hapticsClient = .noop
+            $0.databaseClient = .noop
+        }
+        let host = UIHostingController(rootView: TabBarView(store: store)
+            .defaultAppStorage(defaults).environment(\.windowSize, window.bounds.size))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        try await Task.sleep(for: .milliseconds(550))
+        for pass in 0..<3 {
+            let result = VisualSearchResults(ids: [], query: "Recognized", scope: AppIntentPreferences.visualSearchScope)
+            await store.send(.handleIntentRoute(.visual(result))).finish()
+            try await Task.sleep(for: .milliseconds(650))
+            XCTAssertEqual(store.searchRootState.route, .visual(result))
+            XCTAssertEqual(findSearchController(in: host)?.searchBar.text, result.query)
+            if pass < 2 {
+                session.isPrivate.toggle()
+            } else {
+                let previous = setting
+                setting.visualUploadHost = nil
+                AppIntentPreferences.update(using: setting)
+                store.send(.settingChanged(.init(before: previous, after: setting)))
+            }
+            try await Task.sleep(for: .milliseconds(650))
+            XCTAssertNil(store.searchRootState.route)
+            XCTAssertNotEqual(findSearchController(in: host)?.searchBar.text, result.query)
+            XCTAssertEqual(store.searchRootState.keyword, "Draft")
+            XCTAssertEqual(store.tabBarState.tabBarItemType, .search)
+        }
+    }
+
+    @MainActor
     func testVisualResultsReplaceSearchAndAcceptANewQuery() async throws {
         let window = try await activeWindow()
         let previous = window.rootViewController

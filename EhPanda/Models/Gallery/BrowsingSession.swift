@@ -22,6 +22,12 @@ final class BrowsingSession {
 
     private init() {}
 
+    // Observe session changes even if two toggles coalesce into one SwiftUI update.
+    var generation: Int {
+        _ = isPrivate
+        return Self.snapshot.generation
+    }
+
     var isPrivate = false {
         didSet {
             guard isPrivate != oldValue else { return }

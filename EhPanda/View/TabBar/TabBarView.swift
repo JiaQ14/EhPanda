@@ -112,8 +112,9 @@ struct TabBarView: View {
             )
         )
         .onChange(of: scenePhase) { _, newValue in store.send(.onScenePhaseChange(newValue)) }
-        .onChange(of: BrowsingSession.shared.isPrivate) { _, isPrivate in
-            if !isPrivate { store.send(.syncSystemSearchIndex) }
+        .onChange(of: BrowsingSession.shared.generation) {
+            store.send(.searchRoot(.validateVisualScope))
+            if !BrowsingSession.shared.isPrivate { store.send(.syncSystemSearchIndex) }
         }
         .onReceive(
             NotificationCenter.default.publisher(

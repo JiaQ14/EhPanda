@@ -43,8 +43,12 @@ struct SearchRootView: View {
             .navigationDestination(item: $store.route.sending(\.setNavigation).visual) { results in
                 VisualResultsView(
                     results: results, user: user, setting: $setting,
-                    blurRadius: blurRadius, tagTranslator: tagTranslator, search: submitSearch
-                )
+                    blurRadius: blurRadius, tagTranslator: tagTranslator
+                ) { query in
+                    // A submit can arrive during dismissal or after a different intent took over.
+                    guard results.scope.isCurrent, store.route == .visual(results) else { return }
+                    submitSearch(query)
+                }
             }
             .navigationDestination(isPresented: $store.route.sending(\.setNavigation).history) {
                 HistoryView(

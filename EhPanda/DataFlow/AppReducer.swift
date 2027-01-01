@@ -198,10 +198,13 @@ struct AppReducer {
                     guard state.settingState.hasLoadedInitialSetting else { return .none }
                     let current = state.settingState.setting
                     let updated = change.applying(to: current)
-                    guard updated != current else { return .none }
-                    state.settingState.setting = updated
+                    if updated != current { state.settingState.setting = updated }
                     if current.tabBarItems != updated.tabBarItems {
                         state.reconcileNavigationSelection(usesNativeTabs: deviceClient.isPad())
+                    }
+                    // The editing window already applied its binding before didSave.
+                    if case .visual = state.searchRootState.route {
+                        return .send(.searchRoot(.validateVisualScope))
                     }
                     return .none
 

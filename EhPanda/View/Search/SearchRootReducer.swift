@@ -62,6 +62,7 @@ struct SearchRootReducer {
         case binding(BindingAction<State>)
         case setRootVisible(Bool)
         case setNavigation(Route?)
+        case validateVisualScope
         case submitSearch(String)
         case clearSubStates
         case resetSubStates
@@ -98,6 +99,11 @@ struct SearchRootReducer {
                 guard state.isRootVisible != visible else { return .none }
                 state.isRootVisible = visible
                 return state.refreshIfVisible
+
+            case .validateVisualScope:
+                guard case .visual(let results) = state.route, !results.scope.isCurrent else { return .none }
+                state.route = nil
+                return .send(.clearSubStates)
 
             case .setNavigation(let route):
                 let previous = state.route
