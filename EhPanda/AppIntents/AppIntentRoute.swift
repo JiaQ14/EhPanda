@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import os
 
 // A result must still belong to the originating browsing session when delivered.
 struct VisualSearchScope: Codable, Hashable, Sendable {
@@ -14,13 +15,16 @@ struct VisualSearchScope: Codable, Hashable, Sendable {
     let site: GalleryHost
     let mode: Mode
     private let generation: Int
+    private let authorization: Int
 
     init(
         site: GalleryHost, allowedSite: GalleryHost?, isPrivate: Bool,
-        generation: Int = BrowsingSession.snapshot.generation
+        generation: Int = BrowsingSession.snapshot.generation,
+        authorization: Int = AppIntentPreferences.authorizationRevision
     ) {
         self.site = site
         self.generation = generation
+        self.authorization = authorization
         if isPrivate {
             mode = .privateBrowsing
         } else {
@@ -29,6 +33,8 @@ struct VisualSearchScope: Codable, Hashable, Sendable {
     }
 
     var uploadHost: GalleryHost? { mode == .online ? site : nil }
+
+    var hasCurrentAuthorization: Bool { authorization == AppIntentPreferences.authorizationRevision }
 
     var isCurrent: Bool {
         !Task.isCancelled && AppIntentPreferences.enablesVisualSearch && self == AppIntentPreferences.visualSearchScope
@@ -55,27 +61,38 @@ enum AppIntentRoute: Codable, Equatable, Sendable {
 enum AppIntentPreferences {
     private static let visualSearchKey = "appIntent.enablesVisualSearch"
     private static let uploadKey = "appIntent.visualUploadHost"
+    // In-flight requests and visual routes are process-local. Regranting permission
+    // must not make a request captured before revocation valid again.
+    private static let consent = OSAllocatedUnfairLock(initialState: (site: AppUtil.galleryHost, revision: 0))
+    static var authorizationRevision: Int { consent.withLock { $0.revision } }
 
     static var enablesVisualSearch: Bool {
         UserDefaults.standard.bool(forKey: visualSearchKey)
     }
 
     static var visualSearchScope: VisualSearchScope {
+        let revision = authorizationRevision
         let allowed = UserDefaults.standard.string(forKey: uploadKey).flatMap(GalleryHost.init(rawValue:))
         let session = BrowsingSession.snapshot
         return VisualSearchScope(
             site: AppUtil.galleryHost, allowedSite: enablesVisualSearch ? allowed : nil,
-            isPrivate: session.recordingID == nil, generation: session.generation
+            isPrivate: session.recordingID == nil, generation: session.generation, authorization: revision
         )
     }
 
-    static var uploadHost: GalleryHost? { visualSearchScope.uploadHost }
-
-    static func update(using setting: Setting) {
+    @MainActor static func update(using setting: Setting) {
         let host = setting.enablesVisualSearch && setting.visualUploadHost == setting.galleryHost
             ? setting.visualUploadHost : nil
-        UserDefaults.standard.set(host?.rawValue, forKey: uploadKey)
-        UserDefaults.standard.set(setting.enablesVisualSearch, forKey: visualSearchKey)
+        let hostChanged = UserDefaults.standard.string(forKey: uploadKey) != host?.rawValue
+        let enabledChanged = setting.enablesVisualSearch != enablesVisualSearch
+        if hostChanged { UserDefaults.standard.set(host?.rawValue, forKey: uploadKey) }
+        if enabledChanged { UserDefaults.standard.set(setting.enablesVisualSearch, forKey: visualSearchKey) }
+        consent.withLock {
+            if hostChanged || enabledChanged || $0.site != setting.galleryHost {
+                $0.site = setting.galleryHost
+                $0.revision &+= 1
+            }
+        }
     }
 }
 

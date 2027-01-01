@@ -509,6 +509,54 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertEqual(GallerySearchTextExtractor.queries(from: lines), ["青い空", "Test Writer"])
     }
 
+    @MainActor func testVisualConsentRevocationDoesNotReviveEarlierQueries() async {
+        let keys = ["appIntent.enablesVisualSearch", "appIntent.visualUploadHost"]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) }
+        }
+        var setting = Setting()
+        setting.galleryHost = AppUtil.galleryHost
+        setting.enablesVisualSearch = true
+        setting.visualUploadHost = setting.galleryHost
+        AppIntentPreferences.update(using: setting)
+        let online = AppIntentPreferences.visualSearchScope
+        XCTAssertEqual(online.uploadHost, setting.galleryHost)
+        setting.displaysCoversInSystemSearch.toggle()
+        AppIntentPreferences.update(using: setting)
+        XCTAssertTrue(online.isCurrent, "Unrelated settings must not cancel requests")
+
+        setting.visualUploadHost = nil
+        AppIntentPreferences.update(using: setting)
+        XCTAssertFalse(online.isCurrent)
+        setting.visualUploadHost = setting.galleryHost
+        AppIntentPreferences.update(using: setting)
+        XCTAssertFalse(online.isCurrent, "New permission must not restore a revoked upload")
+        XCTAssertTrue(AppIntentPreferences.visualSearchScope.isCurrent)
+
+        let digest = SHA256.hash(data: Data("fixture".utf8))
+        let cache = VisualUploadCache()
+        let old = VisualUploadCache.Key(scope: online, digest: digest)
+        let fresh = VisualUploadCache.Key(scope: AppIntentPreferences.visualSearchScope, digest: digest)
+        await cache.clear()
+        await cache.store(.init(imageIDs: ["2"]), for: fresh)
+        await cache.store(.init(imageIDs: ["1"]), for: old)
+        let freshHit = await cache.page(for: fresh)
+        let staleHit = await cache.page(for: old)
+        XCTAssertEqual(freshHit?.imageIDs, ["2"])
+        XCTAssertNil(staleHit)
+
+        setting.visualUploadHost = nil
+        AppIntentPreferences.update(using: setting)
+        let textOnly = AppIntentPreferences.visualSearchScope
+        setting.enablesVisualSearch = false
+        AppIntentPreferences.update(using: setting)
+        setting.enablesVisualSearch = true
+        AppIntentPreferences.update(using: setting)
+        XCTAssertFalse(textOnly.isCurrent, "Re-enabling must not revive an earlier OCR query")
+        XCTAssertTrue(AppIntentPreferences.visualSearchScope.isCurrent)
+    }
+
     func testVisualUploadConsentRequiresCurrentSiteAndMasterSwitch() throws {
         var setting = Setting()
         setting.enablesVisualSearch = true
@@ -572,17 +620,27 @@ final class AppIntentsTests: XCTestCase {
     func testVisualUploadReuseIsScopedToSiteAndSession() async {
         let cache = VisualUploadCache()
         let digest = SHA256.hash(data: Data("synthetic".utf8))
-        let key = VisualUploadCache.Key(site: .ehentai, epoch: 0, digest: digest)
+        let site = VisualSearchScope(site: .ehentai, allowedSite: .ehentai, isPrivate: false, generation: 0)
+        let key = VisualUploadCache.Key(scope: site, digest: digest)
         await cache.store(.init(failed: true), for: key)
         let failed = await cache.page(for: key)
         XCTAssertNil(failed)
         await cache.store(.init(imageIDs: ["42"]), for: key)
         let hit = await cache.page(for: key)
-        let changed = await cache.page(for: .init(site: .exhentai, epoch: 0, digest: digest))
-        let another = await cache.page(for: .init(site: .ehentai, epoch: 2, digest: digest))
+        let changed = await cache.page(for: .init(
+            scope: .init(site: .exhentai, allowedSite: .exhentai, isPrivate: false, generation: 0), digest: digest
+        ))
+        let another = await cache.page(for: .init(
+            scope: .init(site: .ehentai, allowedSite: .ehentai, isPrivate: false, generation: 2), digest: digest
+        ))
+        let reauthorized = await cache.page(for: .init(
+            scope: .init(site: .ehentai, allowedSite: .ehentai, isPrivate: false, generation: 0,
+                         authorization: AppIntentPreferences.authorizationRevision &+ 1), digest: digest
+        ))
         XCTAssertEqual(hit?.imageIDs, ["42"])
         XCTAssertNil(changed)
         XCTAssertNil(another)
+        XCTAssertNil(reauthorized)
         await cache.clear()
         let cleared = await cache.page(for: key)
         XCTAssertNil(cleared)

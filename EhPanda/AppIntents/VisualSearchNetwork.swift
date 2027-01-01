@@ -53,20 +53,20 @@ actor VisualUploadCache {
     static let shared = VisualUploadCache()
 
     struct Key: Equatable {
-        let site: GalleryHost
-        let epoch: Int
+        let scope: VisualSearchScope
         let digest: SHA256.Digest
     }
 
     private var last: (key: Key, page: VisualRemoteMatches, expires: ContinuousClock.Instant)?
 
     func page(for key: Key) -> VisualRemoteMatches? {
-        guard let last, last.key == key, last.expires > .now else { return nil }
+        guard let last, last.key == key, last.expires > .now, key.scope.hasCurrentAuthorization else { return nil }
         return last.page
     }
 
     func store(_ page: VisualRemoteMatches, for key: Key) {
-        guard !page.failed else { return }
+        // An old request can reach this actor after a clear and a fresh upload.
+        guard !page.failed, !Task.isCancelled, key.scope.hasCurrentAuthorization else { return }
         last = (key, page, .now + .seconds(20))
     }
 
@@ -146,8 +146,7 @@ struct VisualSearchNetwork {
         if let fileID, let site = scope.uploadHost, BrowsingSession.canRecord(epoch) {
             retryAfter = .now + .seconds(3)
             let exact = await fetch(fileID.request(site: site), scope: scope, upload: site, fileID: fileID)
-            guard !Task.isCancelled, BrowsingSession.canRecord(epoch),
-                  AppIntentPreferences.uploadHost == site else { return .init() }
+            guard scope.isCurrent, BrowsingSession.canRecord(epoch) else { return .init() }
             if !exact.imageIDs.isEmpty { return exact }
             fileFailed = exact.failed
         }
@@ -182,15 +181,15 @@ struct VisualSearchNetwork {
     private func imageMatches(_ image: CGImage, scope: VisualSearchScope, epoch: Int) async -> VisualRemoteMatches {
         guard scope.isCurrent, let site = scope.uploadHost else { return .init() }
         guard let jpeg = VisualImage.jpeg(image, maxSize: 1280) else { return .init(failed: true) }
-        let key = VisualUploadCache.Key(site: site, epoch: epoch, digest: SHA256.hash(data: jpeg))
-        guard BrowsingSession.canRecord(epoch), AppIntentPreferences.uploadHost == site else { return .init() }
+        let key = VisualUploadCache.Key(scope: scope, digest: SHA256.hash(data: jpeg))
+        guard BrowsingSession.canRecord(epoch), scope.isCurrent else { return .init() }
         if let cached = await VisualUploadCache.shared.page(for: key) {
             return cached
         }
         guard BrowsingSession.canRecord(epoch), let request = Self.uploadRequest(jpeg: jpeg, site: site)
         else { return .init() }
         let page = await fetch(request, scope: scope, upload: site)
-        guard !Task.isCancelled, BrowsingSession.canRecord(epoch), AppIntentPreferences.uploadHost == site
+        guard scope.isCurrent, BrowsingSession.canRecord(epoch)
         else { return .init() }
         await VisualUploadCache.shared.store(page, for: key)
         return page
