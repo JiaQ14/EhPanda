@@ -867,8 +867,10 @@ extension DatabaseClient {
         updateAppEnv(key: "historyKeywords", value: data)
         NotificationCenter.default.post(name: SearchHistoryChange.didChange, object: updated)
     }
-    @MainActor func updateQuickSearchWords(_ words: [QuickSearchWord]) {
-        updateAppEnv(key: "quickSearchWords", value: words.toData())
+    @MainActor func changeQuickSearchWords(_ change: QuickSearchChange) {
+        let row = fetchOrCreate(entityType: AppEnvMO.self)
+        guard row.applyQuickSearchChange(change) else { return }
+        saveContext()
     }
 
     // Update User

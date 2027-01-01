@@ -23,6 +23,38 @@ final class PerfAppEnvTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testQuickSearchChangesMergeAcrossStaleSheets() throws {
+        let row = try fixture(0)
+        let original = row.searchPreferences().quickSearchWords
+        let new = QuickSearchWord(name: "New", content: "Test")
+        var renamed = original[1]
+        renamed.name = "Changed"
+        var revised = original[1]
+        revised.content = "Revised"
+        XCTAssertTrue(row.applyQuickSearchChange(.append(new)))
+        XCTAssertFalse(row.applyQuickSearchChange(.append(new)))
+        XCTAssertTrue(row.applyQuickSearchChange(.edit(before: original[1], after: renamed)))
+        XCTAssertTrue(row.applyQuickSearchChange(.edit(before: original[1], after: revised)))
+        XCTAssertTrue(row.applyQuickSearchChange(.remove([original[0].id])))
+        var removed = original[0]
+        removed.name = "Stale edit"
+        XCTAssertFalse(row.applyQuickSearchChange(.edit(before: original[0], after: removed)))
+        XCTAssertFalse(row.applyQuickSearchChange(.move([new.id], before: original[0].id)))
+        XCTAssertTrue(row.applyQuickSearchChange(.move([original[3].id], before: original[1].id)))
+        let merged = row.searchPreferences().quickSearchWords
+        revised.name = renamed.name
+        XCTAssertEqual(merged, [original[3], revised, original[2]] + Array(original.dropFirst(4)) + [new])
+        let unchanged = row.quickSearchWords
+        XCTAssertFalse(row.applyQuickSearchChange(.remove([original[0].id])))
+        XCTAssertEqual(row.quickSearchWords, unchanged)
+        row.quickSearchWords = Data([0xff])
+        XCTAssertFalse(row.applyQuickSearchChange(.append(new)))
+        XCTAssertEqual(row.quickSearchWords, Data([0xff]))
+        row.quickSearchWords = nil
+        XCTAssertTrue(row.applyQuickSearchChange(.append(new)))
+        XCTAssertEqual(row.searchPreferences().quickSearchWords, [new])
+    }
+
     @MainActor func testPreparedTranslatorIsOneShotAndUsesCurrentSettings() async throws {
         let row = try fixture(2_048)
         let preparation = LaunchTagPreparation()

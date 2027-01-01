@@ -34,6 +34,20 @@ public class AppEnvMO: NSManagedObject {}
 }
 
 extension AppEnvMO: ManagedObjectProtocol {
+    func applyQuickSearchChange(_ change: QuickSearchChange) -> Bool {
+        let current: [QuickSearchWord]
+        if let quickSearchWords {
+            guard let decoded: [QuickSearchWord] = quickSearchWords.toObject() else { return false }
+            current = decoded
+        } else {
+            current = []
+        }
+        let updated = change.applying(to: current)
+        guard updated != current, let data = updated.toData() else { return false }
+        quickSearchWords = data
+        return true
+    }
+
     // A search refresh does not need to deserialize settings or the tag dictionary.
     func searchPreferences() -> AppEnv.SearchPreferences {
         .init(

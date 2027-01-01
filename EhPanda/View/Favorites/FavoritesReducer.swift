@@ -146,7 +146,13 @@ struct FavoritesReducer {
                 return .none
 
             case .setNavigation(let route):
+                let previous = state.route
                 state.route = route
+                if case .quickSearch = previous, route != previous {
+                    let scope = state.quickSearchState.cancellationScope
+                    state.quickSearchState = .init()
+                    return .cancel(id: scope)
+                }
                 return .none
 
             case .setFavoritesIndex(let index):

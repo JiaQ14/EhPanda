@@ -67,9 +67,7 @@ struct QuickSearchView: View {
                                 matching: word
                             ) { route in
                                 Button(L10n.Localizable.ConfirmationDialog.Button.delete, role: .destructive) {
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                        store.send(.deleteWord(route))
-                                    }
+                                    store.send(.deleteWord(route))
                                 }
                             }
                         }
@@ -184,6 +182,7 @@ struct QuickSearchView: View {
             } label: {
                 Label(L10n.Localizable.QuickSearchView.Title.newWord, systemSymbol: .plus)
             }
+            .disabled(store.loadingState == .loading)
             Button {
                 store.send(.toggleListEditing)
             } label: {

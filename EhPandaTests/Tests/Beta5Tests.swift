@@ -1,5 +1,6 @@
 import XCTest
 import Combine
+import SwiftUI
 import ComposableArchitecture
 @testable import EhPanda
 
@@ -473,5 +474,98 @@ final class Beta5Tests: XCTestCase {
         XCTAssertEqual(state.loadingState, .idle)
         _ = reducer._reduce(into: &state, action: .fetchMoreGalleries)
         XCTAssertEqual(state.footerLoadingState, .loading)
+    }
+
+    @MainActor func testLateQuickSearchConfirmationCannotSaveResetList() async {
+        let word = QuickSearchWord(name: "A", content: "original")
+        let other = QuickSearchWord(name: "B", content: "unrelated")
+        var initial = SearchRootReducer.State()
+        initial.route = .quickSearch()
+        initial.quickSearchState.quickSearchWords = [word, other]
+        let reducer = SearchRootReducer()
+        let store = Store(initialState: initial) {
+            Reduce<SearchRootReducer.State, SearchRootReducer.Action> { state, action in
+                switch action {
+                case .fetchDatabaseInfos, .fetchHistoryGalleries:
+                    return .none
+                case .quickSearch(.syncQuickSearchWords):
+                    XCTFail("Late confirmation should not write a reset list")
+                    return .none
+                default:
+                    return reducer._reduce(into: &state, action: action)
+                }
+            }
+        }
+        await store.send(.setNavigation(nil)).finish()
+        XCTAssertTrue(store.quickSearchState.quickSearchWords.isEmpty)
+        await store.send(.quickSearch(.deleteWord(word))).finish()
+    }
+
+    @MainActor func testFavoritesReleasesQuickSearchSnapshotOnDismiss() {
+        let reducer = FavoritesReducer()
+        var state = FavoritesReducer.State()
+        state.route = .quickSearch()
+        state.quickSearchState.quickSearchWords = [.init(name: "A", content: "original")]
+        state.quickSearchState.isListEditing = true
+        let scope = state.quickSearchState.cancellationScope
+        _ = reducer._reduce(into: &state, action: .setNavigation(nil))
+        XCTAssertTrue(state.quickSearchState.quickSearchWords.isEmpty)
+        XCTAssertFalse(state.quickSearchState.isListEditing)
+        _ = reducer._reduce(into: &state, action: .quickSearch(.fetchQuickSearchWords))
+        let stale = QuickSearchReducer.Action.fetchQuickSearchWordsDone([.empty], scope: scope)
+        _ = reducer._reduce(into: &state, action: .quickSearch(stale))
+        XCTAssertTrue(state.quickSearchState.quickSearchWords.isEmpty)
+        XCTAssertEqual(state.quickSearchState.loadingState, .loading)
+    }
+
+    @MainActor func testQuickSearchConfirmationPersistsOnlyOneRemovalBeforeClose() async {
+        let first = QuickSearchWord(name: "A", content: "first")
+        let other = QuickSearchWord(name: "B", content: "second")
+        var initial = QuickSearchReducer.State()
+        initial.quickSearchWords = [first, other]
+        initial.route = .deleteWord(first)
+        let reducer = QuickSearchReducer()
+        var writes = [QuickSearchChange]()
+        let store = Store(initialState: initial) {
+            Reduce<QuickSearchReducer.State, QuickSearchReducer.Action> { state, action in
+                if case .syncQuickSearchWords(let change) = action {
+                    writes.append(change)
+                    return .none
+                }
+                return reducer._reduce(into: &state, action: action)
+            }
+        }
+        await store.send(.deleteWord(first)).finish()
+        XCTAssertNil(store.route)
+        await store.send(.deleteWord(first)).finish()
+        await store.send(.setEditingWord(other)).finish()
+        await store.send(.editWord).finish()
+        await store.send(.moveWord([0], 1)).finish()
+        await store.send(.teardown).finish()
+        XCTAssertEqual(store.quickSearchWords, [other])
+        XCTAssertEqual(writes, [.remove([first.id])])
+    }
+
+    @MainActor func testQuickSearchMovesMatchSwiftUIAndIgnoreExpiredOffsets() {
+        let words = (0..<5).map { QuickSearchWord(name: "Item", content: String($0)) }
+        let reducer = QuickSearchReducer()
+        var state = QuickSearchReducer.State()
+        for mask in 1..<(1 << words.count) {
+            let source = IndexSet(words.indices.filter { mask & (1 << $0) != 0 })
+            for destination in 0...words.count {
+                var expected = words
+                expected.move(fromOffsets: source, toOffset: destination)
+                state.quickSearchWords = words
+                _ = reducer._reduce(into: &state, action: .moveWord(source, destination))
+                XCTAssertEqual(state.quickSearchWords, expected, "mask \(mask), destination \(destination)")
+            }
+        }
+        state.quickSearchWords = words
+        _ = reducer._reduce(into: &state, action: .moveWord([5], 1))
+        _ = reducer._reduce(into: &state, action: .moveWord([1], 6))
+        _ = reducer._reduce(into: &state, action: .deleteWordWithOffsets([1, 5]))
+        XCTAssertEqual(state.quickSearchWords, words)
+        _ = reducer._reduce(into: &state, action: .deleteWordWithOffsets([1, 3]))
+        XCTAssertEqual(state.quickSearchWords, [words[0], words[2], words[4]])
     }
 }
