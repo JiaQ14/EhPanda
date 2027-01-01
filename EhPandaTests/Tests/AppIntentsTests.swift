@@ -968,13 +968,84 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
+    func testVisualIndexCancellingOneWaiterLeavesIndexAndOtherWaiterRunning() async {
+        enableVisualIndex()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+        let gate = AsyncGate()
+        let index = VisualCoverIndex(file: file, extract: { _ in
+            await gate.wait()
+            XCTAssertFalse(Task.isCancelled)
+            return nil
+        })
+        await index.refresh(["1": .init(url: file, revision: "1")], request: .init())
+        await gate.waitUntilBlocked()
+        let exited = expectation(description: "Dismissed results released before extraction completes")
+        let cancelled = await index.waitForTest { exited.fulfill() }
+        let otherFinished = OSAllocatedUnfairLock(initialState: false)
+        let other = await index.waitForTest { otherFinished.withLock { $0 = true } }
+        cancelled.cancel()
+        await fulfillment(of: [exited], timeout: 1)
+        let active = await index.isIndexing
+        XCTAssertTrue(active)
+        XCTAssertFalse(otherFinished.withLock { $0 })
+        await gate.open()
+        await cancelled.value
+        await other.value
+        XCTAssertTrue(otherFinished.withLock { $0 })
+        await index.clear()
+    }
+
+    func testVisualIndexWaiterFollowsReplacementWithoutWaitingForStaleExtraction() async {
+        enableVisualIndex()
+        enum Transition: CaseIterable { case replace, empty, clear }
+        for transition in Transition.allCases {
+            let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+            let gate = AsyncGate()
+            let replacement = AsyncGate()
+            let stopped = expectation(description: "Detached extraction returns")
+            let index = VisualCoverIndex(file: file, extract: { url in
+                if url == file {
+                    await gate.wait()
+                    XCTAssertTrue(Task.isCancelled)
+                    stopped.fulfill()
+                } else {
+                    await replacement.wait()
+                    XCTAssertFalse(Task.isCancelled)
+                }
+                return nil
+            })
+            await index.refresh(["1": .init(url: file, revision: "1")], request: .init())
+            await gate.waitUntilBlocked()
+            let idle = expectation(description: "Current work finished despite stale extraction")
+            let waiter = await index.waitForTest { idle.fulfill() }
+            switch transition {
+            case .replace:
+                let changed = VisualCoverIndex.Snapshot(url: file.appendingPathExtension("2"), revision: "2")
+                await index.refresh(["1": changed], request: .init())
+                await replacement.waitUntilBlocked()
+                await replacement.open()
+            case .empty:
+                await index.refresh([:], request: .init())
+            case .clear:
+                await index.clear()
+            }
+            await fulfillment(of: [idle], timeout: 1)
+            let active = await index.isIndexing
+            XCTAssertFalse(active)
+            await gate.open()
+            await waiter.value
+            await fulfillment(of: [stopped], timeout: 1)
+            await index.clear()
+        }
+    }
+
     func testVisualIndexClearCancelsOnlyTheSupersededWorker() async {
         enableVisualIndex()
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
         let attempts = OSAllocatedUnfairLock(initialState: 0)
         let gate = AsyncGate()
         let stopped = expectation(description: "Old worker noticed clear")
-        let index = VisualCoverIndex(file: file) { _ in
+        let index = VisualCoverIndex(file: file, extract: { _ in
             let number = attempts.withLock { $0 += 1; return $0 }
             if number == 1 {
                 await gate.wait()
@@ -984,7 +1055,7 @@ final class AppIntentsTests: XCTestCase {
                 XCTAssertFalse(Task.isCancelled)
             }
             return nil
-        }
+        })
         let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1")]
         await index.refresh(covers, request: .init())
         await gate.waitUntilBlocked()
@@ -1000,6 +1071,54 @@ final class AppIntentsTests: XCTestCase {
         await index.clear()
     }
 
+    func testVisualIndexDetachedWorkerCannotReleaseNewWaiters() async {
+        enableVisualIndex()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+        let old = AsyncGate()
+        let current = AsyncGate()
+        let staleReturned = expectation(description: "Old extraction returned")
+        let index = VisualCoverIndex(file: file, extract: { url in
+            if url == file {
+                await old.wait()
+                XCTAssertTrue(Task.isCancelled)
+                staleReturned.fulfill()
+            } else {
+                await current.wait()
+                XCTAssertFalse(Task.isCancelled)
+            }
+            return nil
+        })
+        await index.refresh(["1": .init(url: file, revision: "1")], request: .init())
+        await old.waitUntilBlocked()
+        let finished = OSAllocatedUnfairLock(initialState: Set<Int>())
+        let evens = Set(stride(from: 0, to: 16, by: 2))
+        let released = expectation(description: "All dismissed waiters completed")
+        released.expectedFulfillmentCount = evens.count
+        var waiters = [Task<Void, Never>]()
+        for i in 0..<16 {
+            if i == 8 {
+                let next = VisualCoverIndex.Snapshot(url: file.appendingPathExtension("2"), revision: "2")
+                await index.refresh(["1": next], request: .init())
+                await current.waitUntilBlocked()
+            }
+            waiters.append(await index.waitForTest {
+                finished.withLock { _ = $0.insert(i) }
+                if evens.contains(i) { released.fulfill() }
+            })
+        }
+        await old.open()
+        await fulfillment(of: [staleReturned], timeout: 1)
+        for i in evens { waiters[i].cancel() }
+        await fulfillment(of: [released], timeout: 1)
+        XCTAssertEqual(finished.withLock { $0 }, evens)
+        let active = await index.isIndexing
+        XCTAssertTrue(active)
+        await current.open()
+        for waiter in waiters { await waiter.value }
+        XCTAssertEqual(finished.withLock { $0 }, Set(waiters.indices))
+        await index.clear()
+    }
+
     @MainActor func testVisualIndexStopsWhenEnteringPrivateBrowsing() async {
         enableVisualIndex()
         let session = BrowsingSession.shared
@@ -1009,11 +1128,11 @@ final class AppIntentsTests: XCTestCase {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
         let attempts = OSAllocatedUnfairLock(initialState: 0)
         let gate = AsyncGate()
-        let index = VisualCoverIndex(file: file) { _ in
+        let index = VisualCoverIndex(file: file, extract: { _ in
             let number = attempts.withLock { $0 += 1; return $0 }
             if number == 1 { await gate.wait() }
             return nil
-        }
+        })
         let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1"),
                       "2": VisualCoverIndex.Snapshot(url: file, revision: "2")]
         await index.refresh(covers, request: .init())
@@ -1035,10 +1154,10 @@ final class AppIntentsTests: XCTestCase {
         enableVisualIndex()
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
         let attempts = OSAllocatedUnfairLock(initialState: 0)
-        let index = VisualCoverIndex(file: file) { _ in
+        let index = VisualCoverIndex(file: file, extract: { _ in
             attempts.withLock { $0 += 1 }
             return nil
-        }
+        })
         let old = VisualCoverIndex.Request()
         let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1")]
         await index.refresh([:], request: .init())
@@ -1517,6 +1636,16 @@ final class AppIntentsTests: XCTestCase {
             coverURL: nil,
             galleryURL: nil
         )
+    }
+}
+
+private extension VisualCoverIndex {
+    // Enter the wait on the index actor before the test cancels or replaces the work.
+    func waitForTest(_ completion: @escaping @Sendable () -> Void) -> Task<Void, Never> {
+        Task.immediate {
+            await self.finishPendingWork()
+            completion()
+        }
     }
 }
 

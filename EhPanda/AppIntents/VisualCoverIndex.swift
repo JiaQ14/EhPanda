@@ -202,6 +202,7 @@ actor VisualCoverIndex {
     private var loaded = false
     private var generation = 0
     private var worker: Task<Void, Never>?
+    private var idleWaiters = [UUID: AsyncStream<Void>.Continuation]()
     private var latest: Request?
     private var requested = [String: String]()
     private var retryAfter = [String: ContinuousClock.Instant]()
@@ -231,7 +232,7 @@ actor VisualCoverIndex {
         latest = Request()
         generation &+= 1
         worker?.cancel()
-        worker = nil
+        finishWorker()
         requested.removeAll()
         retryAfter.removeAll()
         entries.removeAll()
@@ -259,7 +260,6 @@ actor VisualCoverIndex {
         generation &+= 1
         let token = generation
         worker?.cancel()
-        worker = nil
         if !unchanged || !sameSession || entries.count > covers.count {
             retryAfter = retryAfter.filter { revisions[$0.key] != nil && requested[$0.key] == revisions[$0.key] }
             requested = revisions
@@ -272,7 +272,7 @@ actor VisualCoverIndex {
         let missing = covers.filter {
             entries[$0.key] == nil && (retryAfter[$0.key] ?? instant) <= instant
         }
-        guard !missing.isEmpty else { return }
+        guard !missing.isEmpty else { return finishWorker() }
         worker = Task(priority: .utility) {
             await build(missing, generation: token, session: request.session)
         }
@@ -282,7 +282,7 @@ actor VisualCoverIndex {
     // while the rest are still being computed.
     private func build(_ missing: [String: Snapshot], generation token: Int, session: Int?) async {
         defer {
-            if generation == token { worker = nil }
+            if generation == token { finishWorker() }
         }
         func isCurrent() -> Bool {
             !Task.isCancelled && generation == token && BrowsingSession.canRecord(session)
@@ -342,7 +342,21 @@ actor VisualCoverIndex {
 
     var isIndexing: Bool { worker != nil }
 
+    private func finishWorker() {
+        worker = nil
+        for waiter in idleWaiters.values { waiter.finish() }
+        idleWaiters.removeAll()
+    }
+
     func finishPendingWork() async {
-        while let worker, !Task.isCancelled { await worker.value }
+        // Each view can stop waiting without cancelling the shared indexer.
+        // Follow replacements, not a detached Vision request that may still be running.
+        while worker != nil, !Task.isCancelled {
+            let id = UUID()
+            let (events, completion) = AsyncStream<Void>.makeStream()
+            idleWaiters[id] = completion
+            for await _ in events {}
+            idleWaiters[id] = nil
+        }
     }
 }
