@@ -1184,13 +1184,126 @@ final class AppIntentsTests: XCTestCase {
         session.isPrivate = false
         await service.synchronize(using: setting)
         session.isPrivate = true
-        await service.synchronize(using: setting, historyCleared: true)
+        await service.synchronize(using: setting, requiresRemoval: true)
         let cleared = await recorder.recordedOperations()
         XCTAssertEqual(cleared, [.delete, .index([identifier]), .delete])
         session.isPrivate = false
         await service.synchronize(using: setting)
         let restored = await recorder.recordedOperations()
         XCTAssertEqual(restored.last, .index([identifier]))
+    }
+
+    @MainActor
+    func testPrivateHistoryRemovalRetriesAfterIndexError() async {
+        let recorder = SystemSearchIndexRecorder()
+        let entity = GalleryEntity(gallery: makeGallery())
+        let service = SystemSearchIndexService(
+            entityProvider: { [entity] in [entity] },
+            indexClient: .init(
+                isAvailable: { true },
+                deleteGalleryItems: {
+                    await recorder.recordDelete()
+                    if await recorder.recordedOperations().count == 3 {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                },
+                indexItems: { await recorder.recordIndex($0) }
+            )
+        )
+        var setting = Setting()
+        setting.enablesSystemContentSearch = true
+        let session = BrowsingSession.shared
+        let old = session.isPrivate
+        defer { session.isPrivate = old }
+        session.isPrivate = false
+        await service.synchronize(using: setting)
+        session.isPrivate = true
+        await service.synchronize(using: setting, requiresRemoval: true)
+        let failed = await recorder.recordedOperations()
+        XCTAssertEqual(failed.count, 3)
+        await service.synchronize(using: setting)
+        await service.synchronize(using: setting)
+        let retried = await recorder.recordedOperations()
+        let index = SystemSearchIndexRecorder.Operation.index([GalleryEntity.spotlightIdentifier(for: entity.id)])
+        XCTAssertEqual(retried, [.delete, index, .delete, .delete])
+        session.isPrivate = false
+        await service.synchronize(using: setting)
+        let restored = await recorder.recordedOperations()
+        XCTAssertEqual(restored, [.delete, index, .delete, .delete, index])
+    }
+
+    @MainActor
+    func testHidingCoversWhilePrivateWithdrawsThumbnailsUntilRecordingResumes() async {
+        let recorder = SystemSearchIndexRecorder()
+        var entity = GalleryEntity(gallery: makeGallery())
+        let cover = URL(fileURLWithPath: "/synthetic/cover.jpg")
+        entity.coverURL = cover
+        let thumbnails = OSAllocatedUnfairLock(initialState: [URL?]())
+        let service = SystemSearchIndexService(
+            entityProvider: { [entity] in
+                XCTAssertNotNil(BrowsingSession.recordingID)
+                return [entity]
+            },
+            indexClient: .init(
+                isAvailable: { true },
+                deleteGalleryItems: { await recorder.recordDelete() },
+                indexItems: { items in
+                    thumbnails.withLock { $0.append(items.first?.attributeSet.thumbnailURL) }
+                    await recorder.recordIndex(items)
+                }
+            )
+        )
+        var setting = Setting()
+        setting.enablesSystemContentSearch = true
+        setting.displaysCoversInSystemSearch = true
+        let session = BrowsingSession.shared
+        let old = session.isPrivate
+        defer { session.isPrivate = old }
+        session.isPrivate = false
+        await service.synchronize(using: setting)
+        session.isPrivate = true
+        await service.synchronize(using: setting)
+        let unchanged = await recorder.recordedOperations()
+        XCTAssertEqual(unchanged.count, 2)
+        setting.displaysCoversInSystemSearch = false
+        await service.synchronize(using: setting)
+        await service.synchronize(using: setting)
+        let cleared = await recorder.recordedOperations()
+        XCTAssertEqual(cleared, [.delete, .index([GalleryEntity.spotlightIdentifier(for: entity.id)]), .delete])
+        XCTAssertEqual(thumbnails.withLock { $0 }, [cover])
+        session.isPrivate = false
+        await service.synchronize(using: setting)
+        let restored = await recorder.recordedOperations()
+        XCTAssertEqual(restored.count, 4)
+        XCTAssertEqual(thumbnails.withLock { $0 }, [cover, nil])
+    }
+
+    @MainActor
+    func testSpotlightWithdrawalSurvivesUnavailabilityAndReenableInPrivateMode() async {
+        let recorder = SystemSearchIndexRecorder()
+        let available = OSAllocatedUnfairLock(initialState: false)
+        let service = SystemSearchIndexService(
+            entityProvider: { XCTFail("Private refresh should not fetch titles"); return [] },
+            indexClient: .init(
+                isAvailable: { available.withLock { $0 } },
+                deleteGalleryItems: { await recorder.recordDelete() },
+                indexItems: { _ in XCTFail("Private refresh should not index titles") }
+            )
+        )
+        let session = BrowsingSession.shared
+        let old = session.isPrivate
+        defer { session.isPrivate = old }
+        session.isPrivate = true
+        var setting = Setting()
+        await service.synchronize(using: setting)
+        let unavailable = await recorder.recordedOperations()
+        XCTAssertTrue(unavailable.isEmpty)
+        available.withLock { $0 = true }
+        setting.enablesSystemContentSearch = true
+        await service.synchronize(using: setting)
+        await service.synchronize(using: setting)
+        let retried = await recorder.recordedOperations()
+        XCTAssertEqual(retried, [.delete])
     }
 
     @MainActor
@@ -1261,7 +1374,33 @@ final class AppIntentsTests: XCTestCase {
         await disabling.value
 
         let operations = await recorder.recordedOperations()
-        XCTAssertEqual(operations, [.delete, .delete])
+        // The completed delete already covers the pending disable. No write intervened.
+        XCTAssertEqual(operations, [.delete])
+    }
+
+    @MainActor
+    func testSpotlightPartialWriteRequiresFreshRemovalOnDisable() async {
+        let recorder = SystemSearchIndexRecorder()
+        let entity = GalleryEntity(gallery: makeGallery())
+        let service = SystemSearchIndexService(
+            entityProvider: { [entity] in [entity] },
+            indexClient: .init(
+                isAvailable: { true },
+                deleteGalleryItems: { await recorder.recordDelete() },
+                indexItems: { items in
+                    await recorder.recordIndex(items)
+                    throw CocoaError(.fileWriteUnknown)
+                }
+            )
+        )
+        var setting = Setting()
+        setting.enablesSystemContentSearch = true
+        await service.synchronize(using: setting)
+        setting.enablesSystemContentSearch = false
+        await service.synchronize(using: setting)
+        await service.synchronize(using: setting)
+        let operations = await recorder.recordedOperations()
+        XCTAssertEqual(operations, [.delete, .index([GalleryEntity.spotlightIdentifier(for: entity.id)]), .delete])
     }
 
     @MainActor

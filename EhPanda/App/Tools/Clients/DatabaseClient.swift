@@ -497,7 +497,7 @@ extension DatabaseClient {
             }
         }
         NotificationCenter.default.post(name: Self.historyCleared, object: nil)
-        await SystemSearchIndexService.shared.synchronize(using: fetchSetting(), historyCleared: true)
+        await SystemSearchIndexService.shared.synchronize(using: fetchSetting(), requiresRemoval: true)
     }
     @MainActor func cacheGalleries(_ galleries: [Gallery]) {
         do {
@@ -827,7 +827,11 @@ extension DatabaseClient {
             }
         }
         if change.affectsSystemSearch {
-            await SystemSearchIndexService.shared.synchronizeCurrent(using: self)
+            // Spotlight can retain covers from a previous launch, before we have a snapshot.
+            await SystemSearchIndexService.shared.synchronizeCurrent(
+                using: self,
+                requiresRemoval: current.displaysCoversInSystemSearch && !updated.displaysCoversInSystemSearch
+            )
         }
     }
     @MainActor func updateFilter(_ filter: Filter, range: FilterRange) {

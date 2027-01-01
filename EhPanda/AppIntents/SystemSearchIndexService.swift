@@ -54,7 +54,7 @@ actor SystemSearchIndexService {
     private let indexClient: SystemSearchIndexClient
 
     private var pendingSetting: Setting?
-    private var needsHistoryRemoval = false
+    private var needsRemoval = false
     private var workerTask: Task<Void, Never>?
     private var lastSnapshot: Snapshot?
 
@@ -76,14 +76,15 @@ actor SystemSearchIndexService {
         self.indexClient = indexClient
     }
 
-    func synchronizeCurrent(using database: DatabaseClient) async {
+    func synchronizeCurrent(using database: DatabaseClient, requiresRemoval: Bool = false) async {
         let setting = await database.fetchSetting()
-        await synchronize(using: setting)
+        await synchronize(using: setting, requiresRemoval: requiresRemoval)
     }
 
-    func synchronize(using setting: Setting, historyCleared: Bool = false) async {
+    func synchronize(using setting: Setting, requiresRemoval: Bool = false) async {
         pendingSetting = setting
-        if historyCleared { needsHistoryRemoval = true }
+        // Coalesce refreshes, but never overwrite a queued withdrawal.
+        if requiresRemoval || !setting.enablesSystemContentSearch { needsRemoval = true }
 
         if let workerTask {
             await workerTask.value
@@ -107,6 +108,9 @@ actor SystemSearchIndexService {
     }
 
     private func synchronizeLatest(using setting: Setting) async {
+        if case .enabled(includesCover: true, _) = lastSnapshot, !setting.displaysCoversInSystemSearch {
+            needsRemoval = true
+        }
         guard indexClient.isAvailable() else {
             Logger.error("Spotlight indexing is unavailable on this device.")
             return
@@ -114,9 +118,16 @@ actor SystemSearchIndexService {
 
         // Explicit removal must still work in private mode. Never publish new
         // items until recording resumes, even if a normal refresh is queued.
-        if needsHistoryRemoval || !setting.enablesSystemContentSearch {
-            needsHistoryRemoval = false
-            await applyDisabledSnapshot()
+        if needsRemoval {
+            needsRemoval = false
+            do {
+                try await removeIndexedItems()
+            } catch {
+                // Retry at the next sync, not in a busy loop.
+                needsRemoval = true
+                Logger.error("Unable to remove Spotlight gallery items: \(error)")
+                return
+            }
             guard setting.enablesSystemContentSearch, pendingSetting == nil else { return }
         }
 
@@ -138,13 +149,11 @@ actor SystemSearchIndexService {
         guard snapshot != lastSnapshot else { return }
 
         do {
-            if lastSnapshot != .disabled {
-                try await indexClient.deleteGalleryItems()
-            }
-            // A partial index write must not leave the index marked as empty.
-            lastSnapshot = nil
+            try await removeIndexedItems()
             guard pendingSetting == nil, BrowsingSession.canRecord(session) else { return }
             if !uniqueEntities.isEmpty {
+                // An interrupted write may already have published some items.
+                lastSnapshot = nil
                 try await indexClient.indexItems(uniqueEntities.map {
                     $0.searchableItem(includesCover: includesCover)
                 })
@@ -156,13 +165,11 @@ actor SystemSearchIndexService {
         }
     }
 
-    private func applyDisabledSnapshot() async {
+    private func removeIndexedItems() async throws {
         guard lastSnapshot != .disabled else { return }
-        do {
-            try await indexClient.deleteGalleryItems()
-            lastSnapshot = .disabled
-        } catch {
-            Logger.error("Unable to remove Spotlight gallery items: \(error)")
-        }
+        // Do not trust the previous snapshot if deletion partially succeeds.
+        lastSnapshot = nil
+        try await indexClient.deleteGalleryItems()
+        lastSnapshot = .disabled
     }
 }
