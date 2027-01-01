@@ -124,16 +124,40 @@ enum CoverVerification {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
+    // Keep one extra batch for files replaced or removed after the snapshot.
+    // Unindexed covers and equal distances use the same ID tie-break as the final ranking.
+    static func shortlist(
+        ids: some Sequence<String>, distances: [String: Double]
+    ) -> [String] {
+        let limit = 48
+        var best = [(distance: Double, id: String)]()
+        best.reserveCapacity(limit * 2)
+        var cutoff: (Double, String)?
+        for id in ids {
+            let value = distances[id] ?? .infinity
+            let candidate = (value.isFinite && value >= 0 ? value : .infinity, id)
+            if let cutoff, candidate >= cutoff { continue }
+            best.append(candidate)
+            if best.count == limit * 2 {
+                best.sort(by: <)
+                best.removeLast(limit)
+                cutoff = best[limit - 1]
+            }
+        }
+        best.sort(by: <)
+        return best.prefix(limit).map(\.id)
+    }
+
     static func matches(
         image: CGImage, distances: [String: Double], covers: [String: VisualCoverIndex.Snapshot]
     ) -> [String: Double] {
         guard !covers.isEmpty, let query = Query(image) else { return [:] }
         var scores = [String: Double]()
-        let nearest = covers.keys.sorted { (distances[$0] ?? .infinity) < (distances[$1] ?? .infinity) }
-        for key in nearest.prefix(24) {
+        for key in shortlist(ids: covers.keys, distances: distances) {
             guard !Task.isCancelled else { return [:] }
             guard let cover = covers[key], let preview = thumbnail(cover.url) else { continue }
             scores[key] = query.similarity(to: preview)
+            if scores.count == 24 { break }
         }
         return scores
     }

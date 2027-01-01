@@ -450,6 +450,76 @@ final class AppIntentsTests: XCTestCase {
         }
     }
 
+    func testVisualShortlistMatchesFullSort() {
+        for count in [0, 1, 23, 24, 25, 47, 48, 49, 95, 96, 97, 277, 1_000] {
+            let ids = (0..<count).map { String(10000 + $0) }
+            var distances = [String: Double]()
+            for (index, id) in ids.enumerated() {
+                switch index % 13 {
+                case 0: continue
+                case 1: distances[id] = .nan
+                case 2: distances[id] = -.infinity
+                case 3: distances[id] = -0.1
+                default: distances[id] = Double(index % 7) / 10
+                }
+            }
+            let expected = ids.sorted {
+                let a = distances[$0].flatMap { $0 >= 0 ? $0 : nil } ?? .infinity
+                let b = distances[$1].flatMap { $0 >= 0 ? $0 : nil } ?? .infinity
+                return a == b ? $0 < $1 : a < b
+            }.prefix(48)
+            for order in [ids, Array(ids.reversed())] {
+                XCTAssertEqual(CoverVerification.shortlist(ids: order, distances: distances), Array(expected))
+                XCTAssertEqual(CoverVerification.shortlist(ids: order, distances: [:]), Array(ids.prefix(48)))
+            }
+        }
+    }
+
+    func testVisualShortlistCost() {
+        let ids = (0..<10_000).map { String(10000 + $0) }
+        let distances = Dictionary(uniqueKeysWithValues: ids.enumerated().map {
+            ($1, Double(($0 * 7_919) % 10_000) / 10_000)
+        })
+        var full = [Double]()
+        var bounded = [Double]()
+        for _ in 0..<6 {
+            let start = CFAbsoluteTimeGetCurrent()
+            let sorted = ids.sorted { (distances[$0] ?? .infinity) < (distances[$1] ?? .infinity) }
+            let middle = CFAbsoluteTimeGetCurrent()
+            let shortlist = CoverVerification.shortlist(ids: ids, distances: distances)
+            let end = CFAbsoluteTimeGetCurrent()
+            XCTAssertEqual(shortlist, Array(sorted.prefix(48)))
+            full.append((middle - start) * 1_000)
+            bounded.append((end - middle) * 1_000)
+        }
+        print("VisualShortlist 10000 ms (warmup first):", full, bounded)
+    }
+
+    func testVisualVerificationShortlistIsStableAndSkipsMissingFiles() throws {
+        let image = try syntheticCover()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".jpg")
+        try XCTUnwrap(VisualImage.jpeg(image, maxSize: 120)).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let ids = (101...160).map(String.init)
+        let cover = VisualCoverIndex.Snapshot(url: file, revision: "1")
+        let covers = Dictionary(uniqueKeysWithValues: ids.map { ($0, cover) })
+        let equal = covers.mapValues { _ in 0.25 }
+        for distances in [[:], equal, ["159": .nan, "160": -1, "158": .infinity]] {
+            let scores = CoverVerification.matches(image: image, distances: distances, covers: covers)
+            XCTAssertEqual(scores.keys.sorted(), Array(ids.prefix(24)))
+        }
+        let partial = CoverVerification.matches(image: image, distances: ["160": 0.01], covers: covers)
+        XCTAssertEqual(partial.keys.sorted(), Array(ids.prefix(23)) + ["160"])
+
+        var broken = covers
+        for id in ids.prefix(24) {
+            broken[id] = .init(url: file.appendingPathExtension(id), revision: "missing")
+        }
+        let distances = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, Double($0) / 100) })
+        let scores = CoverVerification.matches(image: image, distances: distances, covers: broken)
+        XCTAssertEqual(scores.keys.sorted(), Array(ids[24..<48]))
+    }
+
     func testVisualVerificationMatchesResizedCoversAndRejectsBlankImages() throws {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 320, height: 480, bitsPerComponent: 8, bytesPerRow: 0,
