@@ -11,6 +11,7 @@ import Kingfisher
 import SwiftUI
 import CryptoKit
 import Vision
+import os
 @testable import EhPanda
 
 final class AppIntentsTests: XCTestCase {
@@ -875,7 +876,145 @@ final class AppIntentsTests: XCTestCase {
             <div class="gtl" title="language:english">english</div></a></td></tr></table>
             """.utf8)
 
+    private func enableVisualIndex() {
+        let key = "appIntent.enablesVisualSearch"
+        let previous = UserDefaults.standard.object(forKey: key)
+        addTeardownBlock { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    func testVisualIndexBacksOffFailuresButRetriesChangedCovers() async {
+        enableVisualIndex()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let time = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+        let index = VisualCoverIndex(file: file, now: { time.withLock { $0 } }) { _ in
+            attempts.withLock { $0 += 1 }
+            return nil
+        }
+        let covers = Dictionary(uniqueKeysWithValues: (1...100).map {
+            (String($0), VisualCoverIndex.Snapshot(url: file.appendingPathExtension(String($0)), revision: "1"))
+        })
+        for _ in 0..<5 {
+            await index.refresh(covers, request: .init())
+            await index.finishPendingWork()
+        }
+        XCTAssertEqual(attempts.withLock { $0 }, 100)
+        var changed = covers
+        changed["1"] = .init(url: file.appendingPathExtension("1"), revision: "2")
+        await index.refresh(changed, request: .init())
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 101)
+        await index.refresh([:], request: .init())
+        await index.refresh(changed, request: .init())
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 201)
+        await index.clear()
+        await index.refresh(changed, request: .init())
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 301)
+        time.withLock { $0 += .seconds(30) }
+        await index.refresh(changed, request: .init())
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 401)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testVisualIndexClearCancelsOnlyTheSupersededWorker() async {
+        enableVisualIndex()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let gate = AsyncGate()
+        let stopped = expectation(description: "Old worker noticed clear")
+        let index = VisualCoverIndex(file: file) { _ in
+            let number = attempts.withLock { $0 += 1; return $0 }
+            if number == 1 {
+                await gate.wait()
+                XCTAssertTrue(Task.isCancelled)
+                stopped.fulfill()
+            } else {
+                XCTAssertFalse(Task.isCancelled)
+            }
+            return nil
+        }
+        let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1")]
+        await index.refresh(covers, request: .init())
+        await gate.waitUntilBlocked()
+        await index.refresh(covers, request: .init())
+        await index.clear()
+        await index.refresh(covers, request: .init())
+        await index.finishPendingWork()
+        await gate.open()
+        await fulfillment(of: [stopped], timeout: 2)
+        await index.refresh(covers, request: .init())
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 2)
+        await index.clear()
+    }
+
+    @MainActor func testVisualIndexStopsWhenEnteringPrivateBrowsing() async {
+        enableVisualIndex()
+        let session = BrowsingSession.shared
+        let old = session.isPrivate
+        session.isPrivate = false
+        defer { session.isPrivate = old }
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let gate = AsyncGate()
+        let index = VisualCoverIndex(file: file) { _ in
+            let number = attempts.withLock { $0 += 1; return $0 }
+            if number == 1 { await gate.wait() }
+            return nil
+        }
+        let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1"),
+                      "2": VisualCoverIndex.Snapshot(url: file, revision: "2")]
+        await index.refresh(covers, request: .init())
+        await gate.waitUntilBlocked()
+        session.isPrivate = true
+        await gate.open()
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+        let active = await index.isIndexing
+        XCTAssertFalse(active)
+        session.isPrivate = false
+        await index.refresh(covers, request: .init())
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 3)
+        await index.clear()
+    }
+
+    func testVisualIndexRejectsLateSnapshotsAndCancelledRefreshes() async {
+        enableVisualIndex()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".plist")
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let index = VisualCoverIndex(file: file) { _ in
+            attempts.withLock { $0 += 1 }
+            return nil
+        }
+        let old = VisualCoverIndex.Request()
+        let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1")]
+        await index.refresh([:], request: .init())
+        await index.refresh(covers, request: old)
+        await index.finishPendingWork()
+        let beforeClear = VisualCoverIndex.Request()
+        await index.clear()
+        await index.refresh(covers, request: beforeClear)
+        await index.finishPendingWork()
+        await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await index.refresh(covers, request: .init())
+        }.value
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 0)
+        await index.refresh(covers, request: .init())
+        await index.finishPendingWork()
+        XCTAssertEqual(attempts.withLock { $0 }, 1)
+        await index.clear()
+    }
+
     func testVisualIndexSurvivesReloadAndInvalidatesChangedCovers() async throws {
+        enableVisualIndex()
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -887,18 +1026,18 @@ final class AppIntentsTests: XCTestCase {
         }
         let covers = ["123": VisualCoverIndex.Snapshot(url: url, revision: "1")]
         let first = VisualCoverIndex(file: file)
-        await first.refresh(covers)
+        await first.refresh(covers, request: .init())
         await first.finishPendingWork()
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         let restored = VisualCoverIndex(file: file)
         try FileManager.default.removeItem(at: url)
-        await restored.refresh(covers)
+        await restored.refresh(covers, request: .init())
         let hits = await restored.distances(to: feature, covers: covers)
         XCTAssertLessThan(try XCTUnwrap(hits["123"]), 0.001)
         let changed = ["123": VisualCoverIndex.Snapshot(url: url, revision: "2")]
         let stale = await restored.distances(to: feature, covers: changed)
         XCTAssertTrue(stale.isEmpty)
-        await restored.refresh([:])
+        await restored.refresh([:], request: .init())
         let removed = await restored.distances(to: feature, covers: covers)
         XCTAssertTrue(removed.isEmpty)
         await restored.clear()

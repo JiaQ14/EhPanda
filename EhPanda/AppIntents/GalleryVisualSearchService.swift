@@ -210,11 +210,11 @@ final class GalleryVisualSearchService: @unchecked Sendable {
     }
 
     func refreshIndex() async {
-        guard AppIntentPreferences.enablesVisualSearch, let epoch = BrowsingSession.recordingID else { return }
-        let covers = VisualCoverIndex.covers(await galleryService.visualLibrary())
-        guard AppIntentPreferences.enablesVisualSearch, !Task.isCancelled,
-              BrowsingSession.canRecord(epoch) else { return }
-        await index.refresh(covers)
+        let request = VisualCoverIndex.Request()
+        guard AppIntentPreferences.enablesVisualSearch, request.session != nil, !Task.isCancelled else { return }
+        let library = await galleryService.visualLibrary()
+        guard !Task.isCancelled, BrowsingSession.canRecord(request.session) else { return }
+        await index.refresh(VisualCoverIndex.covers(library), request: request)
     }
 
     func search(
@@ -223,15 +223,14 @@ final class GalleryVisualSearchService: @unchecked Sendable {
     ) async -> VisualGallerySearchOutput? {
         // A cancelled or superseded request must not navigate to an empty results screen.
         guard scope.isCurrent else { return nil }
-        let epoch = BrowsingSession.recordingID
+        let request = VisualCoverIndex.Request()
+        let epoch = request.session
         async let target = try? GenerateImageFeaturePrintRequest(.revision2).perform(on: image)
         async let recognized = recognizeText(in: image)
         let library = await galleryService.visualLibrary()
         guard scope.isCurrent else { return nil }
         let covers = VisualCoverIndex.covers(library)
-        if BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch, !Task.isCancelled {
-            await index.refresh(covers)
-        }
+        if epoch != nil { await index.refresh(covers, request: request) }
         let feature = await target
         guard scope.isCurrent else { return nil }
         var distances = [String: Double]()

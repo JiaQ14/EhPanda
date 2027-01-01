@@ -181,16 +181,34 @@ actor VisualCoverIndex {
         let feature: FeaturePrintObservation
     }
 
+    // Capture before fetching the library: two snapshots can arrive out of order.
+    struct Request {
+        let started = ContinuousClock.now
+        let session = BrowsingSession.recordingID
+    }
+
     private let file: URL
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private let extract: @Sendable (URL) async -> FeaturePrintObservation?
     private var entries = [String: Entry]()
     private var loaded = false
     private var generation = 0
     private var worker: Task<Void, Never>?
+    private var latest: Request?
     private var requested = [String: String]()
+    private var retryAfter = [String: ContinuousClock.Instant]()
     private var needsSave = false
 
-    init(file: URL = URL.cachesDirectory.appending(path: "VisualCovers-v1.plist")) {
+    init(
+        file: URL = URL.cachesDirectory.appending(path: "VisualCovers-v1.plist"),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+        extract: @escaping @Sendable (URL) async -> FeaturePrintObservation? = {
+            try? await GenerateImageFeaturePrintRequest(.revision2).perform(on: $0)
+        }
+    ) {
         self.file = file
+        self.now = now
+        self.extract = extract
     }
 
     static func covers(_ items: [GalleryCacheItem]) -> [String: Snapshot] {
@@ -202,19 +220,27 @@ actor VisualCoverIndex {
     }
 
     func clear() {
+        latest = Request()
         generation &+= 1
         worker?.cancel()
         worker = nil
         requested.removeAll()
+        retryAfter.removeAll()
         entries.removeAll()
         needsSave = false
         loaded = true
         try? FileManager.default.removeItem(at: file)
     }
 
-    func refresh(_ covers: [String: Snapshot]) {
+    func refresh(_ covers: [String: Snapshot], request: Request) {
+        guard !Task.isCancelled, AppIntentPreferences.enablesVisualSearch, BrowsingSession.canRecord(request.session),
+              latest.map({ request.started > $0.started }) ?? true else { return }
+        let sameSession = latest?.session == request.session
+        latest = request
         let revisions = covers.mapValues(\.revision)
-        if worker != nil && requested == revisions { return }
+        let unchanged = requested == revisions
+        if unchanged && sameSession && worker != nil { return }
+        if unchanged && loaded && worker == nil && !needsSave && entries.count == covers.count { return }
         if !loaded {
             loaded = true
             if let data = try? Data(contentsOf: file, options: .mappedIfSafe),
@@ -226,30 +252,48 @@ actor VisualCoverIndex {
         let token = generation
         worker?.cancel()
         worker = nil
-        requested = revisions
-        let oldCount = entries.count
-        entries = entries.filter { revisions[$0.key] == $0.value.revision }
-        if oldCount != entries.count { needsSave = true }
+        if !unchanged || !sameSession || entries.count > covers.count {
+            retryAfter = retryAfter.filter { revisions[$0.key] != nil && requested[$0.key] == revisions[$0.key] }
+            requested = revisions
+            let oldCount = entries.count
+            entries = entries.filter { revisions[$0.key] == $0.value.revision }
+            if oldCount != entries.count { needsSave = true }
+        }
         if needsSave { save() }
-        let missing = covers.filter { entries[$0.key] == nil }
+        let instant = now()
+        let missing = covers.filter {
+            entries[$0.key] == nil && (retryAfter[$0.key] ?? instant) <= instant
+        }
         guard !missing.isEmpty else { return }
         worker = Task(priority: .utility) {
-            await build(missing, generation: token)
+            await build(missing, generation: token, session: request.session)
         }
     }
 
     // Index the full shelf in the background. A query can use completed entries
     // while the rest are still being computed.
-    private func build(_ missing: [String: Snapshot], generation token: Int) async {
+    private func build(_ missing: [String: Snapshot], generation token: Int, session: Int?) async {
+        defer {
+            if generation == token { worker = nil }
+        }
+        func isCurrent() -> Bool {
+            !Task.isCancelled && generation == token && BrowsingSession.canRecord(session)
+                && AppIntentPreferences.enablesVisualSearch
+        }
         // Geometric checkpoints keep interrupted work without rewriting a large
         // library on every cover.
         var checkpoint = max(16, entries.count)
         var completed = 0
         for (id, cover) in missing {
-            guard !Task.isCancelled, generation == token else { return }
-            guard let feature = try? await GenerateImageFeaturePrintRequest(.revision2).perform(on: cover.url)
-            else { continue }
-            guard !Task.isCancelled, generation == token else { return }
+            guard isCurrent() else { return }
+            let result = await extract(cover.url)
+            guard isCurrent() else { return }
+            guard let feature = result else {
+                // Failed decodes are transient. Never persist a negative entry.
+                retryAfter[id] = now() + .seconds(30)
+                continue
+            }
+            retryAfter[id] = nil
             entries[id] = Entry(revision: cover.revision, feature: feature)
             needsSave = true
             completed += 1
@@ -258,9 +302,7 @@ actor VisualCoverIndex {
                 checkpoint *= 2
             }
         }
-        guard token == generation else { return }
-        if needsSave { save() }
-        worker = nil
+        if needsSave && isCurrent() { save() }
     }
 
     private func save() {
@@ -283,6 +325,7 @@ actor VisualCoverIndex {
     func distances(to target: FeaturePrintObservation, covers: [String: Snapshot]) -> [String: Double] {
         var result = [String: Double]()
         for (id, cover) in covers {
+            guard !Task.isCancelled else { return [:] }
             guard let entry = entries[id], entry.revision == cover.revision else { continue }
             result[id] = try? target.distance(to: entry.feature)
         }
@@ -292,6 +335,6 @@ actor VisualCoverIndex {
     var isIndexing: Bool { worker != nil }
 
     func finishPendingWork() async {
-        await worker?.value
+        while let worker, !Task.isCancelled { await worker.value }
     }
 }
