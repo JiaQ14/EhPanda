@@ -155,10 +155,10 @@ struct TagTranslatorRequest: Request {
     }
 }
 
-// MARK: Fetch ListItems
-protocol GalleryListRequest: Request {}
+// MARK: Cancellable reads
+protocol CancellableReadRequest: Request {}
 
-extension GalleryListRequest {
+extension CancellableReadRequest {
     // Cancelling a superseded read should stop its subscription and retries.
     // Mutations like favorites and ratings keep their existing completion semantics.
     func response() async -> Result<Response, AppError> {
@@ -172,6 +172,9 @@ extension GalleryListRequest {
         }
     }
 }
+
+// MARK: Fetch ListItems
+protocol GalleryListRequest: CancellableReadRequest {}
 
 struct SearchGalleriesRequest: GalleryListRequest {
     let keyword: String
@@ -529,7 +532,7 @@ struct GalleryTorrentsRequest: Request {
     }
 }
 
-struct GalleryPreviewURLsRequest: Request {
+struct GalleryPreviewURLsRequest: CancellableReadRequest {
     let galleryURL: URL
     let pageNum: Int
 
@@ -543,7 +546,7 @@ struct GalleryPreviewURLsRequest: Request {
     }
 }
 
-struct MPVKeysRequest: Request {
+struct MPVKeysRequest: CancellableReadRequest {
     let mpvURL: URL
 
     var publisher: AnyPublisher<(String, [Int: String]), AppError> {
@@ -556,7 +559,7 @@ struct MPVKeysRequest: Request {
     }
 }
 
-struct ThumbnailURLsRequest: Request {
+struct ThumbnailURLsRequest: CancellableReadRequest {
     let galleryURL: URL
     let pageNum: Int
 
@@ -570,7 +573,7 @@ struct ThumbnailURLsRequest: Request {
     }
 }
 
-struct GalleryNormalImageURLRefetchRequest: Request {
+struct GalleryNormalImageURLRefetchRequest: CancellableReadRequest {
     let index: Int
     let pageNum: Int
     let galleryURL: URL
@@ -586,7 +589,8 @@ struct GalleryNormalImageURLRefetchRequest: Request {
                 imageURL(at: stored)
                     .flatMap { url, identifier, response -> AnyPublisher<Response, AppError> in
                         guard url == storedImageURL, let identifier else {
-                            return Just(([index: url], response)).setFailureType(to: AppError.self).eraseToAnyPublisher()
+                            return Just(([index: url], response))
+                                .setFailureType(to: AppError.self).eraseToAnyPublisher()
                         }
                         let next = stored.appending(queryItems: [.skipServerIdentifier: identifier])
                         return imageURL(at: next)
@@ -627,7 +631,7 @@ struct GalleryNormalImageURLRefetchRequest: Request {
     }
 }
 
-struct GalleryMPVImageURLRequest: Request {
+struct GalleryMPVImageURLRequest: CancellableReadRequest {
     let gid: Int
     let index: Int
     let mpvKey: String

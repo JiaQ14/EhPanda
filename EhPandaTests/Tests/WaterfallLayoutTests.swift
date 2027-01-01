@@ -2783,6 +2783,98 @@ final class ReadingImageLoadRequestGateTests: XCTestCase {
 
 final class ReadingReloadStateTests: XCTestCase {
     @MainActor
+    func testMPVKeyRequestIsSharedAcrossBatchesAndLateThumbnailsAreIgnored() {
+        let mpv = URL(string: "https://gallery.invalid/mpv/1")!
+        var state = ReadingReducer.State()
+        state.gallery = Gallery(gid: "123", token: "", title: "Test", rating: 4, tags: [], category: .manga,
+                                pageCount: 120, postedDate: .distantPast, coverURL: nil, galleryURL: mpv)
+        let revision = state.forceRefreshID
+        let keys = Dictionary(uniqueKeysWithValues: (1...120).map { ($0, "key") })
+        var keyRequests = [Int]()
+        var thumbnailRequests = [Int]()
+        var pages = [Int]()
+        let reducer = ReadingReducer()
+        let store = Store(initialState: state) {
+            Reduce<ReadingReducer.State, ReadingReducer.Action> { state, action in
+                let effect = reducer._reduce(into: &state, action: action)
+                switch action {
+                case .fetchThumbnailURLs(let index): thumbnailRequests.append(index)
+                case .fetchMPVKeys(let index, _): keyRequests.append(index)
+                case .fetchMPVImageURL(let index, _): pages.append(index)
+                default: return effect
+                }
+                return .none
+            }
+        } withDependencies: { $0.urlClient = .live }
+        store.send(.fetchImageURLs(40))
+        store.send(.fetchImageURLs(41))
+        store.send(.fetchThumbnailURLsDone(40, .success([40: mpv]), revision: revision))
+        store.send(.fetchThumbnailURLsDone(41, .success([41: mpv]), revision: revision))
+        store.send(.fetchImageURLs(100))
+        XCTAssertEqual(keyRequests, [40])
+        XCTAssertEqual(thumbnailRequests, [40, 41])
+        store.send(.fetchMPVKeysDone(41, .failure(.networkingFailed), revision: revision))
+        XCTAssertEqual(store.mpvKeyRequestIndex, 40)
+        store.send(.fetchMPVKeysDone(40, .success(("mpv", keys)), revision: revision))
+        XCTAssertEqual(pages.sorted(), [40, 41, 100])
+        XCTAssertTrue(store.pendingImageIndices.isEmpty)
+        XCTAssertEqual(store.imageURLLoadingStates[39], .idle)
+        XCTAssertEqual(store.imageURLLoadingStates[42], .idle)
+        store.send(.fetchThumbnailURLsDone(41, .failure(.networkingFailed), revision: revision))
+        XCTAssertEqual(store.imageURLLoadingStates[41], .loading)
+        store.send(.fetchThumbnailURLsDone(100, .success([100: mpv]), revision: revision))
+        XCTAssertEqual(keyRequests, [40])
+        XCTAssertEqual(pages.count, 3)
+    }
+
+    @MainActor
+    func testMPVPrefetchIncludesLoadingNeighborsAndStopReleasesThem() {
+        let reducer = ReadingReducer()
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 40
+        state.mpvKeyRequestIndex = 2
+        state.pendingImageIndices = [2]
+        state.imageURLLoadingStates = Dictionary(uniqueKeysWithValues: (1...40).map { ($0, .loading) })
+        _ = reducer._reduce(into: &state, action: .prefetchImages(2, 5))
+        XCTAssertEqual(state.pendingImageIndices, Set(1...6))
+        let revision = state.forceRefreshID
+        _ = reducer._reduce(into: &state, action: .stopLoading)
+        XCTAssertTrue(state.pendingImageIndices.isEmpty)
+        XCTAssertNil(state.mpvKeyRequestIndex)
+        XCTAssertTrue(state.imageURLLoadingStates.values.allSatisfy { $0 == .idle })
+        let stopped = state
+        _ = reducer._reduce(into: &state, action: .fetchMPVKeysDone(2, .failure(.networkingFailed), revision: revision))
+        XCTAssertTrue(state == stopped)
+    }
+
+    @MainActor
+    func testMPVRejectsIncompletePageMapAndReleasesAllWaitingBatches() {
+        let reducer = ReadingReducer()
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 42
+        let keys = Dictionary(uniqueKeysWithValues: (0..<42).map { ($0, "key") })
+        for result: Result<(String, [Int: String]), AppError> in [
+            .success(("mpv", keys)), .failure(.networkingFailed)
+        ] {
+            state.resetRemoteImageLoadingState()
+            state.mpvKeyRequestIndex = 1
+            state.pendingImageIndices = [1, 41, 42]
+            state.imageURLs[41] = URL(fileURLWithPath: "/tmp/local.jpg")
+            state.imageURLLoadingStates = [1: .loading, 2: .loading, 41: .idle, 42: .loading]
+            let revision = state.forceRefreshID
+            _ = reducer._reduce(into: &state, action: .fetchMPVKeysDone(1, result, revision: revision))
+            XCTAssertNil(state.mpvKey)
+            XCTAssertNil(state.mpvKeyRequestIndex)
+            XCTAssertTrue(state.pendingImageIndices.isEmpty)
+            XCTAssertEqual(state.imageURLLoadingStates[41], .idle)
+            let error: AppError = (try? result.get()) == nil ? .networkingFailed : .notFound
+            XCTAssertEqual(state.imageURLLoadingStates[1], .failed(error))
+            XCTAssertEqual(state.imageURLLoadingStates[42], .failed(error))
+            XCTAssertEqual(state.imageURLLoadingStates[2], .idle)
+        }
+    }
+
+    @MainActor
     func testReloadDiscardsPreviousURLAndKeyResponses() {
         let reducer = ReadingReducer()
         let url = URL(string: "https://gallery.invalid/stale")!
@@ -2790,6 +2882,7 @@ final class ReadingReloadStateTests: XCTestCase {
         state.gallery.pageCount = 2
         let old = state.forceRefreshID
         state.resetRemoteImageLoadingState()
+        state.mpvKeyRequestIndex = 1
         state.previewLoadingStates[1] = .loading
         state.imageURLLoadingStates = [1: .loading, 2: .loading]
         state.pendingImageIndices = [1, 2]
@@ -2806,6 +2899,7 @@ final class ReadingReloadStateTests: XCTestCase {
             XCTAssertTrue(current == state, name)
         }
         let revision = state.forceRefreshID
+        state.mpvKeyRequestIndex = nil
         _ = reducer._reduce(into: &state, action: .fetchPreviewURLsDone(1, .success([1: url]), revision: revision))
         XCTAssertEqual(state.previewURLs[1], url)
         _ = reducer._reduce(into: &state, action: .fetchThumbnailURLsDone(1, .failure(.notFound), revision: revision))
@@ -3031,11 +3125,13 @@ final class ReadingReloadStateTests: XCTestCase {
     func testMPVResumesAtRequestedPagesInsteadOfRestartingAtCover() async {
         var state = ReadingReducer.State()
         state.gallery.pageCount = 100
+        state.mpvKeyRequestIndex = 63
         state.pendingImageIndices = [63, 64]
         state.imageURLLoadingStates = [63: .loading, 64: .loading]
         let keys = Dictionary(uniqueKeysWithValues: (1...100).map { ($0, "key") })
         let store = TestStore(initialState: state) { ReadingReducer() }
         await store.send(.fetchMPVKeysDone(63, .success(("mpv", keys)), revision: state.forceRefreshID)) {
+            $0.mpvKeyRequestIndex = nil
             $0.mpvKey = "mpv"
             $0.mpvImageKeys = keys
             $0.pendingImageIndices = []
@@ -4305,6 +4401,28 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
             try await task.value
             XCTFail("Expected cancellation")
         } catch is CancellationError {}
+    }
+
+    func testCancellingReaderRetryStopsActiveTransfer() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        let url = URL(string: "https://gallery.invalid/image/200")!
+        let request = GalleryNormalImageURLRefetchRequest(
+            index: 200, pageNum: 4, galleryURL: url, thumbnailURL: url, storedImageURL: url, session: worker.session
+        )
+        let task = Task { await request.response() }
+        for _ in 0..<100 where !GalleryDownloadProtocol.hasSlowPage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(GalleryDownloadProtocol.hasSlowPage)
+        task.cancel()
+        for _ in 0..<100 where GalleryDownloadProtocol.hasSlowPage {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(GalleryDownloadProtocol.hasSlowPage)
+        GalleryDownloadProtocol.releaseSlowPage()
+        if case .success = await task.value { XCTFail("Cancelled retry returned a page") }
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/image/200"])
     }
 
     func testReaderRetryUsesFreshLinkWithoutRequiringAlternateServer() async throws {
