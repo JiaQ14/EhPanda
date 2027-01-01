@@ -33,6 +33,7 @@ actor SystemSearchIndexService {
         let uploader: String
         let pageCount: Int
         let coverURL: URL?
+        let coverRevision: String?
 
         init(entity: GalleryEntity, includesCover: Bool) {
             id = entity.id
@@ -42,6 +43,7 @@ actor SystemSearchIndexService {
             coverURL = includesCover && entity.coverURL?.isFileURL == true
                 ? entity.coverURL
                 : nil
+            coverRevision = coverURL == nil ? nil : entity.coverRevision
         }
     }
 
@@ -50,7 +52,7 @@ actor SystemSearchIndexService {
         case enabled(includesCover: Bool, galleries: [GallerySnapshot])
     }
 
-    private let entityProvider: @Sendable () async -> [GalleryEntity]
+    private let entityProvider: @Sendable (_ includesCover: Bool) async -> [GalleryEntity]
     private let indexClient: SystemSearchIndexClient
 
     private var pendingSetting: Setting?
@@ -62,14 +64,14 @@ actor SystemSearchIndexService {
         galleryService: IntentGalleryService = .shared,
         index: CSSearchableIndex = .default()
     ) {
-        entityProvider = {
-            await galleryService.systemSearchEntities(recentLimit: 100)
+        entityProvider = { includesCover in
+            await galleryService.systemSearchEntities(includesCover: includesCover)
         }
         indexClient = .live(index: index)
     }
 
     init(
-        entityProvider: @escaping @Sendable () async -> [GalleryEntity],
+        entityProvider: @escaping @Sendable (_ includesCover: Bool) async -> [GalleryEntity],
         indexClient: SystemSearchIndexClient
     ) {
         self.entityProvider = entityProvider
@@ -132,14 +134,14 @@ actor SystemSearchIndexService {
         }
 
         guard let session = BrowsingSession.recordingID else { return }
-        let entities = await entityProvider()
+        let includesCover = setting.displaysCoversInSystemSearch
+        let entities = await entityProvider(includesCover)
         guard pendingSetting == nil, BrowsingSession.canRecord(session) else { return }
 
         var seen = Set<String>()
         let uniqueEntities = entities
             .filter { seen.insert($0.id).inserted }
             .sorted { $0.id < $1.id }
-        let includesCover = setting.displaysCoversInSystemSearch
         let snapshot = Snapshot.enabled(
             includesCover: includesCover,
             galleries: uniqueEntities.map {

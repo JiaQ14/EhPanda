@@ -1,6 +1,8 @@
 import XCTest
 import SwiftUI
 import ComposableArchitecture
+import CoreSpotlight
+import os
 @testable import EhPanda
 
 // A newly launched XCTest host may run tests before its scene has connected.
@@ -55,6 +57,79 @@ final class PerfShelfTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testSpotlightRefreshesReplacedCoverOnlyWhenDisplayed() async throws {
+        let items = try makeBooks(2)
+        var cache = CacheClient.noop
+        cache.items = { items }
+        let galleries = IntentGalleryService(databaseClient: .noop, cacheClient: cache)
+        let recent = GalleryEntity(gallery: items[0].gallery)
+        let cover = try XCTUnwrap(items[0].coverFileURL)
+        let other = try XCTUnwrap(items[1].coverFileURL)
+        let writes = OSAllocatedUnfairLock(initialState: [[URL?]]())
+        let service = SystemSearchIndexService(
+            entityProvider: { includesCover in
+                let cached = await galleries.cachedEntities(includesCover: includesCover)
+                if !includesCover {
+                    XCTAssertTrue(cached.allSatisfy { $0.coverRevision == nil && $0.coverURL == nil })
+                }
+                return IntentGalleryService.merging(primary: [recent], cached: cached)
+            },
+            indexClient: .init(
+                isAvailable: { true },
+                deleteGalleryItems: {},
+                indexItems: { entries in
+                    let thumbnails = entries.map { $0.attributeSet.thumbnailURL }
+                    writes.withLock { $0.append(thumbnails) }
+                }
+            )
+        )
+        var setting = Setting()
+        setting.enablesSystemContentSearch = true
+        setting.displaysCoversInSystemSearch = true
+        await service.synchronize(using: setting)
+        await service.synchronize(using: setting)
+        XCTAssertEqual(writes.withLock { $0 }, [[cover, other]])
+        let manager = FileManager.default
+        let oldDate = try XCTUnwrap(manager.attributesOfItem(atPath: cover.path)[.modificationDate] as? Date)
+        try Data(contentsOf: cover).write(to: cover, options: .atomic)
+        try manager.setAttributes([.modificationDate: oldDate], ofItemAtPath: cover.path)
+        await service.synchronize(using: setting)
+        await service.synchronize(using: setting)
+        XCTAssertEqual(writes.withLock { $0.count }, 2)
+        try manager.removeItem(at: other)
+        try manager.createSymbolicLink(at: other, withDestinationURL: cover)
+        await service.synchronize(using: setting)
+        XCTAssertEqual(writes.withLock { $0.last }, [cover, nil])
+        setting.displaysCoversInSystemSearch = false
+        await service.synchronize(using: setting)
+        XCTAssertEqual(writes.withLock { $0.last }, [nil, nil])
+        let hiddenCount = writes.withLock { $0.count }
+        try Data(contentsOf: cover).write(to: cover, options: .atomic)
+        await service.synchronize(using: setting)
+        XCTAssertEqual(writes.withLock { $0.count }, hiddenCount)
+    }
+
+    @MainActor func testIntentCachedCoverBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let items = try makeBooks(300)
+        var cache = CacheClient.noop
+        cache.items = { items }
+        let service = IntentGalleryService(databaseClient: .noop, cacheClient: cache)
+        for includesCover in [true, false] {
+            var samples = [Double]()
+            for pass in 0...5 {
+                let start = CACurrentMediaTime()
+                let result = await service.cachedEntities(includesCover: includesCover)
+                let elapsed = (CACurrentMediaTime() - start) * 1000
+                XCTAssertEqual(result.count, items.count)
+                XCTAssertEqual(result.compactMap(\.coverURL).count, includesCover ? items.count : 0)
+                if pass > 0 { samples.append(elapsed) }
+            }
+            print("EH_PERF IntentCovers enabled=\(includesCover) n=\(items.count) "
+                  + "median_ms=\(samples.sorted()[2]) samples_ms=\(samples)")
+        }
+    }
+
     @MainActor func testShelfSnapshotBatchIsBoundedAndRechecksChangedPaths() throws {
         let items = try makeBooks(16)
         let books = HomeShelf.visibleBooks([items[0].gallery] + items.map(\.gallery))

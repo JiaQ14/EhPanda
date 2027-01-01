@@ -30,6 +30,8 @@ struct GalleryEntity: AppEntity, IndexedEntity {
     var pageCount: Int
 
     var coverURL: URL?
+    // Process-local identity for a downloaded file replaced at the same URL.
+    var coverRevision: String?
     var visualThumbnail: Data?
     var isVisualResult = false
 
@@ -99,7 +101,14 @@ struct GalleryEntity: AppEntity, IndexedEntity {
         if includesCover, let coverURL, coverURL.isFileURL {
             attributes.thumbnailURL = coverURL
         }
-        attributes.associateAppEntity(self)
+        // The associated entity can supply a display image independently of thumbnailURL.
+        var associated = self
+        associated.coverRevision = nil
+        if !includesCover {
+            associated.coverURL = nil
+            associated.visualThumbnail = nil
+        }
+        attributes.associateAppEntity(associated)
         return attributes
     }
 

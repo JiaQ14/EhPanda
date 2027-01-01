@@ -38,11 +38,18 @@ final class IntentGalleryService: @unchecked Sendable {
         return galleries.map(GalleryEntity.init)
     }
 
-    func cachedEntities() async -> [GalleryEntity] {
-        await cacheClient.items().map { item in
+    func cachedEntities(includesCover: Bool = true) async -> [GalleryEntity] {
+        let items = await cacheClient.items()
+        var files = [String: GalleryCacheItem.CoverFile]()
+        if includesCover {
+            for item in items { files[item.id] = item.coverFile }
+        }
+        let covers = GalleryCacheItem.CoverFile.snapshots(files)
+        return items.map { item in
             var entity = GalleryEntity(gallery: item.gallery)
-            if let coverFileURL = item.coverFileURL {
-                entity.coverURL = coverFileURL
+            if let cover = covers[item.id] {
+                entity.coverURL = cover.url
+                entity.coverRevision = cover.revision
             }
             return entity
         }
@@ -52,9 +59,9 @@ final class IntentGalleryService: @unchecked Sendable {
         await cacheClient.items().filter(\.isLibraryBook)
     }
 
-    func systemSearchEntities(recentLimit: Int = 100) async -> [GalleryEntity] {
+    func systemSearchEntities(recentLimit: Int = 100, includesCover: Bool) async -> [GalleryEntity] {
         let recent = await recentEntities(limit: recentLimit)
-        let cached = await cachedEntities()
+        let cached = await cachedEntities(includesCover: includesCover)
         return Self.merging(primary: recent, cached: cached)
     }
 
@@ -106,6 +113,7 @@ final class IntentGalleryService: @unchecked Sendable {
             else { return entity }
             var merged = entity
             merged.coverURL = cachedEntity.coverURL
+            merged.coverRevision = cachedEntity.coverRevision
             return merged
         }
         entities.append(contentsOf: cached.filter { seen.insert($0.id).inserted })

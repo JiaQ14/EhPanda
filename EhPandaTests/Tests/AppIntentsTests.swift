@@ -1198,7 +1198,7 @@ final class AppIntentsTests: XCTestCase {
         let recorder = SystemSearchIndexRecorder()
         let entity = GalleryEntity(gallery: makeGallery())
         let service = SystemSearchIndexService(
-            entityProvider: { [entity] in [entity] },
+            entityProvider: { [entity] _ in [entity] },
             indexClient: .init(
                 isAvailable: { true },
                 deleteGalleryItems: {
@@ -1240,7 +1240,7 @@ final class AppIntentsTests: XCTestCase {
         entity.coverURL = cover
         let thumbnails = OSAllocatedUnfairLock(initialState: [URL?]())
         let service = SystemSearchIndexService(
-            entityProvider: { [entity] in
+            entityProvider: { [entity] _ in
                 XCTAssertNotNil(BrowsingSession.recordingID)
                 return [entity]
             },
@@ -1283,7 +1283,7 @@ final class AppIntentsTests: XCTestCase {
         let recorder = SystemSearchIndexRecorder()
         let available = OSAllocatedUnfairLock(initialState: false)
         let service = SystemSearchIndexService(
-            entityProvider: { XCTFail("Private refresh should not fetch titles"); return [] },
+            entityProvider: { _ in XCTFail("Private refresh should not fetch titles"); return [] },
             indexClient: .init(
                 isAvailable: { available.withLock { $0 } },
                 deleteGalleryItems: { await recorder.recordDelete() },
@@ -1383,7 +1383,7 @@ final class AppIntentsTests: XCTestCase {
         let recorder = SystemSearchIndexRecorder()
         let entity = GalleryEntity(gallery: makeGallery())
         let service = SystemSearchIndexService(
-            entityProvider: { [entity] in [entity] },
+            entityProvider: { [entity] _ in [entity] },
             indexClient: .init(
                 isAvailable: { true },
                 deleteGalleryItems: { await recorder.recordDelete() },
@@ -1409,7 +1409,7 @@ final class AppIntentsTests: XCTestCase {
         let gate = AsyncGate()
         let entity = GalleryEntity(gallery: makeGallery())
         let service = SystemSearchIndexService(
-            entityProvider: { [entity] in [entity] },
+            entityProvider: { [entity] _ in [entity] },
             indexClient: .init(
                 isAvailable: { true },
                 deleteGalleryItems: {
@@ -1491,7 +1491,7 @@ final class AppIntentsTests: XCTestCase {
         entityProvider: @escaping @Sendable () async -> [GalleryEntity]
     ) -> SystemSearchIndexService {
         SystemSearchIndexService(
-            entityProvider: entityProvider,
+            entityProvider: { _ in await entityProvider() },
             indexClient: .init(
                 isAvailable: { true },
                 deleteGalleryItems: { await recorder.recordDelete() },
