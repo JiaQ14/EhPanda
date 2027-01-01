@@ -110,7 +110,11 @@ struct GalleryCacheItem: Codable, Equatable, Identifiable {
         status == .completed && hasAllPages
     }
     var displayTitle: String {
-        detail.jpnTitle ?? detail.title
+        displayTitle(preferJapanese: true)
+    }
+    func displayTitle(preferJapanese: Bool) -> String {
+        if preferJapanese, let title = detail.jpnTitle, !title.isEmpty { return title }
+        return detail.title.isEmpty ? gallery.title : detail.title
     }
     private static func directoryURL(named folderName: String) -> URL? {
         guard let rootURL = FileUtil.galleryCachesDirectoryURL else { return nil }

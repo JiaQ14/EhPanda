@@ -53,7 +53,7 @@ struct SmartGroup: Codable, Hashable, Identifiable {
             case .artist, .tag:
                 let kind: LibraryGrouping = field == .artist ? .artist : .tag
                 let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                return kind.values(of: item, tags: tags).contains { $0.localizedCaseInsensitiveContains(query) }
+                return kind.containsValue(of: item, tags: tags) { $0.localizedCaseInsensitiveContains(query) }
             case .pages, .size:
                 let number = field == .pages ? Int64(item.pageCount) : item.byteCount
                 let threshold = (Int64(value) ?? 0) * (field == .size ? 1_048_576 : 1)

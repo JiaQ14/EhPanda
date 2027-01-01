@@ -11,10 +11,10 @@ final class PerfLibraryTests: XCTestCase {
 
     private func book(
         _ id: String, added: Int, title: String = "Volume 2", japanese: String? = nil,
-        pages: Int = 4, bytes: Int64 = 400
+        pages: Int = 4, bytes: Int64 = 400, galleryTitle: String? = nil
     ) -> GalleryCacheItem {
         let gallery = Gallery(
-            gid: id, token: "test", title: title, rating: 0, tags: [], category: .manga, uploader: nil,
+            gid: id, token: "test", title: galleryTitle ?? title, rating: 0, tags: [], category: .manga, uploader: nil,
             pageCount: pages, postedDate: .distantPast, coverURL: nil, galleryURL: nil
         )
         let detail = GalleryDetail(
@@ -57,6 +57,89 @@ final class PerfLibraryTests: XCTestCase {
         XCTAssertEqual(ids(.pages), ["5", "10", "2", "3", "4"])
         XCTAssertEqual(ids(.title), ["5", "3", "10", "2", "4"])
         XCTAssertEqual(ids(.title, japanese: true), ["4", "3", "5", "10", "2"])
+    }
+
+    func testLibraryTitleFallbackKeepsSortAndReaderQueueAligned() {
+        let emptyJapanese = book("1", added: 2, title: "Volume 9", japanese: "")
+        let emptyDetail = book("2", added: 3, title: "", galleryTitle: "Volume 3")
+        let ordinary = book("3", added: 4, title: "Volume 2", japanese: "Volume 4")
+        let books = [emptyJapanese, emptyDetail, ordinary]
+        XCTAssertEqual(emptyJapanese.displayTitle, "Volume 9")
+        XCTAssertEqual(emptyDetail.displayTitle, "Volume 3")
+        for japanese in [false, true] {
+            let expected = japanese ? ["2", "3", "1"] : ["3", "2", "1"]
+            let sorted = LibraryFilter().select(books, sortedBy: .title, records: [:], displaysJapaneseTitle: japanese)
+            XCTAssertEqual(sorted.map(\.id), expected)
+            let queue = ReaderNeighbors.groupQueue("1", books: books, groups: .init(), sort: .title,
+                                                   records: [:], japanese: japanese)
+            XCTAssertEqual(queue.map(\.id), expected)
+        }
+    }
+
+    private func tags(_ namespace: String, _ names: [String]) -> GalleryTag {
+        .init(rawNamespace: namespace, contents: names.map {
+            .init(rawNamespace: namespace, text: $0, isVotedUp: false, isVotedDown: false,
+                  textColor: nil, backgroundColor: nil)
+        })
+    }
+
+    func testLibraryGroupMembershipAgreesWithBucketsForSparseAndDuplicateTags() {
+        let books = (1...6).map { book(String($0), added: $0) }
+        let details = [
+            "1": [tags("artist", ["Studio", "", "Studio"]), tags("language", ["english"])],
+            "2": [tags("artist", ["", ""])],
+            "3": [tags("other", ["A:B", "Studio"]), tags("artist", ["studio"])],
+            "4": [tags("artist", []), tags("artist", ["Studio"])],
+            "5": [tags("other", [""])],
+        ]
+        for kind in LibraryGrouping.allCases {
+            let buckets = kind.buckets(books, tags: details)
+            for name in Array(buckets.keys) + ["missing"] {
+                let filter = LibraryFilter(facet: .init(kind: kind, value: name))
+                let actual = filter.select(books, sortedBy: .added, records: [:], displaysJapaneseTitle: false,
+                                           tags: details)
+                XCTAssertEqual(Set(actual.map(\.id)), Set((buckets[name] ?? []).map(\.id)))
+                if kind == .artist {
+                    XCTAssertEqual(LocalShelf.artist(name).books(in: books, assignments: [:], tags: details).map(\.id),
+                                   (buckets[name] ?? []).map(\.id))
+                }
+            }
+            guard kind == .tag || kind == .artist else { continue }
+            for query in ["StuD", "A:B", L10n.Localizable.Beta.unknown, "missing"] {
+                let rule = SmartGroup.Rule(field: kind == .tag ? .tag : .artist, value: query)
+                for item in books {
+                    let expected = kind.values(of: item, tags: details[item.id]).contains {
+                        $0.localizedCaseInsensitiveContains(query)
+                    }
+                    XCTAssertEqual(rule.matches(item, record: .init(), tags: details[item.id], group: nil), expected)
+                }
+            }
+        }
+    }
+
+    func testLibraryFacetSelectionCost() {
+        let books = (1...1024).map { book(String($0), added: $0) }
+        let common = tags("other", (0..<32).map { "tag-\($0)" })
+        let target = tags("artist", ["Series"])
+        let details = Dictionary(uniqueKeysWithValues: books.enumerated().map { number, book in
+            (book.id, number.isMultiple(of: 4) ? [target, common] : [common])
+        })
+        for kind in [LibraryGrouping.tag, .artist] {
+            let name = kind == .tag ? "artist:Series" : "Series"
+            let filter = LibraryFilter(facet: .init(kind: kind, value: name))
+            var samples = [Double]()
+            for pass in 0..<6 {
+                let start = CACurrentMediaTime()
+                let matches = filter.select(books, sortedBy: .added, records: [:],
+                                            displaysJapaneseTitle: false, tags: details)
+                let duration = (CACurrentMediaTime() - start) * 1_000
+                if pass > 0 { samples.append(duration) }
+                XCTAssertEqual(matches.count, 256)
+                XCTAssertEqual(matches.first?.id, "1021")
+                XCTAssertEqual(matches.last?.id, "1")
+            }
+            print("LibraryFacet \(kind.rawValue) medianMS=\(samples.sorted()[2]) samples=\(samples)")
+        }
     }
 
     func testGroupSelectionAndCombinedFilters() {

@@ -392,13 +392,7 @@ struct CacheView: View {
     }
 
     private func displayTitle(for item: GalleryCacheItem) -> String {
-        if setting.displaysJapaneseTitle,
-           let title = item.detail.jpnTitle,
-           !title.isEmpty
-        {
-            return title
-        }
-        return item.detail.title.isEmpty ? item.gallery.title : item.detail.title
+        item.displayTitle(preferJapanese: setting.displaysJapaneseTitle)
     }
 
     private var cacheActionRevision: AnyHashable {

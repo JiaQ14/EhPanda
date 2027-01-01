@@ -310,7 +310,7 @@ enum LocalShelf: Hashable {
             switch self {
             case .group(let id, _): return assignments[item.id] == id
             case .artist(let name):
-                return LibraryGrouping.artist.values(of: item, tags: tags[item.id]).contains(name)
+                return LibraryGrouping.artist.containsValue(of: item, tags: tags[item.id]) { $0 == name }
             }
         }
     }
@@ -334,7 +334,7 @@ struct LocalShelfView: View {
                 let galleries = books.map { item in
                     var book = item.gallery
                     book.pageCount = item.pageCount
-                    if setting.displaysJapaneseTitle { book.title = item.displayTitle }
+                    book.title = item.displayTitle(preferJapanese: setting.displaysJapaneseTitle)
                     return book
                 }
                 ShelfGrid(section: .downloads, downloadsList: galleries, downloads: byID, open: { gallery in

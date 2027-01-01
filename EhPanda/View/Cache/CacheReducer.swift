@@ -60,17 +60,31 @@ enum LibraryGrouping: String, CaseIterable {
     }
 
     func values(of item: GalleryCacheItem, tags: [GalleryTag]? = nil) -> Set<String> {
+        var values = Set<String>()
+        _ = containsValue(of: item, tags: tags) { value in
+            values.insert(value)
+            return false
+        }
+        return values
+    }
+
+    // Group tiles need unique values, but filtering a shelf needs only the first match.
+    func containsValue(
+        of item: GalleryCacheItem, tags: [GalleryTag]?, where matches: (String) -> Bool
+    ) -> Bool {
         switch self {
-        case .groups: return []
-        case .language: return [item.detail.language.value]
+        case .groups: return false
+        case .language: return matches(item.detail.language.value)
         case .artist, .tag:
-            var values = Set<String>()
+            var hasValue = false
             for tag in tags ?? item.gallery.tags where self == .tag || tag.namespace == .artist {
                 for content in tag.contents where !content.text.isEmpty {
-                    values.insert(self == .artist ? content.text : tag.rawNamespace + ":" + content.text)
+                    hasValue = true
+                    let value = self == .artist ? content.text : tag.rawNamespace + ":" + content.text
+                    if matches(value) { return true }
                 }
             }
-            return values.isEmpty ? [L10n.Localizable.Beta.unknown] : values
+            return !hasValue && matches(L10n.Localizable.Beta.unknown)
         }
     }
 
@@ -144,7 +158,9 @@ struct LibraryFilter: Hashable {
                 let metadata = [item.detail.title, item.detail.jpnTitle, item.id].compactMap { $0 }
                 guard matcher.matches(gallery, additional: metadata) else { continue }
             }
-            if let facet, !facet.kind.values(of: item, tags: tags[item.id]).contains(facet.value) { continue }
+            if let facet, !facet.kind.containsValue(of: item, tags: tags[item.id], where: { $0 == facet.value }) {
+                continue
+            }
             if let smart, !smart.matches(item, record: reading ?? .init(), tags: tags[item.id],
                                          group: assignments[item.id]) {
                 continue
@@ -153,7 +169,7 @@ struct LibraryFilter: Hashable {
             switch sort {
             case .added: key = .added
             case .lastRead: key = .lastRead(reading?.metadata.lastRead ?? .distantPast)
-            case .title: key = .title(displaysJapaneseTitle ? item.displayTitle : item.detail.title)
+            case .title: key = .title(item.displayTitle(preferJapanese: displaysJapaneseTitle))
             case .size: key = .count(item.byteCount)
             case .pages: key = .count(Int64(item.pageCount))
             }
