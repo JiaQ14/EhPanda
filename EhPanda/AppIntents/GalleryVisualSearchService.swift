@@ -75,11 +75,39 @@ enum GallerySearchTextExtractor {
     }
 }
 
-enum GalleryVisualSearchRanker {
+struct GalleryVisualSearchRanker {
     static let minimumScore = 0.56
 
-    static func textScore(title: String, queries: [String]) -> Double {
-        queries.map { similarity(title, $0) }.max() ?? 0
+    private let queries: [(text: String, pairs: Set<String>)]
+
+    init(queries: [String]) {
+        self.queries = queries.compactMap {
+            let text = Self.normalized($0)
+            return text.isEmpty ? nil : (text, Self.bigrams(text))
+        }
+    }
+
+    func textScore(title: String) -> Double {
+        guard !queries.isEmpty else { return 0 }
+        let title = Self.normalized(title)
+        guard !title.isEmpty else { return 0 }
+        var pairs: Set<String>?
+        var best = 0.0
+        for query in queries {
+            if title == query.text { return 1 }
+            if title.contains(query.text) || query.text.contains(title) {
+                let length = min(title.count, query.text.count)
+                let ratio = Double(length) / Double(max(title.count, query.text.count))
+                best = max(best, length >= 5 ? 0.55 + 0.45 * ratio : ratio)
+            } else {
+                // Share title pairs across OCR lines, but skip them for direct matches.
+                let titlePairs = pairs ?? Self.bigrams(title)
+                pairs = titlePairs
+                let overlap = query.pairs.reduce(0) { $0 + (titlePairs.contains($1) ? 1 : 0) }
+                best = max(best, 2 * Double(overlap) / Double(titlePairs.count + query.pairs.count))
+            }
+        }
+        return best
     }
 
     static func combinedScore(text: Double, imageDistance: Double?) -> Double {
@@ -89,24 +117,6 @@ enum GalleryVisualSearchRanker {
         let image = max(0, 1 - imageDistance / 1.1)
         let best = max(image, text)
         return best + (1 - best) * min(image, text) * 0.5
-    }
-
-    private static func similarity(_ lhs: String, _ rhs: String) -> Double {
-        let lhs = normalized(lhs)
-        let rhs = normalized(rhs)
-        guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
-        if lhs == rhs { return 1 }
-        if lhs.contains(rhs) || rhs.contains(lhs) {
-            let length = min(lhs.count, rhs.count)
-            let ratio = Double(length) / Double(max(lhs.count, rhs.count))
-            return length >= 5 ? 0.55 + 0.45 * ratio : ratio
-        }
-
-        let lhsBigrams = bigrams(lhs)
-        let rhsBigrams = bigrams(rhs)
-        guard !lhsBigrams.isEmpty, !rhsBigrams.isEmpty else { return 0 }
-        let overlap = lhsBigrams.intersection(rhsBigrams).count
-        return 2 * Double(overlap) / Double(lhsBigrams.count + rhsBigrams.count)
     }
 
     private static func normalized(_ value: String) -> String {
@@ -322,13 +332,21 @@ final class GalleryVisualSearchService: @unchecked Sendable {
         galleries: [Gallery], queries: [String], alternateTitles: [String: String],
         distances: [String: Double], imageIDs: Set<String>, verifiedCovers: [String: Double] = [:]
     ) -> [VisualMatch] {
-        galleries.enumerated().compactMap { rank, gallery in
+        let ranker = GalleryVisualSearchRanker(queries: queries)
+        return galleries.enumerated().compactMap { rank, gallery in
             let distance = distances[gallery.id]
             let siteRank = imageIDs.contains(gallery.id) ? rank : nil
             var text = 0.0
             if !queries.isEmpty {
-                let titles = Set([gallery.title, gallery.trimmedTitle, alternateTitles[gallery.id]].compactMap { $0 })
-                text = titles.map { GalleryVisualSearchRanker.textScore(title: $0, queries: queries) }.max() ?? 0
+                text = ranker.textScore(title: gallery.title)
+                if text < 1 {
+                    let trimmed = gallery.trimmedTitle
+                    if trimmed != gallery.title { text = max(text, ranker.textScore(title: trimmed)) }
+                    if text < 1, let alternate = alternateTitles[gallery.id],
+                       alternate != gallery.title, alternate != trimmed {
+                        text = max(text, ranker.textScore(title: alternate))
+                    }
+                }
             }
             let verified = verifiedCovers[gallery.id]
             guard verified != nil || distance != nil || siteRank != nil || text >= 0.3 else { return nil }

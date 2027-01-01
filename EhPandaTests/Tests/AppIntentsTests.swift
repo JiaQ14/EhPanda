@@ -230,20 +230,12 @@ final class AppIntentsTests: XCTestCase {
     }
 
     func testVisualSearchRankerRewardsRelatedTitlesAndExactImages() {
-        let related = GalleryVisualSearchRanker.textScore(
-            title: "A Manga Title Vol. 2",
-            queries: ["A Manga Title"]
-        )
-        let unrelated = GalleryVisualSearchRanker.textScore(
-            title: "Completely Different",
-            queries: ["A Manga Title"]
-        )
+        let ranker = GalleryVisualSearchRanker(queries: ["A Manga Title"])
+        let related = ranker.textScore(title: "A Manga Title Vol. 2")
+        let unrelated = ranker.textScore(title: "Completely Different")
 
         XCTAssertEqual(
-            GalleryVisualSearchRanker.textScore(
-                title: "Exact Title",
-                queries: ["Exact Title"]
-            ),
+            GalleryVisualSearchRanker(queries: ["Exact Title"]).textScore(title: "Exact Title"),
             1
         )
         XCTAssertGreaterThan(related, unrelated)
@@ -368,6 +360,45 @@ final class AppIntentsTests: XCTestCase {
             distances: ["141": 1.2], imageIDs: []
         )
         XCTAssertEqual(VisualMatch.ranked(translated).map(\.gallery.id), ["141"])
+    }
+
+    func testVisualRankingPreservesMultilingualScoresAndOrder() {
+        let galleries = [
+            makeGallery(gid: "1", title: "Ｃａｆé noir"),
+            makeGallery(gid: "2", title: "夏の花火 | Summer"),
+            makeGallery(gid: "3", title: "Station"),
+            makeGallery(gid: "4", title: "abcde"),
+            makeGallery(gid: "5", title: "abcd"),
+            makeGallery(gid: "6", title: "unrelated")
+        ]
+        let matches = GalleryVisualSearchService.candidates(
+            galleries: galleries, queries: ["caFE noir", "夏の花火", "abcdf", "..."],
+            alternateTitles: ["3": "夏 の 花火", "4": "abcde"], distances: [:], imageIDs: []
+        )
+        XCTAssertEqual(matches.map(\.gallery.id), ["1", "2", "3", "4", "5"])
+        XCTAssertEqual(matches.map(\.textScore), [1, 1, 1, 0.75, 0.8])
+        XCTAssertEqual(VisualMatch.ranked(matches).map(\.gallery.id), ["1", "2", "3", "5", "4"])
+        XCTAssertEqual(GalleryVisualSearchRanker(queries: ["alpha beta"]).textScore(title: "alpha"), 0.8)
+        XCTAssertEqual(GalleryVisualSearchRanker(queries: ["あい"]).textScore(title: "あ"), 0.5)
+        XCTAssertEqual(GalleryVisualSearchRanker(queries: ["."]).textScore(title: "-"), 0)
+    }
+
+    func testVisualLibraryRankingCost() {
+        let galleries = (1...1_000).map { makeGallery(gid: String($0), title: "[Studio] 星の旅 \($0) | Evening Vol. \($0)") }
+        let alternate = Dictionary(uniqueKeysWithValues: galleries.map { ($0.id, "Voyage numéro " + $0.id) })
+        let queries = ["星の旅 973", "Étoile 52", "Rainy day"]
+        var samples = [Double]()
+        for _ in 0..<6 {
+            let start = CFAbsoluteTimeGetCurrent()
+            let matches = GalleryVisualSearchService.candidates(
+                galleries: galleries, queries: queries, alternateTitles: alternate,
+                distances: [:], imageIDs: []
+            )
+            samples.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
+            XCTAssertEqual(matches.count, galleries.count)
+            XCTAssertEqual(VisualMatch.ranked(matches).first?.gallery.id, "973")
+        }
+        print("VisualRank 1000 x 3 ms (warmup first):", samples)
     }
 
     func testVisualVerificationRejectsWeakAndAmbiguousCandidates() {
