@@ -26,10 +26,9 @@ struct GalleryVisualIntentValueQuery: IntentValueQuery {
 
     func values(for input: SemanticContentDescriptor) async throws -> [GalleryEntity] {
         guard AppIntentPreferences.enablesVisualSearch,
-              let image = SemanticContentImageRenderer.image(from: input)
-        else { return [] }
-
-        return await service.search(image: image, labels: input.labels).entities
+              let image = SemanticContentImageRenderer.image(from: input) else { return [] }
+        let output = await service.search(image: image, labels: input.labels, systemPreview: true)
+        return Array(output.entities.prefix(5))
     }
 }
 

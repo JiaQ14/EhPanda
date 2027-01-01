@@ -7,7 +7,6 @@ import SwiftUI
 import UIKit
 import Combine
 import CoreSpotlight
-import ImageIO
 import SFSafeSymbols
 import ComposableArchitecture
 
@@ -27,26 +26,10 @@ extension FocusedValues {
     }
 }
 
-private struct AppDropDestinationModifier: ViewModifier {
-    let urlHandler: ([URL]) -> Bool
-    let dataHandler: ([Data]) -> Bool
-
-    func body(content: Content) -> some View {
-        content
-            .dropDestination(for: URL.self) { urls, _ in
-                return urlHandler(urls)
-            }
-            .dropDestination(for: Data.self) { items, _ in
-                return dataHandler(items)
-            }
-    }
-}
-
 struct TabBarView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appTabViewCustomization")
     private var tabViewCustomization: TabViewCustomization
-    @State private var visualSearchTask: Task<Void, Never>?
     @Bindable private var store: StoreOf<AppReducer>
 
     init(store: StoreOf<AppReducer>) {
@@ -150,12 +133,11 @@ struct TabBarView: View {
             store.send(.returnToLibrary)
         })
         .onOpenURL { store.send(.appRoute(.handleDeepLink($0))) }
-        .modifier(
-            AppDropDestinationModifier(
-                urlHandler: handleDroppedURLs,
-                dataHandler: handleDroppedImageData
-            )
-        )
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = Self.droppedGalleryURL(in: urls) else { return false }
+            store.send(.appRoute(.handleDeepLink(url)))
+            return true
+        }
         .focusedSceneValue(
             \.ehPandaCommandActions,
             AppCommandActions(
@@ -167,10 +149,6 @@ struct TabBarView: View {
                 }
             )
         )
-        .onDisappear {
-            visualSearchTask?.cancel()
-            visualSearchTask = nil
-        }
     }
 
     @ViewBuilder
@@ -239,58 +217,12 @@ struct TabBarView: View {
         )
     }
 
-    private func handleDroppedURLs(_ urls: [URL]) -> Bool {
+    static func droppedGalleryURL(in urls: [URL]) -> URL? {
         for url in urls {
             let resolvedURL = URLClient.live.resolveAppSchemeURL(url) ?? url
-            if URLClient.live.checkIfHandleable(resolvedURL) {
-                store.send(.appRoute(.handleDeepLink(resolvedURL)))
-                return true
-            }
+            if URLClient.live.checkIfHandleable(resolvedURL) { return resolvedURL }
         }
-
-        guard store.settingState.setting.enablesVisualSearch, !urls.isEmpty else {
-            return false
-        }
-        store.send(.appRoute(.setNavigation(.hud)))
-        visualSearchTask?.cancel()
-        visualSearchTask = Task {
-            for url in urls {
-                guard !Task.isCancelled else { return }
-                guard let data = await GalleryVisualSearchImageLoader.data(
-                    from: url,
-                    session: .shared
-                ), let image = Self.image(from: data) else { continue }
-                await completeVisualSearch(image)
-                return
-            }
-            guard !Task.isCancelled else { return }
-            store.send(.appRoute(.setNavigation(nil)))
-        }
-        return true
-    }
-
-    private func handleDroppedImageData(_ items: [Data]) -> Bool {
-        guard store.settingState.setting.enablesVisualSearch,
-              let image = items.lazy.compactMap(Self.image(from:)).first
-        else { return false }
-        store.send(.appRoute(.setNavigation(.hud)))
-        visualSearchTask?.cancel()
-        visualSearchTask = Task { await completeVisualSearch(image) }
-        return true
-    }
-
-    private func completeVisualSearch(_ image: CGImage) async {
-        let output = await GalleryVisualSearchService.shared.search(image: image)
-        guard !Task.isCancelled else { return }
-        store.send(.appRoute(.setNavigation(nil)))
-        store.send(.handleIntentRoute(output.navigationRoute))
-    }
-
-    private static func image(from data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return nil
-        }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        return nil
     }
 }
 

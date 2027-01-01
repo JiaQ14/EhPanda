@@ -28,6 +28,7 @@ struct SearchRootReducer {
     @CasePathable
     enum Route: Equatable {
         case search
+        case visual(VisualSearchResults)
         case history
         case filters(EquatableVoid = .init())
         case quickSearch(EquatableVoid = .init())

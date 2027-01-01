@@ -16,6 +16,9 @@
 		C0DE27100000000000000005 /* EhPandaShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000005 /* EhPandaShortcuts.swift */; };
 		C0DE27100000000000000006 /* SystemSearchIndexService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000006 /* SystemSearchIndexService.swift */; };
 		C0DE27100000000000000007 /* GalleryVisualSearchService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000007 /* GalleryVisualSearchService.swift */; };
+		C0DE27100000000000000071 /* VisualCoverIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000071 /* VisualCoverIndex.swift */; };
+		C0DE27100000000000000072 /* VisualSearchNetwork.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000072 /* VisualSearchNetwork.swift */; };
+		C0DE27100000000000000073 /* VisualResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000073 /* VisualResultsView.swift */; };
 		C0DE27100000000000000008 /* VisualIntelligenceIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000008 /* VisualIntelligenceIntents.swift */; };
 		C0DE27100000000000000009 /* AppIntentsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE27000000000000000009 /* AppIntentsTests.swift */; };
 		C0DE10000000000000000010 /* WaterfallCollectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE00000000000000000010 /* WaterfallCollectionView.swift */; };
@@ -384,6 +387,9 @@
 		C0DE27000000000000000005 /* EhPandaShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EhPandaShortcuts.swift; sourceTree = "<group>"; };
 		C0DE27000000000000000006 /* SystemSearchIndexService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemSearchIndexService.swift; sourceTree = "<group>"; };
 		C0DE27000000000000000007 /* GalleryVisualSearchService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryVisualSearchService.swift; sourceTree = "<group>"; };
+		C0DE27000000000000000071 /* VisualCoverIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualCoverIndex.swift; sourceTree = "<group>"; };
+		C0DE27000000000000000072 /* VisualSearchNetwork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualSearchNetwork.swift; sourceTree = "<group>"; };
+		C0DE27000000000000000073 /* VisualResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualResultsView.swift; sourceTree = "<group>"; };
 		C0DE27000000000000000008 /* VisualIntelligenceIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisualIntelligenceIntents.swift; sourceTree = "<group>"; };
 		C0DE27000000000000000009 /* AppIntentsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIntentsTests.swift; sourceTree = "<group>"; };
 		AB0929B5277F043D00F107CA /* AccountSettingReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSettingReducer.swift; sourceTree = "<group>"; };
@@ -1285,6 +1291,9 @@
 				C0DE27000000000000000005 /* EhPandaShortcuts.swift */,
 				C0DE27000000000000000006 /* SystemSearchIndexService.swift */,
 				C0DE27000000000000000007 /* GalleryVisualSearchService.swift */,
+				C0DE27000000000000000071 /* VisualCoverIndex.swift */,
+				C0DE27000000000000000072 /* VisualSearchNetwork.swift */,
+				C0DE27000000000000000073 /* VisualResultsView.swift */,
 				C0DE27000000000000000008 /* VisualIntelligenceIntents.swift */,
 			);
 			path = AppIntents;
@@ -1987,6 +1996,9 @@
 				C0DE27100000000000000005 /* EhPandaShortcuts.swift in Sources */,
 				C0DE27100000000000000006 /* SystemSearchIndexService.swift in Sources */,
 				C0DE27100000000000000007 /* GalleryVisualSearchService.swift in Sources */,
+				C0DE27100000000000000071 /* VisualCoverIndex.swift in Sources */,
+				C0DE27100000000000000072 /* VisualSearchNetwork.swift in Sources */,
+				C0DE27100000000000000073 /* VisualResultsView.swift in Sources */,
 				C0DE27100000000000000008 /* VisualIntelligenceIntents.swift in Sources */,
 				C0DE10000000000000000010 /* WaterfallCollectionView.swift in Sources */,
 				CACE10000000000000000001 /* GalleryCache.swift in Sources */,
@@ -2288,7 +2300,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 182;
+				CURRENT_PROJECT_VERSION = 189;
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2317,7 +2329,7 @@
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++17";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 182;
+				CURRENT_PROJECT_VERSION = 189;
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
@@ -2469,7 +2481,7 @@
 				CODE_SIGN_ENTITLEMENTS = EhPanda/EhPanda.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 182;
+				CURRENT_PROJECT_VERSION = 189;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				ENABLE_PREVIEWS = YES;
@@ -2499,7 +2511,7 @@
 				CODE_SIGN_ENTITLEMENTS = EhPanda/EhPanda.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 182;
+				CURRENT_PROJECT_VERSION = 189;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = 9SKQ7QTZ74;
 				ENABLE_PREVIEWS = YES;

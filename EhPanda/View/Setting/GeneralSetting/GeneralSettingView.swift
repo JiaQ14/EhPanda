@@ -139,6 +139,9 @@ struct SystemSettings: View {
     @Binding var enablesSystemContentSearch: Bool
     @Binding var displaysCoversInSystemSearch: Bool
     @Binding var enablesVisualSearch: Bool
+    @Binding var visualUploadHost: GalleryHost?
+    let host: GalleryHost
+    @State private var pendingHost: GalleryHost?
 
     var body: some View {
         Form {
@@ -153,15 +156,35 @@ struct SystemSettings: View {
                         isOn: $displaysCoversInSystemSearch
                     )
                 }
-                Toggle(
-                    L10n.Localizable.GeneralSettingView.Title.enablesVisualSearch,
-                    isOn: $enablesVisualSearch
-                )
             } header: {
                 Text(L10n.Localizable.GeneralSettingView.Section.Title.siriAndSystemSearch)
             } footer: {
                 Text(L10n.Localizable.GeneralSettingView.Description.systemSearchPrivacy)
             }
+            Section {
+                Toggle(L10n.Localizable.GeneralSettingView.Title.enablesVisualSearch, isOn: $enablesVisualSearch)
+                if enablesVisualSearch {
+                    Toggle(L10n.Localizable.Visual.online, isOn: Binding(
+                        get: { visualUploadHost == host },
+                        set: { enabled in
+                            if enabled { pendingHost = host } else { visualUploadHost = nil }
+                        }
+                    ))
+                }
+            } footer: {
+                Text(L10n.Localizable.Visual.privacy(host.rawValue))
+            }
+        }
+        .alert(L10n.Localizable.Visual.allow(host.rawValue), isPresented: Binding(
+            get: { pendingHost != nil },
+            set: { if !$0 { pendingHost = nil } }
+        ), presenting: pendingHost) { selected in
+            Button(L10n.Localizable.Visual.confirm) {
+                if enablesVisualSearch && selected == host { visualUploadHost = selected }
+            }
+            Button(role: .cancel) {}
+        } message: { selected in
+            Text(L10n.Localizable.Visual.consent(selected.rawValue))
         }
         .appNavigationTitle(L10n.Localizable.Beta.system)
     }

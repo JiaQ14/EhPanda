@@ -179,6 +179,12 @@ struct AppReducer {
                         )
                         return .send(.searchRoot(.submitSearch(query)))
 
+                    case .visual(let results):
+                        guard AppIntentPreferences.enablesVisualSearch else { return .none }
+                        state.navigateToSection(.search, usesNativeTabs: deviceClient.isPad())
+                        state.searchRootState.route = .visual(results)
+                        return .none
+
                     case .gallery(let gid, let readingProgress):
                         return .send(.appRoute(.openGallery(gid, readingProgress)))
                     }
@@ -204,6 +210,7 @@ struct AppReducer {
                     return .run { _ in
                         try await Task.sleep(for: .milliseconds(500))
                         await SystemSearchIndexService.shared.synchronizeCurrent(using: databaseClient)
+                        await GalleryVisualSearchService.shared.refreshIndex()
                     }
                     .cancellable(id: CancelID.systemSearchIndex, cancelInFlight: true)
 

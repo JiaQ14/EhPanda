@@ -10,13 +10,15 @@ import Vision
 struct VisualGallerySearchOutput: Sendable {
     let query: String
     let entities: [GalleryEntity]
+    let scope: VisualSearchScope
+    var onlineFailed = false
+    var indexing = false
 
-    var navigationRoute: AppIntentRoute {
-        if let entity = entities.first {
-            return .gallery(gid: entity.id, readingProgress: nil)
-        }
-        return query.isEmpty ? .section(.search) : .search(query)
+    var results: VisualSearchResults {
+        .init(ids: entities.map(\.id), query: query, scope: scope, onlineFailed: onlineFailed, indexing: indexing)
     }
+
+    var navigationRoute: AppIntentRoute { .visual(results) }
 }
 
 struct GalleryRecognizedLine: Equatable, Sendable {
@@ -28,17 +30,20 @@ struct GalleryRecognizedLine: Equatable, Sendable {
 enum GallerySearchTextExtractor {
     private static let ignoredExactValues = Set([
         "back", "menu", "more", "read", "reading", "favorite", "favorites",
-        "返回", "菜单", "更多", "阅读", "收藏", "评分", "页数"
+        "返回", "菜单", "更多", "阅读", "收藏", "评分", "页数", "下载", "搜索", "书库",
+        "戻る", "読む", "お気に入り", "検索", "ダウンロード", "search", "download", "pages",
+        "language", "rating", "chinese", "japanese", "english", "translated", "original"
     ])
 
     static func queries(from lines: [GalleryRecognizedLine], limit: Int = 3) -> [String] {
         var seen = Set<String>()
         return lines
-            .filter { $0.confidence >= 0.25 }
+            .filter { $0.confidence >= 0.4 && $0.confidence <= 1 }
             .compactMap { line -> (String, Int)? in
                 let text = clean(line.text)
                 guard text.count >= 2,
                       text.count <= 120,
+                      !text.contains("://"), !text.lowercased().hasPrefix("www."),
                       !ignoredExactValues.contains(text.lowercased()),
                       text.unicodeScalars.contains(where: CharacterSet.letters.contains)
                 else { return nil }
@@ -59,6 +64,10 @@ enum GallerySearchTextExtractor {
 
     private static func clean(_ value: String) -> String {
         value
+            .replacingOccurrences(
+                of: #"(?i)^\s*(?:author|artist|title|作者|标题|標題|書名|作品名|タイトル|作家|작가|제목)\s*[:：]\s*"#,
+                with: "", options: .regularExpression
+            )
             .replacingOccurrences(of: "\n", with: " ")
             .split(whereSeparator: \Character.isWhitespace)
             .joined(separator: " ")
@@ -67,14 +76,19 @@ enum GallerySearchTextExtractor {
 }
 
 enum GalleryVisualSearchRanker {
+    static let minimumScore = 0.56
+
     static func textScore(title: String, queries: [String]) -> Double {
         queries.map { similarity(title, $0) }.max() ?? 0
     }
 
     static func combinedScore(text: Double, imageDistance: Double?) -> Double {
-        guard let imageDistance else { return text }
-        let image = 1 / (1 + max(imageDistance, 0))
-        return text > 0 ? text * 0.72 + image * 0.28 : image
+        guard let imageDistance, imageDistance.isFinite, imageDistance >= 0 else { return text }
+        // Revision 2 uses normalized feature prints. Weak image evidence must not
+        // make an unrelated history entry eligible, or penalize an exact title.
+        let image = max(0, 1 - imageDistance / 1.1)
+        let best = max(image, text)
+        return best + (1 - best) * min(image, text) * 0.5
     }
 
     private static func similarity(_ lhs: String, _ rhs: String) -> Double {
@@ -83,7 +97,9 @@ enum GalleryVisualSearchRanker {
         guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
         if lhs == rhs { return 1 }
         if lhs.contains(rhs) || rhs.contains(lhs) {
-            return Double(min(lhs.count, rhs.count)) / Double(max(lhs.count, rhs.count))
+            let length = min(lhs.count, rhs.count)
+            let ratio = Double(length) / Double(max(lhs.count, rhs.count))
+            return length >= 5 ? 0.55 + 0.45 * ratio : ratio
         }
 
         let lhsBigrams = bigrams(lhs)
@@ -112,7 +128,7 @@ enum GalleryVisualSearchRanker {
 }
 
 enum GalleryVisualSearchImageLoader {
-    static func data(from url: URL, session: URLSession) async -> Data? {
+    static func data(from url: URL, session: URLSession, timeout: TimeInterval = 8) async -> Data? {
         if url.isFileURL {
             return await Task.detached(priority: .utility) {
                 try? Data(contentsOf: url, options: .mappedIfSafe)
@@ -121,12 +137,45 @@ enum GalleryVisualSearchImageLoader {
         }
 
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
+        request.timeoutInterval = timeout
         guard let (data, response) = try? await session.data(for: request),
               let response = response as? HTTPURLResponse,
               (200..<300).contains(response.statusCode)
         else { return nil }
         return data
+    }
+}
+
+struct VisualMatch {
+    let gallery: Gallery
+    let textScore: Double
+    let siteRank: Int?
+    var distance: Double?
+    var verifiedCover: Double?
+    var thumbnail: Data?
+
+    var score: Double {
+        let similarity = GalleryVisualSearchRanker.combinedScore(text: textScore, imageDistance: distance)
+        if let verifiedCover { return 1 + verifiedCover }
+        // An interior page can be a good site match even if it looks nothing like the cover.
+        return siteRank == nil ? similarity : max(0.85, similarity)
+    }
+
+    static func ranked(_ candidates: [VisualMatch]) -> [VisualMatch] {
+        // When a near-duplicate exists, do not fill out the remaining cards with
+        // merely similar compositions. Exact titles and server image hits stand alone.
+        let nearest = candidates.compactMap(\.distance).filter { $0.isFinite && $0 >= 0 }.min() ?? 0
+        let cutoff = min(0.35, nearest + 0.04)
+        return candidates.filter {
+            if $0.verifiedCover != nil { return true }
+            if $0.siteRank != nil || $0.textScore >= GalleryVisualSearchRanker.minimumScore { return true }
+            guard let distance = $0.distance, distance >= 0, distance <= cutoff else { return false }
+            return $0.score >= GalleryVisualSearchRanker.minimumScore
+        }.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            if $0.siteRank != $1.siteRank { return ($0.siteRank ?? .max) < ($1.siteRank ?? .max) }
+            return $0.gallery.id < $1.gallery.id
+        }
     }
 }
 
@@ -136,96 +185,188 @@ final class GalleryVisualSearchService: @unchecked Sendable {
     private let galleryService: IntentGalleryService
     private let databaseClient: DatabaseClient
     private let session: URLSession
+    private let index: VisualCoverIndex
 
     init(
         galleryService: IntentGalleryService = .shared,
         databaseClient: DatabaseClient = .live,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        index: VisualCoverIndex = .shared
     ) {
         self.galleryService = galleryService
         self.databaseClient = databaseClient
         self.session = session
+        self.index = index
     }
 
-    func search(image: CGImage, labels: [String] = []) async -> VisualGallerySearchOutput {
-        guard AppIntentPreferences.enablesVisualSearch else {
-            return .init(query: "", entities: [])
+    func refreshIndex() async {
+        guard AppIntentPreferences.enablesVisualSearch, let epoch = BrowsingSession.recordingID else { return }
+        let covers = VisualCoverIndex.covers(await galleryService.visualLibrary())
+        guard AppIntentPreferences.enablesVisualSearch, !Task.isCancelled,
+              BrowsingSession.canRecord(epoch) else { return }
+        await index.refresh(covers)
+    }
+
+    func search(
+        image: CGImage, labels: [String] = [], systemPreview: Bool = false,
+        fileID: VisualSearchNetwork.FileID? = nil, scope: VisualSearchScope = AppIntentPreferences.visualSearchScope
+    ) async -> VisualGallerySearchOutput {
+        let empty = VisualGallerySearchOutput(query: "", entities: [], scope: scope)
+        guard AppIntentPreferences.enablesVisualSearch, scope == AppIntentPreferences.visualSearchScope,
+              !Task.isCancelled else { return empty }
+        let epoch = BrowsingSession.recordingID
+        async let target = try? GenerateImageFeaturePrintRequest(.revision2).perform(on: image)
+        async let recognized = recognizeText(in: image)
+        let library = await galleryService.visualLibrary()
+        let covers = VisualCoverIndex.covers(library)
+        if BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch, !Task.isCancelled {
+            await index.refresh(covers)
+        }
+        let feature = await target
+        guard AppIntentPreferences.enablesVisualSearch, !Task.isCancelled else { return empty }
+        var distances = [String: Double]()
+        if let feature { distances = await index.distances(to: feature, covers: covers) }
+        let scores = CoverVerification.matches(image: image, distances: distances, covers: covers)
+        var confirmed = CoverVerification.confirmed(scores)
+        var recentMatches = [Gallery]()
+        if confirmed.isEmpty, BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch {
+            let recent = await databaseClient.recentVisualPages()
+            guard BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch,
+                  !Task.isCancelled else { return empty }
+            let matches = CoverVerification.cachedPages(image: image, pages: recent)
+            if !matches.isEmpty {
+                recentMatches = await databaseClient.galleries(withIDs: Array(matches.keys))
+                for gallery in recentMatches { confirmed[gallery.id] = matches[gallery.id] }
+            }
+        }
+        let queries = GallerySearchTextExtractor.queries(from: await recognized)
+        guard AppIntentPreferences.enablesVisualSearch, epoch == BrowsingSession.recordingID,
+              !Task.isCancelled else { return empty }
+        let remote: VisualRemoteMatches
+        let history: [Gallery]
+        if systemPreview && !confirmed.isEmpty {
+            // Return a known cover or page without uploading it.
+            // "More results" still uses the full search.
+            remote = .init()
+            history = []
+        } else {
+            let filter = await MainActor.run { databaseClient.fetchFilterSynchronously(range: .search) }
+            async let online = VisualSearchNetwork(session: session).search(
+                image: image, queries: queries, filter: filter,
+                scope: scope, epoch: epoch, fileID: fileID
+            )
+            history = queries.isEmpty ? [] : await MainActor.run {
+                databaseClient.fetchHistoryGalleries(fetchLimit: 100)
+            }
+            remote = await online
+        }
+        guard AppIntentPreferences.enablesVisualSearch, epoch == BrowsingSession.recordingID,
+              !Task.isCancelled else { return empty }
+
+        var galleries = remote.galleries
+        galleries.appendUniqueGalleries(recentMatches)
+        if systemPreview && !confirmed.isEmpty {
+            galleries.appendUniqueGalleries(library.filter { confirmed[$0.id] != nil }.map(\.gallery))
+        } else {
+            galleries.appendUniqueGalleries(library.map(\.gallery))
+        }
+        galleries.appendUniqueGalleries(history)
+        let alternateTitles = Dictionary(
+            library.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first }
+        )
+        // Exact file hits are authoritative. OCR and similar covers must not dilute or reorder them.
+        let candidates = remote.exactFile ? remote.galleries.enumerated().map { position, gallery in
+            VisualMatch(gallery: gallery, textScore: 0, siteRank: position)
+        } : Self.candidates(
+            galleries: galleries, queries: queries, alternateTitles: alternateTitles,
+            distances: distances, imageIDs: remote.imageIDs, verifiedCovers: confirmed
+        )
+        // Verify a bounded number of plausible text hits without fetching arbitrary history covers.
+        var verified = candidates
+        if let feature, !systemPreview || confirmed.isEmpty {
+            let pending = candidates.indices.filter {
+                candidates[$0].distance == nil && candidates[$0].textScore >= 0.3 && candidates[$0].siteRank == nil
+            }.sorted { candidates[$0].textScore > candidates[$1].textScore }
+            await populate(&verified, indices: Array(pending.prefix(6)), covers: covers, target: feature)
+        }
+        var ranked = VisualMatch.ranked(verified)
+        let needsThumbnail = ranked.indices.prefix(5).filter { ranked[$0].thumbnail == nil }
+        await populate(&ranked, indices: needsThumbnail, covers: covers, target: nil)
+        guard AppIntentPreferences.enablesVisualSearch, epoch == BrowsingSession.recordingID,
+              !Task.isCancelled else { return empty }
+        let ids = Set(ranked.map(\.gallery.id))
+        let downloads = library.filter { ids.contains($0.id) }
+        let downloadIDs = Set(downloads.map(\.id))
+        let newMatches = remote.galleries.filter { ids.contains($0.id) && !downloadIDs.contains($0.id) }
+        if !newMatches.isEmpty { await databaseClient.cacheGalleries(newMatches) }
+        if !downloads.isEmpty {
+            await MainActor.run {
+                let existing = Set(databaseClient.galleries(withIDs: Array(downloadIDs)).map(\.id))
+                for item in downloads where !existing.contains(item.id) { databaseClient.prepareDownload(item) }
+            }
         }
 
-        let lines = await recognizeText(in: image)
-        let queries = GallerySearchTextExtractor.queries(from: lines)
-        var candidates = await galleryService.visualCandidates()
-        candidates.append(contentsOf: await remoteCandidates(for: queries))
-
-        var seen = Set<String>()
-        candidates = candidates.filter { seen.insert($0.id).inserted }
-        let targetFeature = try? await GenerateImageFeaturePrintRequest().perform(on: image)
-        let prioritized = candidates
-            .map {
-                (
-                    entity: $0,
-                    textScore: GalleryVisualSearchRanker.textScore(
-                        title: $0.title,
-                        queries: queries
-                    )
-                )
-            }
-            .sorted { $0.textScore > $1.textScore }
-            .prefix(24)
-        let scored = await scoreCandidates(
-            prioritized,
-            targetFeature: targetFeature
+        let entities = ranked.map { match in
+            var entity = GalleryEntity(gallery: match.gallery)
+            entity.visualThumbnail = match.thumbnail
+            entity.isVisualResult = true
+            return entity
+        }
+        return .init(
+            query: queries.first ?? labels.first ?? "", entities: entities, scope: scope,
+            onlineFailed: remote.failed, indexing: await index.isIndexing
         )
-
-        let entities = scored.sorted { $0.1 > $1.1 }.prefix(5).map(\.0)
-        return .init(query: queries.first ?? labels.first ?? "", entities: entities)
     }
 
-    private func scoreCandidates(
-        _ candidates: some Sequence<(entity: GalleryEntity, textScore: Double)>,
-        targetFeature: FeaturePrintObservation?
-    ) async -> [(GalleryEntity, Double)] {
-        await withTaskGroup(of: (GalleryEntity, Double)?.self) { group in
-            let candidates = Array(candidates)
-            let initialTaskCount = min(candidates.count, 6)
-            var nextIndex = initialTaskCount
-
-            for candidate in candidates.prefix(initialTaskCount) {
-                group.addTask { [self] in
-                    await scoreCandidate(candidate, targetFeature: targetFeature)
-                }
+    static func candidates(
+        galleries: [Gallery], queries: [String], alternateTitles: [String: String],
+        distances: [String: Double], imageIDs: Set<String>, verifiedCovers: [String: Double] = [:]
+    ) -> [VisualMatch] {
+        galleries.enumerated().compactMap { rank, gallery in
+            let distance = distances[gallery.id]
+            let siteRank = imageIDs.contains(gallery.id) ? rank : nil
+            var text = 0.0
+            if !queries.isEmpty {
+                let titles = Set([gallery.title, gallery.trimmedTitle, alternateTitles[gallery.id]].compactMap { $0 })
+                text = titles.map { GalleryVisualSearchRanker.textScore(title: $0, queries: queries) }.max() ?? 0
             }
+            let verified = verifiedCovers[gallery.id]
+            guard verified != nil || distance != nil || siteRank != nil || text >= 0.3 else { return nil }
+            return VisualMatch(
+                gallery: gallery, textScore: text, siteRank: siteRank, distance: distance, verifiedCover: verified
+            )
+        }
+    }
 
-            var results = [(GalleryEntity, Double)]()
-            while let result = await group.next() {
-                if let result {
-                    results.append(result)
-                }
-                if nextIndex < candidates.count {
-                    let candidate = candidates[nextIndex]
-                    nextIndex += 1
-                    group.addTask { [self] in
-                        await scoreCandidate(candidate, targetFeature: targetFeature)
+    private func populate(
+        _ matches: inout [VisualMatch], indices: [Int], covers: [String: VisualCoverIndex.Snapshot],
+        target: FeaturePrintObservation?
+    ) async {
+        await withTaskGroup(of: (Int, VisualMatch).self) { group in
+            for position in indices {
+                let match = matches[position]
+                let local = covers[match.gallery.id]?.url
+                group.addTask { [session] in
+                    var updated = match
+                    let cached = match.gallery.coverURL.flatMap(CoverVerification.cachedFile(for:))
+                    for url in [local, cached, match.gallery.coverURL].compactMap({ $0 }) {
+                        guard !Task.isCancelled else { break }
+                        guard let data = await GalleryVisualSearchImageLoader.data(
+                            from: url, session: session, timeout: 2
+                        ),
+                              let cover = VisualImage.thumbnail(data, maxSize: 512) else { continue }
+                        updated.thumbnail = VisualImage.jpeg(cover, maxSize: 240)
+                        if let target,
+                           let feature = try? await GenerateImageFeaturePrintRequest(.revision2).perform(on: cover) {
+                            updated.distance = try? target.distance(to: feature)
+                        }
+                        break
                     }
+                    return (position, updated)
                 }
             }
-            return results
+            for await (position, match) in group { matches[position] = match }
         }
-    }
-
-    private func scoreCandidate(
-        _ candidate: (entity: GalleryEntity, textScore: Double),
-        targetFeature: FeaturePrintObservation?
-    ) async -> (GalleryEntity, Double)? {
-        let imageDistance = await featureDistance(
-            from: targetFeature,
-            to: candidate.entity.coverURL
-        )
-        let score = GalleryVisualSearchRanker.combinedScore(
-            text: candidate.textScore,
-            imageDistance: imageDistance
-        )
-        return score >= 0.2 ? (candidate.entity, score) : nil
     }
 
     private func recognizeText(in image: CGImage) async -> [GalleryRecognizedLine] {
@@ -233,45 +374,13 @@ final class GalleryVisualSearchService: @unchecked Sendable {
         request.recognitionLevel = .accurate
         request.automaticallyDetectsLanguage = true
         request.usesLanguageCorrection = true
+        let preferred = request.supportedRecognitionLanguages.filter {
+            ["en", "ja", "zh", "ko"].contains($0.languageCode?.identifier ?? "")
+        }
+        request.recognitionLanguages += preferred.filter { !request.recognitionLanguages.contains($0) }
         guard let observations = try? await request.perform(on: image) else { return [] }
         return observations.map {
-            GalleryRecognizedLine(
-                text: $0.transcript,
-                confidence: $0.confidence,
-                isTitle: $0.isTitle
-            )
+            GalleryRecognizedLine(text: $0.transcript, confidence: $0.confidence, isTitle: $0.isTitle)
         }
-    }
-
-    private func remoteCandidates(for queries: [String]) async -> [GalleryEntity] {
-        guard !queries.isEmpty else { return [] }
-        let filter = await MainActor.run {
-            databaseClient.fetchFilterSynchronously(range: .search)
-        }
-        var galleries = [Gallery]()
-        for query in queries.prefix(2) {
-            let result = await SearchGalleriesRequest(keyword: query, filter: filter).response()
-            if case .success((_, let matches)) = result {
-                galleries.appendUniqueGalleries(matches)
-            }
-        }
-        if !galleries.isEmpty {
-            await databaseClient.cacheGalleries(galleries)
-        }
-        return galleries.map(GalleryEntity.init)
-    }
-
-    private func featureDistance(
-        from target: FeaturePrintObservation?,
-        to coverURL: URL?
-    ) async -> Double? {
-        guard let target, let coverURL,
-              let data = await GalleryVisualSearchImageLoader.data(
-                from: coverURL,
-                session: session
-              ),
-              let candidate = try? await GenerateImageFeaturePrintRequest().perform(on: data)
-        else { return nil }
-        return try? target.distance(to: candidate)
     }
 }

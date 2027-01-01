@@ -2122,8 +2122,8 @@ internal enum L10n {
         internal static let enablesSystemContentSearch = L10n.tr("Localizable", "general_setting_view.title.enables_system_content_search", fallback: "Show recent and downloaded galleries in Spotlight")
         /// Enables tags extension
         internal static let enablesTagsExtension = L10n.tr("Localizable", "general_setting_view.title.enables_tags_extension", fallback: "Enables tags extension")
-        /// Allow matching galleries from screenshots
-        internal static let enablesVisualSearch = L10n.tr("Localizable", "general_setting_view.title.enables_visual_search", fallback: "Allow matching galleries from screenshots")
+        /// Match galleries with Visual Intelligence
+        internal static let enablesVisualSearch = L10n.tr("Localizable", "general_setting_view.title.enables_visual_search", fallback: "Match galleries with Visual Intelligence")
         /// General
         internal static let general = L10n.tr("Localizable", "general_setting_view.title.general", fallback: "General")
         /// Language
@@ -2631,6 +2631,66 @@ internal enum L10n {
         /// Torrents
         internal static let torrents = L10n.tr("Localizable", "torrents_view.title.torrents", fallback: "Torrents")
       }
+    }
+    internal enum Visual {
+      /// Allow image uploads to %@?
+      internal static func allow(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "visual.allow", String(describing: p1), fallback: "Allow image uploads to %@?")
+      }
+      /// Allow uploads
+      internal static let confirm = L10n.tr("Localizable", "visual.confirm", fallback: "Allow uploads")
+      /// A resized copy of the area selected in Visual Intelligence may be sent to %@. It may contain personal information. Images are not uploaded in private browsing.
+      internal static func consent(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "visual.consent", String(describing: p1), fallback: "A resized copy of the area selected in Visual Intelligence may be sent to %@. It may contain personal information. Images are not uploaded in private browsing.")
+      }
+      /// No matching galleries
+      internal static let empty = L10n.tr("Localizable", "visual.empty", fallback: "No matching galleries")
+      /// Choose Original File
+      internal static let files = L10n.tr("Localizable", "visual.files", fallback: "Choose Original File")
+      /// Indexing downloaded covers
+      internal static let indexing = L10n.tr("Localizable", "visual.indexing", fallback: "Indexing downloaded covers")
+      /// Can’t read this image. Choose an image up to 48 MB.
+      internal static let invalid = L10n.tr("Localizable", "visual.invalid", fallback: "Can’t read this image. Choose an image up to 48 MB.")
+      /// Cropped or black-and-white images can be hard to match. Select the full cover in Visual Intelligence or search by title.
+      internal static let noMatchHint = L10n.tr("Localizable", "visual.no_match_hint", fallback: "Cropped or black-and-white images can be hard to match. Select the full cover in Visual Intelligence or search by title.")
+      /// Images are matched on this device. No image or file fingerprint is sent. Recognized text may still be sent to %@ for search.
+      internal static func noUploadNotice(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "visual.no_upload_notice", String(describing: p1), fallback: "Images are matched on this device. No image or file fingerprint is sent. Recognized text may still be sent to %@ for search.")
+      }
+      /// Try a downloaded cover or a recently viewed page. To search by image online, go to Settings → System Integration.
+      internal static let offHint = L10n.tr("Localizable", "visual.off_hint", fallback: "Try a downloaded cover or a recently viewed page. To search by image online, go to Settings → System Integration.")
+      /// Online image search off
+      internal static let offStatus = L10n.tr("Localizable", "visual.off_status", fallback: "Online image search off")
+      /// Search online by image
+      internal static let online = L10n.tr("Localizable", "visual.online", fallback: "Search online by image")
+      /// The file fingerprint goes to %@ first. If it doesn’t match, a resized image and recognized text may also be sent. The original file stays on this device.
+      internal static func onlineNotice(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "visual.online_notice", String(describing: p1), fallback: "The file fingerprint goes to %@ first. If it doesn’t match, a resized image and recognized text may also be sent. The original file stays on this device.")
+      }
+      /// Online image search · %@
+      internal static func onlineStatus(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "visual.online_status", String(describing: p1), fallback: "Online image search · %@")
+      }
+      /// Choose Photo
+      internal static let photos = L10n.tr("Localizable", "visual.photos", fallback: "Choose Photo")
+      /// Visual Intelligence searches may send recognized text to %@. Online image search is off by default. When enabled, it may also send a resized image of the selection, except in private browsing.
+      internal static func privacy(_ p1: Any) -> String {
+        return L10n.tr("Localizable", "visual.privacy", String(describing: p1), fallback: "Visual Intelligence searches may send recognized text to %@. Online image search is off by default. When enabled, it may also send a resized image of the selection, except in private browsing.")
+      }
+      /// Private browsing skips recently viewed pages. Try a downloaded cover or search by title.
+      internal static let privateHint = L10n.tr("Localizable", "visual.private_hint", fallback: "Private browsing skips recently viewed pages. Try a downloaded cover or search by title.")
+      /// Private · No image uploads
+      internal static let privateStatus = L10n.tr("Localizable", "visual.private_status", fallback: "Private · No image uploads")
+      /// Image Search
+      internal static let results = L10n.tr("Localizable", "visual.results", fallback: "Image Search")
+      /// Some online searches failed. Try again later or search by title.
+      internal static let retryHint = L10n.tr("Localizable", "visual.retry_hint", fallback: "Some online searches failed. Try again later or search by title.")
+      /// Search settings changed. Select the image again.
+      internal static let scopeChanged = L10n.tr("Localizable", "visual.scope_changed", fallback: "Search settings changed. Select the image again.")
+      /// Search by title
+      internal static let textSearch = L10n.tr("Localizable", "visual.text_search", fallback: "Search by title")
+      /// Online search unavailable
+      internal static let unavailable = L10n.tr("Localizable", "visual.unavailable", fallback: "Online search unavailable")
     }
     internal enum WatchedView {
       internal enum Title {

@@ -38,6 +38,32 @@ final class PerfDatabaseTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    @MainActor func testVisualPageHistoryIsReadOnlyAndBounded() throws {
+        try withDatabase { context, _ in
+            for number in 1...14 {
+                let id = String(number)
+                let date = number == 14 ? nil : Date(timeIntervalSince1970: Double(number))
+                gallery(id, pages: 60, opened: date).toManagedObject(in: context)
+                guard number != 11 else { continue }
+                var urls = [Int: URL]()
+                for index in 1...60 {
+                    urls[index] = URL(string: "https://example.org/\(id)/\(index)")
+                }
+                urls[30] = URL(fileURLWithPath: "/fixture/30")
+                urls[0] = URL(string: "https://example.org/invalid")
+                GalleryState(gid: id, readingProgress: 31, imageURLs: urls).toManagedObject(in: context)
+            }
+            try context.save()
+            let pages = try DatabaseClient.recentVisualPages(in: context)
+            XCTAssertEqual(pages.prefix(3).map(\.gid), ["13", "12", "10"])
+            XCTAssertEqual(pages.first?.url.lastPathComponent, "31")
+            XCTAssertEqual(Set(pages.map(\.gid)), Set((2...13).filter { $0 != 11 }.map(String.init)))
+            XCTAssertTrue(pages.allSatisfy { $0.url.scheme == "https" && $0.url.lastPathComponent != "invalid" })
+            XCTAssertLessThanOrEqual(pages.count, 12 * 20)
+            XCTAssertFalse(context.hasChanges)
+        }
+    }
+
     func testGalleryListSnapshotSeparatesContentFromIdentity() throws {
         let source = gallery("101", pages: 2)
         let original = GalleryListSnapshot([source])

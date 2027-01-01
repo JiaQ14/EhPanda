@@ -152,7 +152,9 @@ private extension SettingView {
             SystemSettings(
                 enablesSystemContentSearch: $store.setting.enablesSystemContentSearch,
                 displaysCoversInSystemSearch: $store.setting.displaysCoversInSystemSearch,
-                enablesVisualSearch: $store.setting.enablesVisualSearch
+                enablesVisualSearch: $store.setting.enablesVisualSearch,
+                visualUploadHost: $store.setting.visualUploadHost,
+                host: store.setting.galleryHost
             )
             .tint(store.setting.accentColor)
 

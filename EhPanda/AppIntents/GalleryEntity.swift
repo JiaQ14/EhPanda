@@ -30,6 +30,8 @@ struct GalleryEntity: AppEntity, IndexedEntity {
     var pageCount: Int
 
     var coverURL: URL?
+    var visualThumbnail: Data?
+    var isVisualResult = false
 
     init(gallery: Gallery) {
         id = gallery.id
@@ -47,8 +49,15 @@ struct GalleryEntity: AppEntity, IndexedEntity {
         return DisplayRepresentation(
             title: "\(title)",
             subtitle: "\(subtitle)",
-            image: coverURL.map { DisplayRepresentation.Image(url: $0) }
+            image: displayImage
         )
+    }
+
+    private var displayImage: DisplayRepresentation.Image? {
+        if let visualThumbnail { return .init(data: visualThumbnail, isTemplate: false) }
+        if isVisualResult { return .init(systemName: "book.closed") }
+        guard let coverURL, coverURL.isFileURL else { return nil }
+        return .init(url: coverURL)
     }
 
     var attributeSet: CSSearchableItemAttributeSet {

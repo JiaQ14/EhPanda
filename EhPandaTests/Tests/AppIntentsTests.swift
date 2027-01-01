@@ -4,7 +4,13 @@
 //
 
 import XCTest
+import ComposableArchitecture
 import CoreSpotlight
+import ImageIO
+import Kingfisher
+import SwiftUI
+import CryptoKit
+import Vision
 @testable import EhPanda
 
 final class AppIntentsTests: XCTestCase {
@@ -247,27 +253,370 @@ final class AppIntentsTests: XCTestCase {
         )
     }
 
-    func testVisualSearchOutputOpensBestMatchBeforeFallingBackToText() {
-        let entity = GalleryEntity(gallery: makeGallery())
+    func testVisualSearchPreservesRankAndDoesNotPersistOCRText() {
+        let entities = (1...7).reversed().map { GalleryEntity(gallery: makeGallery(gid: String($0))) }
+        let scope = VisualSearchScope(site: .ehentai, allowedSite: .ehentai, isPrivate: false)
+        let route = VisualGallerySearchOutput(query: "recognized title", entities: entities, scope: scope).navigationRoute
+        XCTAssertEqual(route, .visual(.init(ids: entities.map(\.id), query: "recognized title", scope: scope)))
+        let store = AppIntentNavigationStore(defaults: defaults)
+        store.enqueue(.search("stale"))
+        store.enqueue(route)
+        XCTAssertNil(AppIntentNavigationStore(defaults: defaults).consume())
+        XCTAssertEqual(store.consume(), route)
+        XCTAssertNil(store.consume())
+        let empty = VisualGallerySearchOutput(query: "recognized title", entities: [], scope: scope, onlineFailed: true)
+        XCTAssertEqual(empty.navigationRoute, .visual(.init(
+            ids: [], query: "recognized title", scope: scope, onlineFailed: true
+        )))
+    }
 
-        XCTAssertEqual(
-            VisualGallerySearchOutput(
-                query: "recognized title",
-                entities: [entity]
-            ).navigationRoute,
-            .gallery(gid: entity.id, readingProgress: nil)
+    @MainActor func testDroppedImagesAreIgnoredButGalleryLinksStillOpen() throws {
+        let file = URL(fileURLWithPath: "/tmp/cover.jpg")
+        let image = try XCTUnwrap(URL(string: "https://example.org/page.jpg"))
+        let deepLink = try XCTUnwrap(URL(string: "ehpanda://e-hentai.org/g/123/token/"))
+        let gallery = try XCTUnwrap(URL(string: "https://e-hentai.org/g/123/token/"))
+        XCTAssertNil(TabBarView.droppedGalleryURL(in: [file, image]))
+        XCTAssertEqual(TabBarView.droppedGalleryURL(in: [image, deepLink]), gallery)
+        XCTAssertEqual(TabBarView.droppedGalleryURL(in: [gallery]), gallery)
+    }
+
+    @MainActor func testSystemVisualRouteOpensResultsWithoutInAppPicker() async {
+        let key = "appIntent.enablesVisualSearch"
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        let scope = VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false)
+        let results = VisualSearchResults(ids: ["123"], query: "", scope: scope)
+        for isPad in [false, true] {
+            var state = AppReducer.State()
+            state.settingState.setting.tabBarItems = [.home, .favorites]
+            let store = Store(initialState: state) { AppReducer() } withDependencies: {
+                $0.deviceClient = DeviceClient(
+                    isPad: { isPad }, absWindowW: { 0 }, absWindowH: { 0 }, touchPoint: { nil }
+                )
+            }
+            UserDefaults.standard.set(false, forKey: key)
+            await store.send(.handleIntentRoute(.visual(results))).finish()
+            XCTAssertNil(store.searchRootState.route)
+            UserDefaults.standard.set(true, forKey: key)
+            await store.send(.handleIntentRoute(.visual(results))).finish()
+            XCTAssertEqual(store.searchRootState.route, .visual(results))
+            XCTAssertEqual(store.tabBarState.tabBarItemType, isPad ? .search : .more)
+            XCTAssertEqual(store.moreState.route, isPad ? nil : .search)
+        }
+    }
+
+    func testVisualSearchNoticesMatchPermissionsAndSite() {
+        let online = VisualSearchScope(site: .ehentai, allowedSite: .ehentai, isPrivate: false)
+        let off = VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false)
+        let changed = VisualSearchScope(site: .exhentai, allowedSite: .ehentai, isPrivate: false)
+        let hidden = VisualSearchScope(site: .ehentai, allowedSite: .ehentai, isPrivate: true)
+        XCTAssertEqual(online.uploadHost, .ehentai)
+        XCTAssertEqual(online.mode, .online)
+        XCTAssertEqual(off.mode, .disabled)
+        XCTAssertEqual(changed.mode, .disabled)
+        XCTAssertEqual(hidden.mode, .privateBrowsing)
+        for scope in [off, changed, hidden] { XCTAssertNil(scope.uploadHost) }
+        for scope in [online, off, changed, hidden] {
+            XCTAssertTrue(scope.disclosure.contains(scope.site.rawValue))
+        }
+        XCTAssertEqual(Set([online, off, hidden].map(\.status)).count, 3)
+        XCTAssertEqual(Set([online, off, hidden].map(\.emptyHint)).count, 3)
+    }
+
+    @MainActor func testVisualEmptyResultsPresentSearchScope() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previous = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKey()
+        }
+        let scopes = [
+            VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false),
+            VisualSearchScope(site: .exhentai, allowedSite: .exhentai, isPrivate: false),
+            VisualSearchScope(site: .ehentai, allowedSite: .ehentai, isPrivate: true)
+        ]
+        let cases = scopes.map { VisualSearchResults(ids: [], query: "", scope: $0) }
+            + [VisualSearchResults(ids: [], query: "", scope: scopes[1], onlineFailed: true)]
+        for results in cases {
+            window.rootViewController = UIHostingController(rootView: NavigationStack {
+                VisualResultsView(results: results, user: .init(), setting: .constant(Setting()),
+                                  blurRadius: 0, tagTranslator: .init(), search: { _ in })
+            })
+            window.makeKeyAndVisible()
+            try await Task.sleep(for: .milliseconds(450))
+            let rendered = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+            }
+            let attachment = XCTAttachment(image: rendered)
+            attachment.name = results.onlineFailed ? "VisualSearch-failed" : "VisualSearch-\(results.scope.mode.rawValue)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    func testVisualRankerIncludesDeepLibraryAndExcludesUnrelatedHistory() {
+        let galleries = (1...150).map { makeGallery(gid: String($0), title: "Book \($0)") }
+        let matches = GalleryVisualSearchService.candidates(
+            galleries: galleries, queries: [], alternateTitles: [:],
+            distances: ["1": 1.1, "2": 0.72, "3": .nan, "4": 0.12, "149": 0.01], imageIDs: ["150"]
         )
-        XCTAssertEqual(
-            VisualGallerySearchOutput(
-                query: "recognized title",
-                entities: []
-            ).navigationRoute,
-            .search("recognized title")
+        XCTAssertEqual(VisualMatch.ranked(matches).map(\.gallery.id), ["149", "150"])
+        let translated = GalleryVisualSearchService.candidates(
+            galleries: galleries, queries: ["夏の花火"], alternateTitles: ["141": "夏の花火"],
+            distances: ["141": 1.2], imageIDs: []
         )
-        XCTAssertEqual(
-            VisualGallerySearchOutput(query: "", entities: []).navigationRoute,
-            .section(.search)
-        )
+        XCTAssertEqual(VisualMatch.ranked(translated).map(\.gallery.id), ["141"])
+    }
+
+    func testVisualVerificationRejectsWeakAndAmbiguousCandidates() {
+        XCTAssertTrue(CoverVerification.confirmed([:]).isEmpty)
+        XCTAssertTrue(CoverVerification.confirmed(["1": 0.68]).isEmpty)
+        XCTAssertTrue(CoverVerification.confirmed(["1": 0.86, "2": 0.85]).isEmpty)
+        let confirmed = CoverVerification.confirmed(["1": 0.87, "2": 0.60])
+        XCTAssertEqual(confirmed, ["1": 0.87])
+        let galleries = [makeGallery(gid: "1"), makeGallery(gid: "2")]
+        for distances in [[:], ["1": 0.78, "2": 0.56]] {
+            let matches = GalleryVisualSearchService.candidates(
+                galleries: galleries, queries: [], alternateTitles: [:],
+                distances: distances, imageIDs: [], verifiedCovers: confirmed
+            )
+            XCTAssertEqual(VisualMatch.ranked(matches).map(\.gallery.id), ["1"])
+        }
+    }
+
+    func testVisualVerificationMatchesResizedCoversAndRejectsBlankImages() throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 320, height: 480, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(gray: 0.95, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 320, height: 480))
+        let blank = try XCTUnwrap(context.makeImage())
+        XCTAssertNil(CoverVerification.Query(blank))
+        context.setFillColor(gray: 0.05, alpha: 1)
+        context.fillEllipse(in: CGRect(x: 30, y: 120, width: 220, height: 260))
+        context.fill(CGRect(x: 55, y: 25, width: 180, height: 38))
+        let original = try XCTUnwrap(context.makeImage())
+        let data = try XCTUnwrap(VisualImage.jpeg(original, maxSize: 120))
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".jpg")
+        try data.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1")]
+        let scores = CoverVerification.matches(image: original, distances: [:], covers: covers)
+        XCTAssertNotNil(CoverVerification.confirmed(scores)["1"])
+        XCTAssertTrue(CoverVerification.matches(image: blank, distances: [:], covers: covers).isEmpty)
+
+        let url = try XCTUnwrap(URL(string: "https://example.org/test.jpg"))
+        let pages = [DatabaseClient.VisualPage(gid: "99", url: url)]
+        let crop = try XCTUnwrap(original.cropping(to: CGRect(x: 0, y: 0, width: 320, height: 240)))
+        for image in [original, crop] {
+            let cached = CoverVerification.cachedPages(image: image, pages: pages) { _ in file }
+            let matches = GalleryVisualSearchService.candidates(
+                galleries: [makeGallery(gid: "99"), makeGallery(gid: "100")], queries: [], alternateTitles: [:],
+                distances: [:], imageIDs: [], verifiedCovers: cached
+            )
+            XCTAssertEqual(VisualMatch.ranked(matches).map(\.gallery.id), ["99"])
+        }
+        XCTAssertTrue(CoverVerification.cachedPages(image: original, pages: pages) { _ in nil }.isEmpty)
+        XCTAssertTrue(CoverVerification.cachedPages(image: original, pages: pages) { $0 }.isEmpty)
+        XCTAssertTrue(CoverVerification.cachedPages(image: blank, pages: pages) { _ in file }.isEmpty)
+    }
+
+    func testVisualCacheIgnoresExpiredReaderImages() throws {
+        let remote = try XCTUnwrap(URL(string: "https://example.org/\(UUID().uuidString).jpg"))
+        let cache = ImageCache.default.diskStorage
+        let data = try XCTUnwrap(VisualImage.jpeg(try syntheticCover(), maxSize: 180))
+        XCTAssertNil(CoverVerification.cachedFile(for: remote))
+        try cache.store(value: data, forKey: remote.cacheKey, expiration: .seconds(60))
+        defer { try? cache.remove(forKey: remote.cacheKey) }
+        let cached = try XCTUnwrap(CoverVerification.cachedFile(for: remote))
+        XCTAssertEqual(try Data(contentsOf: cached), data)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)],
+                                              ofItemAtPath: cached.path)
+        XCTAssertNil(CoverVerification.cachedFile(for: remote))
+    }
+
+    func testVisualOCRRemovesFieldPrefixesAndInterfaceLabels() {
+        let lines = ["标题：青い空", "Author: Test Writer", "検索", "阅读", "https://example.org"].map {
+            GalleryRecognizedLine(text: $0, confidence: 0.92, isTitle: $0.contains("标题"))
+        }
+        XCTAssertEqual(GallerySearchTextExtractor.queries(from: lines), ["青い空", "Test Writer"])
+    }
+
+    func testVisualUploadConsentRequiresCurrentSiteAndMasterSwitch() throws {
+        var setting = Setting()
+        setting.enablesVisualSearch = true
+        XCTAssertNil(setting.visualUploadHost)
+        setting.visualUploadHost = .ehentai
+        let data = try JSONEncoder().encode(setting)
+        XCTAssertEqual(try JSONDecoder().decode(Setting.self, from: data).visualUploadHost, .ehentai)
+        var changed = setting
+        changed.galleryHost = .exhentai
+        XCTAssertNil(changed.visualUploadHost)
+        var off = setting
+        off.enablesVisualSearch = false
+        XCTAssertNil(off.visualUploadHost)
+        let staleConsent = SettingChange(before: Setting(), after: setting).applying(to: changed)
+        XCTAssertNil(staleConsent.visualUploadHost)
+        changed.visualUploadHost = .ehentai
+        let mismatched = try JSONEncoder().encode(changed)
+        XCTAssertNil(try JSONDecoder().decode(Setting.self, from: mismatched).visualUploadHost)
+    }
+
+    private func syntheticCover() throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 800, height: 1600, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        for row in 0..<10 {
+            context.setFillColor(red: CGFloat(row) / 10, green: 0.6, blue: 0.3, alpha: 1)
+            context.fill(CGRect(x: 0, y: row * 160, width: 800, height: 160))
+        }
+        return try XCTUnwrap(context.makeImage())
+    }
+
+    func testVisualThumbnailsAndUploadAreBoundedAndMetadataFree() throws {
+        let image = try syntheticCover()
+        let thumbnail = try XCTUnwrap(VisualImage.jpeg(image, maxSize: 240))
+        XCTAssertEqual(VisualImage.thumbnail(thumbnail)?.height, 240)
+        var entity = GalleryEntity(gallery: makeGallery())
+        entity.isVisualResult = true
+        XCTAssertNotNil(entity.displayRepresentation.image)
+        entity.visualThumbnail = thumbnail
+        XCTAssertNotNil(entity.displayRepresentation.image)
+        let payload = try XCTUnwrap(VisualImage.jpeg(image, maxSize: 1280))
+        let request = try XCTUnwrap(VisualSearchNetwork.uploadRequest(jpeg: payload, site: .ehentai))
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.host, "upld.e-hentai.org")
+        let body = try XCTUnwrap(request.httpBody)
+        let header = try XCTUnwrap(body.range(of: Data("Content-Type: image/jpeg\r\n\r\n".utf8)))
+        let fields = String(decoding: body[..<header.lowerBound], as: UTF8.self)
+        XCTAssertTrue(fields.contains("name=\"sfile\""))
+        XCTAssertTrue(fields.contains("name=\"fs_similar\""))
+        XCTAssertFalse(fields.contains("fs_covers"))
+        let bytes = body[header.upperBound...]
+        let end = try XCTUnwrap(bytes.range(of: Data([0xff, 0xd9]), options: .backwards))
+        let jpeg = bytes[..<end.upperBound]
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(jpeg as CFData, nil))
+        let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any])
+        XCTAssertEqual(properties[kCGImagePropertyPixelHeight as String] as? Int, 1280)
+        XCTAssertNil(properties[kCGImagePropertyGPSDictionary as String])
+    }
+
+    func testVisualUploadReuseIsScopedToSiteAndSession() async {
+        let cache = VisualUploadCache()
+        let digest = SHA256.hash(data: Data("synthetic".utf8))
+        let key = VisualUploadCache.Key(site: .ehentai, epoch: 0, digest: digest)
+        await cache.store(.init(failed: true), for: key)
+        let failed = await cache.page(for: key)
+        XCTAssertNil(failed)
+        await cache.store(.init(imageIDs: ["42"]), for: key)
+        let hit = await cache.page(for: key)
+        let changed = await cache.page(for: .init(site: .exhentai, epoch: 0, digest: digest))
+        let another = await cache.page(for: .init(site: .ehentai, epoch: 2, digest: digest))
+        XCTAssertEqual(hit?.imageIDs, ["42"])
+        XCTAssertNil(changed)
+        XCTAssertNil(another)
+        await cache.clear()
+        let cleared = await cache.page(for: key)
+        XCTAssertNil(cleared)
+    }
+
+    func testVisualRedirectsRejectRepostingCrossSiteOrDowngrade() throws {
+        let redirects = VisualSearchNetwork.Redirects(site: .ehentai)
+        var request = URLRequest(url: GalleryHost.ehentai.url)
+        XCTAssertTrue(redirects.allows(request))
+        request.httpMethod = "POST"
+        XCTAssertFalse(redirects.allows(request))
+        for url in ["https://exhentai.org/", "http://e-hentai.org/", "https://e-hentai.org.example.org/"] {
+            XCTAssertFalse(redirects.allows(URLRequest(url: try XCTUnwrap(URL(string: url)))))
+        }
+    }
+
+    func testVisualFileLookupUsesOriginalBytesOnlyWhenRequested() async throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".jpg")
+        let bytes = try XCTUnwrap(VisualImage.jpeg(try syntheticCover(), maxSize: 800))
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let disabled = try await VisualSearchInput.file(file).load(lookup: false)
+        XCTAssertNotNil(disabled?.image)
+        XCTAssertNil(disabled?.fileID)
+        let input = try await VisualSearchInput.file(file).load(lookup: true)
+        let fileID = try XCTUnwrap(input?.fileID)
+        let digest = Insecure.SHA1.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        for site in GalleryHost.allCases {
+            let request = fileID.request(site: site)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(request.url?.host, site.url.host)
+            XCTAssertEqual(request.url?.query, "f_shash=" + digest)
+            XCTAssertNil(request.httpBody)
+        }
+        try Data("not an image".utf8).write(to: file)
+        let invalid = try await VisualSearchInput.file(file).load(lookup: true)
+        XCTAssertNil(invalid)
+    }
+
+    func testVisualImageSearchRejectsOrdinarySiteLists() throws {
+        let html = Data("""
+            <div id="dms"><select onchange="inline_set=dm_e"><option selected="selected">Extended</option></select></div>
+            <table><tr><td><div><a><img src="https://example.org/5.jpg"></a></div></td><td><div class="gl3e">
+            <div onclick="category()">Manga</div><div onclick="posted()">2000-01-01 00:00</div>
+            <div class="ir" style="background-position:-16px -21px"></div>
+            <div><a href="/uploader/example">Example</a></div><div>1 page</div></div>
+            <a href="https://example.org/g/5/token/"><div class="glink">Book</div>
+            <div class="gtl" title="language:english">english</div></a></td></tr></table>
+            """.utf8)
+        let site = GalleryHost.ehentai.url
+        let frontPage = try VisualSearchNetwork.parse(html, url: site, upload: .ehentai)
+        XCTAssertTrue(frontPage.failed)
+        XCTAssertTrue(frontPage.galleries.isEmpty)
+        let url = try XCTUnwrap(URL(string: "https://e-hentai.org/?f_shash=abc"))
+        let result = try VisualSearchNetwork.parse(html, url: url, upload: .ehentai)
+        XCTAssertEqual(result.imageIDs, ["5"])
+        XCTAssertFalse(result.failed)
+        let fileID = VisualSearchNetwork.FileID(data: Data("fixture".utf8))
+        let originalURL = try XCTUnwrap(fileID.request(site: .ehentai).url)
+        let exact = try VisualSearchNetwork.parse(html, url: originalURL, upload: .ehentai, fileID: fileID)
+        XCTAssertEqual(exact.imageIDs, ["5"])
+        XCTAssertTrue(exact.exactFile)
+        XCTAssertFalse(result.exactFile)
+        XCTAssertTrue(try VisualSearchNetwork.parse(html, url: url, upload: .ehentai, fileID: fileID).failed)
+        XCTAssertTrue(try VisualSearchNetwork.parse(html, url: originalURL, upload: .exhentai, fileID: fileID).failed)
+        let noHits = try VisualSearchNetwork.parse(Data("<div>No hits found</div>".utf8), url: url, upload: .ehentai)
+        XCTAssertFalse(noHits.failed)
+        XCTAssertTrue(noHits.galleries.isEmpty)
+    }
+
+    func testVisualIndexSurvivesReloadAndInvalidatesChangedCovers() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "index.plist")
+        let url = root.appending(path: "cover.jpg")
+        try XCTUnwrap(VisualImage.jpeg(try syntheticCover(), maxSize: 512)).write(to: url)
+        guard let feature = try? await GenerateImageFeaturePrintRequest(.revision2).perform(on: url) else {
+            throw XCTSkip("Vision feature prints unavailable on this runtime")
+        }
+        let covers = ["123": VisualCoverIndex.Snapshot(url: url, revision: "1")]
+        let first = VisualCoverIndex(file: file)
+        await first.refresh(covers)
+        await first.finishPendingWork()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        let restored = VisualCoverIndex(file: file)
+        try FileManager.default.removeItem(at: url)
+        await restored.refresh(covers)
+        let hits = await restored.distances(to: feature, covers: covers)
+        XCTAssertLessThan(try XCTUnwrap(hits["123"]), 0.001)
+        let changed = ["123": VisualCoverIndex.Snapshot(url: url, revision: "2")]
+        let stale = await restored.distances(to: feature, covers: changed)
+        XCTAssertTrue(stale.isEmpty)
+        await restored.refresh([:])
+        let removed = await restored.distances(to: feature, covers: covers)
+        XCTAssertTrue(removed.isEmpty)
+        await restored.clear()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testVisualSearchImageLoaderReadsLocalCoverFiles() async throws {

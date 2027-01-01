@@ -48,12 +48,8 @@ final class IntentGalleryService: @unchecked Sendable {
         }
     }
 
-    func visualCandidates(limit: Int = 100) async -> [GalleryEntity] {
-        let recent = await recentEntities(limit: limit)
-        let cached = await cachedEntities()
-        return Self.merging(primary: recent, cached: cached)
-            .prefix(limit)
-            .map { $0 }
+    func visualLibrary() async -> [GalleryCacheItem] {
+        await cacheClient.items().filter(\.isLibraryBook)
     }
 
     func systemSearchEntities(recentLimit: Int = 100) async -> [GalleryEntity] {

@@ -313,6 +313,49 @@ extension DatabaseClient {
         }
     }
 
+    struct VisualPage: Sendable {
+        let gid: String
+        let url: URL
+    }
+
+    func recentVisualPages() async -> [VisualPage] {
+        let context = PersistenceController.shared.container.newBackgroundContext()
+        return await context.perform {
+            (try? Self.recentVisualPages(in: context)) ?? []
+        }
+    }
+
+    // Only look up URLs from existing history. Never create missing state rows or walk Downloads.
+    static func recentVisualPages(in context: NSManagedObjectContext) throws -> [VisualPage] {
+        let recent = try history(in: context, limit: 12, preloadTags: false)
+        guard !recent.isEmpty else { return [] }
+        let request = GalleryStateMO.fetchRequest()
+        request.predicate = NSPredicate(format: "gid IN %@ AND imageURLs != nil", recent.map(\.id))
+        request.returnsObjectsAsFaults = false
+        let states = Dictionary(try context.fetch(request).map { ($0.gid, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        let groups: [[VisualPage]] = recent.compactMap { gallery in
+            guard seen.insert(gallery.id).inserted else { return nil }
+            let state = states[gallery.id]
+            let progress = max(1, Int(state?.readingProgress ?? 1))
+            let pages: [Int: URL] = state?.imageURLs?.toObject() ?? [:]
+            let nearest = pages.keys.filter { $0 > 0 }.sorted {
+                (abs($0 - progress), $0) < (abs($1 - progress), $1)
+            }
+            var urls = Set<URL>()
+            return ([gallery.coverURL] + nearest.prefix(20).compactMap { pages[$0] }).compactMap { url in
+                guard let url, url.scheme == "https" || url.scheme == "http",
+                      url.host != nil, urls.insert(url).inserted else { return nil }
+                return VisualPage(gid: gallery.id, url: url)
+            }
+        }
+        // Give each title a chance before spending the decode budget on older pages.
+        return (0..<(groups.map(\.count).max() ?? 0)).flatMap { index in
+            groups.compactMap { $0.indices.contains(index) ? $0[index] : nil }
+        }
+    }
+
     @MainActor func fetchHistoryGalleries(fetchLimit: Int = 0) -> [Gallery] {
         let context = PersistenceController.shared.container.viewContext
         return (try? Self.history(in: context, limit: fetchLimit, preloadTags: false)) ?? []
@@ -719,6 +762,16 @@ extension DatabaseClient {
         let change = SettingChange(before: current, after: updated)
         AppIntentPreferences.update(using: updated)
         NotificationCenter.default.post(name: SettingChange.didSave, object: change)
+        if current.visualUploadHost != updated.visualUploadHost {
+            await VisualUploadCache.shared.clear()
+        }
+        if current.enablesVisualSearch != updated.enablesVisualSearch {
+            if updated.enablesVisualSearch {
+                await GalleryVisualSearchService.shared.refreshIndex()
+            } else {
+                await VisualCoverIndex.shared.clear()
+            }
+        }
         if change.affectsSystemSearch {
             await SystemSearchIndexService.shared.synchronizeCurrent(using: self)
         }

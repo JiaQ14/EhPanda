@@ -40,6 +40,12 @@ struct SearchRootView: View {
                     blurRadius: blurRadius, tagTranslator: tagTranslator
                 )
             }
+            .navigationDestination(item: $store.route.sending(\.setNavigation).visual) { results in
+                VisualResultsView(
+                    results: results, user: user, setting: $setting,
+                    blurRadius: blurRadius, tagTranslator: tagTranslator, search: submitSearch
+                )
+            }
             .navigationDestination(isPresented: $store.route.sending(\.setNavigation).history) {
                 HistoryView(
                     store: store.scope(state: \.historyState, action: \.history),
@@ -144,6 +150,14 @@ struct SearchRootView: View {
 
     private func toolbar() -> some ToolbarContent {
         CustomToolbarItem(tint: .primary) {
+            #if IN_APP_IMAGE_SEARCH
+            if setting.enablesVisualSearch {
+                VisualSearchButton { results in
+                    isSearchPresented = false
+                    store.send(.setNavigation(.visual(results)))
+                }
+            }
+            #endif
             FiltersButton(count: store.defaultFilter.criteria.count) {
                 store.send(.setNavigation(.filters()))
             }

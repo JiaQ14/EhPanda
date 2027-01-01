@@ -29,7 +29,11 @@ enum AppNavigationItem: String, Codable, CaseIterable, Hashable, Identifiable {
 
 struct Setting: Codable, Equatable {
     // Account
-    var galleryHost: GalleryHost = .ehentai
+    var galleryHost: GalleryHost = .ehentai {
+        didSet {
+            if oldValue != galleryHost { visualUploadHost = nil }
+        }
+    }
     var showsNewDawnGreeting = false
 
     // General
@@ -53,7 +57,12 @@ struct Setting: Codable, Equatable {
     // System integration
     var enablesSystemContentSearch = false
     var displaysCoversInSystemSearch = false
-    var enablesVisualSearch = false
+    var enablesVisualSearch = false {
+        didSet {
+            if !enablesVisualSearch { visualUploadHost = nil }
+        }
+    }
+    var visualUploadHost: GalleryHost?
 
     // Appearance
     var listDisplayMode: ListDisplayMode = .initial
@@ -130,6 +139,10 @@ struct SettingChange {
         apply(\.enablesSystemContentSearch)
         apply(\.displaysCoversInSystemSearch)
         apply(\.enablesVisualSearch)
+        apply(\.visualUploadHost)
+        if !result.enablesVisualSearch || result.visualUploadHost != result.galleryHost {
+            result.visualUploadHost = nil
+        }
         apply(\.listDisplayMode)
         apply(\.preferredColorScheme)
         apply(\.accentColor)
@@ -364,6 +377,11 @@ extension Setting {
         enablesVisualSearch = (try? container?.decodeIfPresent(
             Bool.self, forKey: .enablesVisualSearch
         )) ?? false
+        if enablesVisualSearch,
+           let host = try? container?.decode(GalleryHost.self, forKey: .visualUploadHost),
+           host == galleryHost {
+            visualUploadHost = host
+        }
         // Appearance
         if let savedMode = try? container?.decodeIfPresent(ListDisplayMode.self, forKey: .listDisplayMode) {
             listDisplayMode = savedMode

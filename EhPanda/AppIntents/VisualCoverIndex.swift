@@ -1,0 +1,273 @@
+//
+//  VisualCoverIndex.swift
+//  EhPanda
+//
+
+import Foundation
+import ImageIO
+import Kingfisher
+import Vision
+
+// Vision's semantic distance can change significantly when the very same
+// cover is resampled. Verify a short list using contrast-normalized structure.
+enum CoverVerification {
+    private static let side = 16
+    private static let insets: [CGFloat] = [0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.16, 0.20]
+
+    struct Pattern: Sendable {
+        private let values: [Float]
+
+        init?(_ image: CGImage, inset: CGFloat = 0) {
+            guard let context = CGContext(
+                data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ), let buffer = context.data else { return nil }
+            let size = CGFloat(side) / (1 - 2 * inset)
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: -size * inset, y: -size * inset, width: size, height: size))
+            let count = side * side
+            let pixels = UnsafeBufferPointer(start: buffer.assumingMemoryBound(to: UInt8.self), count: count)
+            let samples = withExtendedLifetime(context) { pixels.map { Float($0) } }
+            let mean = samples.reduce(0, +) / Float(count)
+            let centered = samples.map { $0 - mean }
+            let norm = centered.reduce(0) { $0 + $1 * $1 }.squareRoot()
+            guard norm >= 12 * Float(side) else { return nil }
+            values = centered.map { $0 / norm }
+        }
+
+        func correlation(to other: Self) -> Float {
+            var product: Float = 0
+            for index in values.indices { product += values[index] * other.values[index] }
+            return min(1, product)
+        }
+    }
+
+    struct Query: Sendable {
+        private let full: Pattern
+        private let crops: [Pattern]
+        private let aspect: CGFloat
+
+        init?(_ image: CGImage) {
+            guard let pattern = Pattern(image) else { return nil }
+            full = pattern
+            crops = insets.compactMap { Pattern(image, inset: $0) }
+            aspect = CGFloat(image.width) / CGFloat(image.height)
+        }
+
+        func similarity(to cover: CGImage) -> Double {
+            guard let reference = Pattern(cover) else { return 0 }
+            var best = full.correlation(to: reference)
+            // Permit a narrow border around the selected image or a centre
+            // crop of the book, but never compare two cropped fragments.
+            for crop in crops { best = max(best, crop.correlation(to: reference)) }
+            for inset in insets where best < 0.98 {
+                if let crop = Pattern(cover, inset: inset) {
+                    best = max(best, full.correlation(to: crop))
+                }
+            }
+            return Double(best)
+        }
+
+        // A screen grab of a tall page may show only its top, middle or bottom.
+        // Require at least 40% of the page; small repeated panels are ambiguous.
+        func pageSimilarity(to page: CGImage) -> Double {
+            var best = similarity(to: page)
+            let width = CGFloat(page.width)
+            let height = CGFloat(page.height)
+            let cropWidth = min(width, height * aspect)
+            let cropHeight = min(height, width / aspect)
+            let fraction = cropWidth * cropHeight / (width * height)
+            guard best < 0.98, (0.4...0.97).contains(fraction) else { return best }
+            for step in 0...4 {
+                let offset = CGFloat(step) / 4
+                let rect = CGRect(x: (width - cropWidth) * offset, y: (height - cropHeight) * offset,
+                                  width: cropWidth, height: cropHeight)
+                if let region = page.cropping(to: rect.integral), let sample = Pattern(region) {
+                    best = max(best, Double(full.correlation(to: sample)))
+                }
+            }
+            return best
+        }
+    }
+
+    static func cachedFile(for url: URL) -> URL? {
+        let cache = ImageCache.default
+        guard cache.diskStorage.isCached(forKey: url.cacheKey) else { return nil }
+        return URL(fileURLWithPath: cache.cachePath(forKey: url.cacheKey))
+    }
+
+    static func cachedPages(
+        image: CGImage, pages: [DatabaseClient.VisualPage],
+        resolve: (URL) -> URL? = cachedFile(for:)
+    ) -> [String: Double] {
+        guard !pages.isEmpty, let query = Query(image) else { return [:] }
+        let deadline = ContinuousClock.now + .milliseconds(450)
+        var scores = [String: Double]()
+        var compared = 0
+        for page in pages {
+            guard !Task.isCancelled else { return [:] }
+            guard compared < 48, ContinuousClock.now < deadline else { break }
+            guard let url = resolve(page.url), url.isFileURL, let preview = thumbnail(url) else { continue }
+            compared += 1
+            scores[page.gid] = max(scores[page.gid] ?? 0, query.pageSimilarity(to: preview))
+        }
+        return confirmed(scores).filter { $0.value >= 0.90 }
+    }
+
+    private static func thumbnail(_ url: URL) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 224
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    static func matches(
+        image: CGImage, distances: [String: Double], covers: [String: VisualCoverIndex.Snapshot]
+    ) -> [String: Double] {
+        guard !covers.isEmpty, let query = Query(image) else { return [:] }
+        var scores = [String: Double]()
+        let nearest = covers.keys.sorted { (distances[$0] ?? .infinity) < (distances[$1] ?? .infinity) }
+        for key in nearest.prefix(24) {
+            guard !Task.isCancelled else { return [:] }
+            guard let cover = covers[key], let preview = thumbnail(cover.url) else { continue }
+            scores[key] = query.similarity(to: preview)
+        }
+        return scores
+    }
+
+    static func confirmed(_ scores: [String: Double]) -> [String: Double] {
+        let ordered = scores.values.sorted(by: >)
+        guard let best = ordered.first else { return [:] }
+        // Accept near-identical images, or a strong match with a clear lead.
+        if best >= 0.94 { return scores.filter { $0.value >= 0.94 } }
+        guard best >= 0.82, best - (ordered.dropFirst().first ?? 0) >= 0.08 else { return [:] }
+        return scores.filter { $0.value == best }
+    }
+}
+
+actor VisualCoverIndex {
+    static let shared = VisualCoverIndex()
+    typealias Snapshot = GalleryCacheItem.CoverFile.Snapshot
+
+    struct Entry: Codable {
+        let revision: String
+        let feature: FeaturePrintObservation
+    }
+
+    private let file: URL
+    private var entries = [String: Entry]()
+    private var loaded = false
+    private var generation = 0
+    private var worker: Task<Void, Never>?
+    private var requested = [String: String]()
+    private var needsSave = false
+
+    init(file: URL = URL.cachesDirectory.appending(path: "VisualCovers-v1.plist")) {
+        self.file = file
+    }
+
+    static func covers(_ items: [GalleryCacheItem]) -> [String: Snapshot] {
+        var files = [String: GalleryCacheItem.CoverFile]()
+        for item in items where item.isLibraryBook {
+            files[item.id] = item.coverFile
+        }
+        return GalleryCacheItem.CoverFile.snapshots(files)
+    }
+
+    func clear() {
+        generation &+= 1
+        worker?.cancel()
+        worker = nil
+        requested.removeAll()
+        entries.removeAll()
+        needsSave = false
+        loaded = true
+        try? FileManager.default.removeItem(at: file)
+    }
+
+    func refresh(_ covers: [String: Snapshot]) {
+        let revisions = covers.mapValues(\.revision)
+        if worker != nil && requested == revisions { return }
+        if !loaded {
+            loaded = true
+            if let data = try? Data(contentsOf: file, options: .mappedIfSafe),
+               let stored = try? PropertyListDecoder().decode([String: Entry].self, from: data) {
+                entries = stored
+            }
+        }
+        generation &+= 1
+        let token = generation
+        worker?.cancel()
+        worker = nil
+        requested = revisions
+        let oldCount = entries.count
+        entries = entries.filter { revisions[$0.key] == $0.value.revision }
+        if oldCount != entries.count { needsSave = true }
+        if needsSave { save() }
+        let missing = covers.filter { entries[$0.key] == nil }
+        guard !missing.isEmpty else { return }
+        worker = Task(priority: .utility) {
+            await build(missing, generation: token)
+        }
+    }
+
+    // Index the full shelf in the background. A query can use completed entries
+    // while the rest are still being computed.
+    private func build(_ missing: [String: Snapshot], generation token: Int) async {
+        // Geometric checkpoints keep interrupted work without rewriting a large
+        // library on every cover.
+        var checkpoint = max(16, entries.count)
+        var completed = 0
+        for (id, cover) in missing {
+            guard !Task.isCancelled, generation == token else { return }
+            guard let feature = try? await GenerateImageFeaturePrintRequest(.revision2).perform(on: cover.url)
+            else { continue }
+            guard !Task.isCancelled, generation == token else { return }
+            entries[id] = Entry(revision: cover.revision, feature: feature)
+            needsSave = true
+            completed += 1
+            if completed == checkpoint {
+                save()
+                checkpoint *= 2
+            }
+        }
+        guard token == generation else { return }
+        if needsSave { save() }
+        worker = nil
+    }
+
+    private func save() {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        do {
+            let data = try encoder.encode(entries)
+            #if os(macOS) || targetEnvironment(simulator)
+            try data.write(to: file, options: .atomic)
+            #else
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            #endif
+            needsSave = false
+        } catch {
+            // Keep serving in-memory entries and retry on the next refresh.
+            needsSave = true
+        }
+    }
+
+    func distances(to target: FeaturePrintObservation, covers: [String: Snapshot]) -> [String: Double] {
+        var result = [String: Double]()
+        for (id, cover) in covers {
+            guard let entry = entries[id], entry.revision == cover.revision else { continue }
+            result[id] = try? target.distance(to: entry.feature)
+        }
+        return result
+    }
+
+    var isIndexing: Bool { worker != nil }
+
+    func finishPendingWork() async {
+        await worker?.value
+    }
+}
