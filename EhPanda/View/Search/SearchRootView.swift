@@ -120,10 +120,8 @@ struct SearchRootView: View {
         .onSubmit(of: .search) {
             submitSearch(store.keyword)
         }
-        .onAppear {
-            store.send(.fetchHistoryGalleries)
-            store.send(.fetchDatabaseInfos)
-        }
+        .onAppear { store.send(.setRootVisible(true)) }
+        .onDisappear { store.send(.setRootVisible(false)) }
         .task {
             await Task.yield()
             isSearchPresented = false

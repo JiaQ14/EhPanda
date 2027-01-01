@@ -273,6 +273,141 @@ final class WaterfallLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchRootRefreshesOnceOnReturnFromEachDestination() async throws {
+        let window = try await activeWindow()
+        let previous = window.rootViewController
+        let reducer = SearchRootReducer()
+        var reads = [String]()
+        var resets = 0
+        let store = Store(initialState: SearchRootReducer.State()) {
+            Reduce<SearchRootReducer.State, SearchRootReducer.Action> { state, action in
+                switch action {
+                case .fetchDatabaseInfos:
+                    reads.append("preferences")
+                    return .none
+                case .fetchHistoryGalleries:
+                    reads.append("recent")
+                    return .none
+                case .resetSubStates:
+                    resets += 1
+                case .history(.fetchGalleries), .quickSearch(.fetchQuickSearchWords):
+                    return .none
+                default:
+                    break
+                }
+                let effect = reducer._reduce(into: &state, action: action)
+                if case .search(.fetchGalleries) = action { return .none }
+                return effect
+            }
+        } withDependencies: {
+            $0.databaseClient = .noop
+            $0.hapticsClient = .noop
+        }
+        let host = UIHostingController(rootView: SearchRootView(
+            store: store, user: .init(), setting: .constant(.init()), blurRadius: 0, tagTranslator: .init()
+        ))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.endEditing(true)
+            window.rootViewController = previous
+        }
+        try await Task.sleep(for: .milliseconds(550))
+        let nav = try XCTUnwrap(findSubview(UINavigationBar.self, in: host.view))
+        let initialReads = ["preferences", "recent"]
+        XCTAssertEqual(reads.sorted(), initialReads)
+        let scope = VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false)
+        let destinations: [SearchRootReducer.Route] = [
+            .search, .history, .visual(.init(ids: [], query: "Example", scope: scope)), .quickSearch(), .filters()
+        ]
+        for destination in destinations {
+            reads.removeAll()
+            resets = 0
+            if destination == .search {
+                store.send(.submitSearch("Title"))
+            } else {
+                store.send(.setNavigation(destination))
+            }
+            let sheet: Bool
+            switch destination {
+            case .quickSearch, .filters: sheet = true
+            default: sheet = false
+            }
+            try await Task.sleep(for: .milliseconds(650))
+            for _ in 0..<50 where sheet && (host.presentedViewController == nil
+                || host.presentedViewController?.isBeingPresented == true) {
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            XCTAssertEqual(store.route, destination)
+            XCTAssertEqual(host.presentedViewController != nil, sheet)
+            XCTAssertEqual(nav.items?.count, sheet ? 1 : 2)
+            XCTAssertTrue(reads.isEmpty)
+            store.send(.setNavigation(nil))
+            try await Task.sleep(for: .milliseconds(700))
+            for _ in 0..<50 where host.presentedViewController != nil || nav.items?.count != 1 {
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            XCTAssertNil(store.route)
+            XCTAssertEqual(nav.items?.count, 1)
+            XCTAssertNil(host.presentedViewController)
+            XCTAssertEqual(resets, 1, "\(destination)")
+            XCTAssertEqual(reads.sorted(), initialReads, "\(destination)")
+        }
+        reads.removeAll()
+        resets = 0
+        await store.send(.setNavigation(nil)).finish()
+        XCTAssertEqual(resets, 0)
+        XCTAssertTrue(reads.isEmpty)
+    }
+
+    @MainActor
+    func testSearchRootRefreshFollowsVisibilityAndDetailDismissalInEitherOrder() async {
+        let reducer = SearchRootReducer()
+        var preferences = 0
+        var recent = 0
+        var cleanups = 0
+        let store = Store(initialState: SearchRootReducer.State()) {
+            Reduce<SearchRootReducer.State, SearchRootReducer.Action> { state, action in
+                switch action {
+                case .fetchDatabaseInfos: preferences += 1
+                case .fetchHistoryGalleries: recent += 1
+                case .resetSubStates:
+                    cleanups += 1
+                    return reducer._reduce(into: &state, action: action)
+                default: return reducer._reduce(into: &state, action: action)
+                }
+                return .none
+            }
+        }
+        // Start directly on a detail. A sheet keeps its underlying root visible.
+        store.send(.setNavigation(.detail("1")))
+        store.send(.setRootVisible(true))
+        XCTAssertEqual(recent, 0)
+        store.send(.setNavigation(nil))
+        store.send(.setNavigation(nil))
+        XCTAssertEqual(recent, 1)
+        XCTAssertEqual(cleanups, 1)
+        // A phone push can pop before the root appears or after an interactive back gesture begins.
+        for appearsFirst in [false, true] {
+            let count = recent
+            store.send(.setNavigation(.detail("2")))
+            store.send(.setRootVisible(false))
+            if appearsFirst { store.send(.setRootVisible(true)) }
+            store.send(.binding(.set(\.route, nil)))
+            XCTAssertEqual(recent, count + (appearsFirst ? 1 : 0))
+            store.send(.setRootVisible(true))
+            XCTAssertEqual(recent, count + 1)
+            XCTAssertEqual(preferences, recent)
+        }
+        XCTAssertEqual(cleanups, 3)
+        store.send(.setRootVisible(false))
+        store.send(.setRootVisible(true))
+        XCTAssertEqual(recent, 4)
+        XCTAssertEqual(preferences, 4)
+        XCTAssertEqual(cleanups, 3)
+    }
+
+    @MainActor
     func testSearchRootSubmitsCompletedTag() async throws {
         try await checkSearchSubmission(tags: ["中文"], expected: "Title l:chinese$")
     }

@@ -38,6 +38,7 @@ struct SearchRootReducer {
     @ObservableState
     struct State: Equatable {
         var route: Route?
+        var isRootVisible = false
         var keyword = ""
         var historyGalleries = [Gallery]()
 
@@ -48,10 +49,18 @@ struct SearchRootReducer {
         var historyState = HistoryReducer.State()
         var defaultFilter = Filter()
         var quickSearchState = QuickSearchReducer.State()
+
+        // A push hides the root, while a sheet can leave it visible. Refresh
+        // only when both the root is visible and the destination has closed.
+        var refreshIfVisible: Effect<Action> {
+            guard isRootVisible, route == nil else { return .none }
+            return .merge(.send(.fetchDatabaseInfos), .send(.fetchHistoryGalleries))
+        }
     }
 
     enum Action: BindableAction {
         case binding(BindingAction<State>)
+        case setRootVisible(Bool)
         case setNavigation(Route?)
         case submitSearch(String)
         case clearSubStates
@@ -77,15 +86,7 @@ struct SearchRootReducer {
     var body: some Reducer<State, Action> {
         BindingReducer()
             .onChange(of: \.route) { _, newValue in
-                Reduce { _, _ in
-                    newValue == nil
-                    ? .merge(
-                        .send(.clearSubStates),
-                        .send(.fetchDatabaseInfos),
-                        .send(.fetchHistoryGalleries)
-                    )
-                    : .none
-                }
+                Reduce { _, _ in newValue == nil ? .send(.clearSubStates) : .none }
             }
 
         Reduce { state, action in
@@ -93,15 +94,15 @@ struct SearchRootReducer {
             case .binding:
                 return .none
 
+            case .setRootVisible(let visible):
+                guard state.isRootVisible != visible else { return .none }
+                state.isRootVisible = visible
+                return state.refreshIfVisible
+
             case .setNavigation(let route):
+                guard state.route != route else { return .none }
                 state.route = route
-                return route == nil
-                ? .merge(
-                    .send(.clearSubStates),
-                    .send(.fetchDatabaseInfos),
-                    .send(.fetchHistoryGalleries)
-                )
-                : .none
+                return route == nil ? .send(.clearSubStates) : .none
 
             case .restore(let saved):
                 guard !saved.query.isEmpty || saved.filter.isActive else { return .none }
@@ -120,12 +121,15 @@ struct SearchRootReducer {
                 return .send(.search(.fetchGalleries(query)))
 
             case .clearSubStates:
-                return .concatenate(
-                    .merge(
-                        .send(.search(.teardown)),
-                        .send(.quickSearch(.teardown))
+                return .merge(
+                    .concatenate(
+                        .merge(
+                            .send(.search(.teardown)),
+                            .send(.quickSearch(.teardown))
+                        ),
+                        .send(.resetSubStates)
                     ),
-                    .send(.resetSubStates)
+                    state.refreshIfVisible
                 )
 
             case .resetSubStates:
