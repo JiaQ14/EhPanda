@@ -256,6 +256,7 @@ final class ReaderTranslator: ObservableObject {
     private var upcoming = [Page]()
     private var images = [Page: UIImage]()
     private var observers = [Page: [UUID: Completion]]()
+    private var uncached = Set<Page>()
     private var active: Page?
     private var worker: Task<Void, Never>?
     private let recognize: Recognizer
@@ -317,6 +318,7 @@ final class ReaderTranslator: ObservableObject {
         observers[page]?[id] = nil
         guard observers[page]?.isEmpty == true else { return }
         observers[page] = nil
+        uncached.remove(page)
         images[page] = nil
         queue.removeAll { $0 == page }
         if active == page {
@@ -327,7 +329,8 @@ final class ReaderTranslator: ObservableObject {
 
     func prefetch(_ pages: [Page]) {
         let process = ProcessInfo.processInfo
-        let suspend = process.isLowPowerModeEnabled || process.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        let suspend = process.isLowPowerModeEnabled
+            || process.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
         let candidates = pages.prefix(suspend ? 0 : 2)
         if let active, observers[active] == nil, !candidates.contains(active) { cancelActive() }
         upcoming = candidates.filter { cache[$0] == nil && observers[$0] == nil && $0 != active }
@@ -338,6 +341,9 @@ final class ReaderTranslator: ObservableObject {
 
     func purge() {
         prefetch([])
+        // Visible and queued pages still need their callbacks, but their work
+        // predates the purge and must not refill either cache.
+        uncached.formUnion(observers.keys)
         cache.removeAll()
         recent.removeAll()
     }
@@ -348,6 +354,7 @@ final class ReaderTranslator: ObservableObject {
         upcoming.removeAll()
         images.removeAll()
         observers.removeAll()
+        uncached.removeAll()
         declined.removeAll()
     }
 
@@ -378,9 +385,9 @@ final class ReaderTranslator: ObservableObject {
                 let detailed = page.crop == .off ? await Self.cachedImage(page.url, displayed: images[page]) : nil
                 try Task.checkCancellation()
                 guard let image = detailed ?? images[page] else { return finish(page, nil) }
-                let key = await disk.key(for: page, image: image)
+                let key = uncached.contains(page) ? nil : await disk.key(for: page, image: image)
                 var cached: ReaderTranslationCache.Entry?
-                if let key { cached = await disk.read(key) }
+                if let key, !uncached.contains(page) { cached = await disk.read(key) }
                 try Task.checkCancellation()
                 if let result = cached?.translations[page.target] {
                     return finish(page, .translated(result))
@@ -390,7 +397,7 @@ final class ReaderTranslator: ObservableObject {
                     blocks = cached.recognized
                 } else {
                     blocks = try await recognize(image, page.sourceHint)
-                    if let key { await disk.save(key, recognized: blocks) }
+                    if let key, !uncached.contains(page) { await disk.save(key, recognized: blocks) }
                 }
                 try Task.checkCancellation()
                 guard !blocks.isEmpty else { return finish(page, .noText) }
@@ -401,7 +408,9 @@ final class ReaderTranslator: ObservableObject {
                 let translated = try await translate(batch)
                 try Task.checkCancellation()
                 if let translated {
-                    if let key { await disk.save(key, recognized: blocks, translated: translated) }
+                    if let key, !uncached.contains(page) {
+                        await disk.save(key, recognized: blocks, translated: translated)
+                    }
                     try Task.checkCancellation()
                     finish(page, .translated(translated))
                 } else if observers[page] != nil, !declined.contains(batch.languagePair) {
@@ -426,7 +435,7 @@ final class ReaderTranslator: ObservableObject {
     func complete(_ batch: ReaderTranslationBatch, with result: ReaderTranslationResult) {
         guard prompt?.id == batch.id else { return }
         if result == .failed { declined.insert(batch.languagePair) }
-        if case .translated(let translated) = result, let key = promptKey {
+        if case .translated(let translated) = result, let key = promptKey, !uncached.contains(batch.page) {
             Task { [disk] in await disk.save(key, recognized: batch.blocks, translated: translated) }
         }
         promptKey = nil
@@ -439,8 +448,9 @@ final class ReaderTranslator: ObservableObject {
         worker = nil
         images[page] = nil
         let callbacks = observers.removeValue(forKey: page)
+        let mayCache = uncached.remove(page) == nil
         if let result {
-            if result != .failed && result != .unavailable {
+            if mayCache, result != .failed && result != .unavailable {
                 cache[page] = result
                 touch(page)
             }
@@ -476,11 +486,14 @@ final class ReaderTranslator: ObservableObject {
                 return UIImage(cgImage: image)
             }
         }
-        if let image = cache.retrieveImageInMemoryCache(forKey: url.cacheKey),
-           let pixels = image.cgImage, max(pixels.width, pixels.height) > current {
-            return image
-        }
-        return nil
+        // A bare file URL can refer to an older revision from before a Files replacement.
+        guard !url.isFileURL, !Task.isCancelled,
+              let image = cache.retrieveImageInMemoryCache(forKey: url.cacheKey),
+              let pixels = image.cgImage, max(pixels.width, pixels.height) > current else { return nil }
+        guard max(pixels.width, pixels.height) > limit else { return image }
+        // UIKit takes points here; ImageIO and the OCR budget use pixels.
+        let points = CGFloat(limit) / image.scale
+        return image.preparingThumbnail(of: CGSize(width: points, height: points))
     }
 }
 

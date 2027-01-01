@@ -3,6 +3,7 @@
 //  EhPandaTests
 //
 
+import Kingfisher
 import Translation
 import UIKit
 import XCTest
@@ -312,6 +313,109 @@ final class ReaderTranslationTests: XCTestCase {
         let sample = try XCTUnwrap(ReaderImageSample(image: XCTUnwrap(image.cgImage), orientation: .up))
         XCTAssertTrue(sample.paper(at: CGRect(x: 0, y: 0, width: 1, height: 0.4)).isDark)
         XCTAssertFalse(sample.paper(at: CGRect(x: 0, y: 0.55, width: 1, height: 0.45)).isDark)
+    }
+
+    @MainActor
+    func testMissingPageNeverUsesStaleLocalMemoryForOCR() async throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let cache = ImageCache.default
+        let original = samplePage()
+        cache.store(original, forKey: file.cacheKey, toDisk: false)
+        defer { cache.removeImage(forKey: file.cacheKey, fromDisk: false) }
+        let missing = await ReaderTranslator.cachedImage(file, displayed: nil)
+        XCTAssertNil(missing)
+        try Data("not an image".utf8).write(to: file)
+        let corrupted = await ReaderTranslator.cachedImage(file, displayed: nil)
+        XCTAssertNil(corrupted)
+        let displayed = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 140)).image { _ in }
+        var input: CGSize?
+        let translator = ReaderTranslator(recognize: { image, _ in
+            input = image.size
+            return []
+        })
+        let done = expectation(description: "Recognize the displayed file revision")
+        let local = ReaderTranslationPage(url: file, revision: UUID(), sourceHint: "ja", target: "en")
+        translator.request(local, image: displayed, id: UUID()) { _ in done.fulfill() }
+        await fulfillment(of: [done], timeout: 3)
+        XCTAssertEqual(input, displayed.size)
+        XCTAssertEqual(cache.retrieveImageInMemoryCache(forKey: file.cacheKey)?.size, original.size)
+    }
+
+    @MainActor
+    func testOCRBoundsLargeMemoryOriginalAndPreservesAspectRatio() async throws {
+        let url = try XCTUnwrap(URL(string: "https://fixture.invalid/\(UUID().uuidString)"))
+        let cache = ImageCache.default
+        defer { cache.removeImage(forKey: url.cacheKey, fromDisk: false) }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 2048, height: 4096)
+        let large = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        cache.store(large, forKey: url.cacheKey, toDisk: false)
+        let thumbnail = await ReaderTranslator.cachedImage(url, displayed: nil)
+        let pixels = try XCTUnwrap(thumbnail?.cgImage)
+        XCTAssertEqual(pixels.height, 3072)
+        XCTAssertEqual(pixels.width, 1536)
+        XCTAssertEqual(cache.retrieveImageInMemoryCache(forKey: url.cacheKey)?.cgImage?.height, 4096)
+        let rotated = UIImage(cgImage: try XCTUnwrap(large.cgImage), scale: 2, orientation: .left)
+        cache.store(rotated, forKey: url.cacheKey, toDisk: false)
+        let scaled = await ReaderTranslator.cachedImage(url, displayed: nil)
+        let rotatedThumbnail = try XCTUnwrap(scaled)
+        XCTAssertEqual(rotatedThumbnail.size.width * rotatedThumbnail.scale, 3072)
+        XCTAssertEqual(rotatedThumbnail.size.height * rotatedThumbnail.scale, 1536)
+        let smaller = samplePage()
+        cache.store(smaller, forKey: url.cacheKey, toDisk: false)
+        let noUpgrade = await ReaderTranslator.cachedImage(url, displayed: thumbnail)
+        XCTAssertNil(noUpgrade)
+        let unchanged = await ReaderTranslator.cachedImage(url, displayed: nil)
+        XCTAssertTrue(unchanged === smaller)
+    }
+
+    @MainActor
+    func testClearingTranslationCacheDuringRecognitionDoesNotRepopulateIt() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let disk = ReaderTranslationCache(directory: root)
+        let image = samplePage()
+        let page = ReaderTranslationPage(url: self.page.url, revision: UUID(), sourceHint: "ja",
+                                         target: "en", gid: "123", index: 1)
+        let started = expectation(description: "First recognition started")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        var recognitions = 0
+        let translator = ReaderTranslator(recognize: { _, _ in
+            recognitions += 1
+            if recognitions == 1 {
+                started.fulfill()
+                for await _ in gate { break }
+            }
+            return []
+        }, disk: disk)
+        let done = expectation(description: "Visible callback survives the purge")
+        translator.request(page, image: image, id: UUID()) { _ in done.fulfill() }
+        await fulfillment(of: [started], timeout: 3)
+        let queued = ReaderTranslationPage(url: self.page.url, revision: UUID(), sourceHint: "ja",
+                                          target: "en", gid: "123", index: 2)
+        let queuedDone = expectation(description: "Queued callback survives the purge")
+        translator.request(queued, image: image, id: UUID()) { _ in queuedDone.fulfill() }
+        try await disk.clear()
+        translator.purge()
+        release.finish()
+        await fulfillment(of: [done, queuedDone], timeout: 3)
+        let bytes = await disk.byteCount
+        XCTAssertEqual(bytes, 0)
+        let refreshed = expectation(description: "Recognize again after clearing")
+        translator.request(page, image: image, id: UUID()) { _ in refreshed.fulfill() }
+        await fulfillment(of: [refreshed], timeout: 3)
+        XCTAssertEqual(recognitions, 3)
+        let newBytes = await disk.byteCount
+        XCTAssertGreaterThan(newBytes, 0)
+        var cached: ReaderTranslationResult?
+        translator.request(page, image: image, id: UUID()) { cached = $0 }
+        XCTAssertEqual(cached, .noText)
     }
 
     @MainActor
