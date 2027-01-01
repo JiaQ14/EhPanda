@@ -52,12 +52,54 @@ struct VisualRemoteMatches {
 actor VisualUploadCache {
     static let shared = VisualUploadCache()
 
-    struct Key: Equatable {
+    struct Key: Hashable {
         let scope: VisualSearchScope
         let digest: SHA256.Digest
     }
 
+    private struct Upload {
+        let id: UUID
+        let worker: Task<Void, Never>
+        var waiters: [UUID: CheckedContinuation<VisualRemoteMatches, Never>]
+    }
+
+    private var pending = [Key: Upload]()
     private var last: (key: Key, page: VisualRemoteMatches, expires: ContinuousClock.Instant)?
+
+    func matches(
+        for key: Key, upload: @escaping @Sendable () async -> VisualRemoteMatches
+    ) async -> VisualRemoteMatches {
+        guard key.scope.isCurrent, key.scope.uploadHost != nil else { return .init() }
+        if let hit = page(for: key) { return hit }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { waiter in
+                guard !Task.isCancelled else { return waiter.resume(returning: .init()) }
+                if pending[key] != nil {
+                    pending[key]?.waiters[id] = waiter
+                    return
+                }
+                let worker = Task {
+                    let page = await upload()
+                    // Cancelled workers have been detached by clear() or the last
+                    // waiter. Never resolve a newer upload for the same key.
+                    guard pending[key]?.id == id, let active = pending.removeValue(forKey: key) else { return }
+                    let current = key.scope.isCurrent
+                    if current { store(page, for: key) }
+                    for listener in active.waiters.values { listener.resume(returning: current ? page : .init()) }
+                }
+                pending[key] = Upload(id: id, worker: worker, waiters: [id: waiter])
+            }
+        } onCancel: {
+            Task { await self.cancel(id, for: key) }
+        }
+    }
+
+    private func cancel(_ id: UUID, for key: Key) {
+        guard let waiter = pending[key]?.waiters.removeValue(forKey: id) else { return }
+        if pending[key]?.waiters.isEmpty == true { pending.removeValue(forKey: key)?.worker.cancel() }
+        waiter.resume(returning: .init())
+    }
 
     func page(for key: Key) -> VisualRemoteMatches? {
         guard let last, last.key == key, last.expires > .now, key.scope.hasCurrentAuthorization else { return nil }
@@ -70,7 +112,14 @@ actor VisualUploadCache {
         last = (key, page, .now + .seconds(20))
     }
 
-    func clear() { last = nil }
+    func clear() {
+        last = nil
+        for active in pending.values {
+            active.worker.cancel()
+            for waiter in active.waiters.values { waiter.resume(returning: .init()) }
+        }
+        pending.removeAll()
+    }
 }
 
 struct VisualSearchNetwork {
@@ -183,16 +232,12 @@ struct VisualSearchNetwork {
         guard let jpeg = VisualImage.jpeg(image, maxSize: 1280) else { return .init(failed: true) }
         let key = VisualUploadCache.Key(scope: scope, digest: SHA256.hash(data: jpeg))
         guard BrowsingSession.canRecord(epoch), scope.isCurrent else { return .init() }
-        if let cached = await VisualUploadCache.shared.page(for: key) {
-            return cached
+        let page = await VisualUploadCache.shared.matches(for: key) {
+            guard scope.isCurrent, BrowsingSession.canRecord(epoch),
+                  let request = Self.uploadRequest(jpeg: jpeg, site: site) else { return .init(failed: true) }
+            return await fetch(request, scope: scope, upload: site)
         }
-        guard BrowsingSession.canRecord(epoch), let request = Self.uploadRequest(jpeg: jpeg, site: site)
-        else { return .init() }
-        let page = await fetch(request, scope: scope, upload: site)
-        guard scope.isCurrent, BrowsingSession.canRecord(epoch)
-        else { return .init() }
-        await VisualUploadCache.shared.store(page, for: key)
-        return page
+        return scope.isCurrent && BrowsingSession.canRecord(epoch) ? page : .init()
     }
 
     private func fetch(

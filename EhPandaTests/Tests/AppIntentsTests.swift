@@ -617,6 +617,98 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertNil(properties[kCGImagePropertyGPSDictionary as String])
     }
 
+    @MainActor private func enableVisualUpload() -> VisualSearchScope {
+        let keys = ["appIntent.enablesVisualSearch", "appIntent.visualUploadHost"]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        addTeardownBlock {
+            for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) }
+        }
+        var setting = Setting()
+        setting.galleryHost = AppUtil.galleryHost
+        setting.enablesVisualSearch = true
+        setting.visualUploadHost = setting.galleryHost
+        AppIntentPreferences.update(using: setting)
+        return AppIntentPreferences.visualSearchScope
+    }
+
+    @MainActor func testOverlappingVisualQueriesUploadOnlyOnce() async throws {
+        let scope = enableVisualUpload()
+        let epoch = try XCTUnwrap(BrowsingSession.recordingID)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [VisualUploadProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        VisualUploadProtocol.reset()
+        await VisualUploadCache.shared.clear()
+        let network = VisualSearchNetwork(session: session)
+        let image = try syntheticCover()
+        async let preview = network.search(image: image, queries: [], filter: Filter(), scope: scope, epoch: epoch)
+        async let full = network.search(image: image, queries: [], filter: Filter(), scope: scope, epoch: epoch)
+        let responses = await [preview, full]
+        XCTAssertFalse(responses.contains(where: \.failed))
+        XCTAssertEqual(responses.map(\.imageIDs), [["5"], ["5"]])
+        XCTAssertEqual(VisualUploadProtocol.uploads, 1)
+        _ = await network.search(image: image, queries: [], filter: Filter(), scope: scope, epoch: epoch)
+        XCTAssertEqual(VisualUploadProtocol.uploads, 1)
+        await VisualUploadCache.shared.clear()
+    }
+
+    @MainActor func testVisualUploadCancellationClearAndRetry() async throws {
+        let scope = enableVisualUpload()
+        guard scope.isCurrent, scope.uploadHost != nil else { return XCTFail("Upload scope unavailable") }
+        let key = VisualUploadCache.Key(scope: scope, digest: SHA256.hash(data: Data("shared".utf8)))
+        for clear in [true, false] {
+            let cache = VisualUploadCache()
+            let gate = AsyncGate()
+            let stopped = expectation(description: "Superseded worker cancelled")
+            let delayed = Task {
+                await cache.matches(for: key) {
+                    await gate.wait()
+                    XCTAssertTrue(Task.isCancelled)
+                    stopped.fulfill()
+                    return .init(imageIDs: ["1"])
+                }
+            }
+            await gate.waitUntilBlocked()
+            if clear { await cache.clear() } else { delayed.cancel() }
+            let discarded = await delayed.value
+            XCTAssertTrue(discarded.imageIDs.isEmpty)
+            let failure = await cache.matches(for: key) { .init(failed: true) }
+            XCTAssertTrue(failure.failed)
+            let fresh = await cache.matches(for: key) { .init(imageIDs: ["2"]) }
+            XCTAssertEqual(fresh.imageIDs, ["2"])
+            await gate.open()
+            await fulfillment(of: [stopped], timeout: 2)
+            let hit = await cache.matches(for: key) { .init(failed: true) }
+            XCTAssertEqual(hit.imageIDs, ["2"])
+        }
+    }
+
+    @MainActor func testCancellingOneVisualQueryPreservesOtherWaiters() async throws {
+        let scope = enableVisualUpload()
+        guard scope.isCurrent, scope.uploadHost != nil else { return XCTFail("Upload scope unavailable") }
+        let cache = VisualUploadCache()
+        let key = VisualUploadCache.Key(scope: scope, digest: SHA256.hash(data: Data("two callers".utf8)))
+        let gate = AsyncGate()
+        let first = Task {
+            await cache.matches(for: key) {
+                await gate.wait()
+                XCTAssertFalse(Task.isCancelled)
+                return .init(imageIDs: ["42"])
+            }
+        }
+        await gate.waitUntilBlocked()
+        // Start the second waiter on the cache actor so registration completes
+        // before cancelling the original caller, with no timing assumption.
+        let second = await cache.joinForTest(key)
+        first.cancel()
+        let cancelled = await first.value
+        XCTAssertTrue(cancelled.imageIDs.isEmpty)
+        await gate.open()
+        let result = await second.value
+        XCTAssertEqual(result.imageIDs, ["42"])
+    }
+
     func testVisualUploadReuseIsScopedToSiteAndSession() async {
         let cache = VisualUploadCache()
         let digest = SHA256.hash(data: Data("synthetic".utf8))
@@ -681,15 +773,7 @@ final class AppIntentsTests: XCTestCase {
     }
 
     func testVisualImageSearchRejectsOrdinarySiteLists() throws {
-        let html = Data("""
-            <div id="dms"><select onchange="inline_set=dm_e"><option selected="selected">Extended</option></select></div>
-            <table><tr><td><div><a><img src="https://example.org/5.jpg"></a></div></td><td><div class="gl3e">
-            <div onclick="category()">Manga</div><div onclick="posted()">2000-01-01 00:00</div>
-            <div class="ir" style="background-position:-16px -21px"></div>
-            <div><a href="/uploader/example">Example</a></div><div>1 page</div></div>
-            <a href="https://example.org/g/5/token/"><div class="glink">Book</div>
-            <div class="gtl" title="language:english">english</div></a></td></tr></table>
-            """.utf8)
+        let html = Self.visualFixture
         let site = GalleryHost.ehentai.url
         let frontPage = try VisualSearchNetwork.parse(html, url: site, upload: .ehentai)
         XCTAssertTrue(frontPage.failed)
@@ -710,6 +794,16 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertFalse(noHits.failed)
         XCTAssertTrue(noHits.galleries.isEmpty)
     }
+
+    fileprivate static let visualFixture = Data("""
+            <div id="dms"><select onchange="inline_set=dm_e"><option selected="selected">Extended</option></select></div>
+            <table><tr><td><div><a><img src="https://example.org/5.jpg"></a></div></td><td><div class="gl3e">
+            <div onclick="category()">Manga</div><div onclick="posted()">2000-01-01 00:00</div>
+            <div class="ir" style="background-position:-16px -21px"></div>
+            <div><a href="/uploader/example">Example</a></div><div>1 page</div></div>
+            <a href="https://example.org/g/5/token/"><div class="glink">Book</div>
+            <div class="gtl" title="language:english">english</div></a></td></tr></table>
+            """.utf8)
 
     func testVisualIndexSurvivesReloadAndInvalidatesChangedCovers() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -1029,6 +1123,47 @@ final class AppIntentsTests: XCTestCase {
             galleryURL: nil
         )
     }
+}
+
+private extension VisualUploadCache {
+    func joinForTest(_ key: Key) -> Task<VisualRemoteMatches, Never> {
+        Task.immediate {
+            await self.matches(for: key) {
+                XCTFail("A second waiter started another upload")
+                return .init(failed: true)
+            }
+        }
+    }
+}
+
+// Intercept every request in the test session. Give concurrent callers time to
+// overlap, and respond with a known gallery without contacting a site.
+private final class VisualUploadProtocol: URLProtocol {
+    private static let lock = NSLock()
+    private static var count = 0
+    static var uploads: Int { lock.withLock { count } }
+    static func reset() { lock.withLock { count = 0 } }
+    private var reply: Task<Void, Never>?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard request.httpMethod == "POST",
+              let url = URL(string: "/?f_shash=fixture", relativeTo: AppUtil.galleryHost.url),
+              let response = HTTPURLResponse(url: url.absoluteURL, statusCode: 200,
+                                             httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.lock.withLock { Self.count += 1 }
+        reply = Task {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: AppIntentsTests.visualFixture)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() { reply?.cancel() }
 }
 
 private actor SystemSearchIndexRecorder {
