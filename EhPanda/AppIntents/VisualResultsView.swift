@@ -154,6 +154,7 @@ struct VisualResultsView: View {
     let tagTranslator: TagTranslator
     let search: (String) -> Void
 
+    @State private var loadedResults: VisualSearchResults?
     @State private var query = ""
     @State private var selection: String?
     @State private var galleries: [Gallery]?
@@ -207,19 +208,27 @@ struct VisualResultsView: View {
             )
         }
         .task(id: results) {
-            query = results.query
-            indexing = results.indexing
+            guard !Task.isCancelled else { return }
+            // A pop restarts this task. Refresh the records, but only seed
+            // the editable OCR text and reset navigation for a new result set.
+            if loadedResults != results {
+                loadedResults = results
+                query = results.query
+                indexing = results.indexing
+                selection = nil
+                presentations = [:]
+            }
             let records = results.ids.isEmpty ? [] : DatabaseClient.live.galleries(withIDs: results.ids)
-            let byID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, $0) })
+            let byID = Dictionary(uniqueKeysWithValues: records.lazy.map { ($0.id, $0) })
             galleries = results.ids.compactMap { byID[$0] }
-            let matched = Set(results.ids)
             var covers = [String: GalleryListPresentation]()
-            if !matched.isEmpty {
-                for item in await IntentGalleryService.shared.visualLibrary() where matched.contains(item.id) {
+            if !byID.isEmpty {
+                let library = await IntentGalleryService.shared.visualLibrary()
+                guard !Task.isCancelled else { return }
+                for item in library where byID[item.id] != nil {
                     covers[item.id] = .init(coverURL: item.gallery.coverURL, status: nil, localCover: item.coverFile)
                 }
             }
-            guard !Task.isCancelled else { return }
             presentations = covers
             if indexing {
                 await VisualCoverIndex.shared.finishPendingWork()

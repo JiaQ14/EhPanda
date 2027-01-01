@@ -350,13 +350,13 @@ final class AppIntentsTests: XCTestCase {
     }
 
     @MainActor func testVisualEmptyResultsPresentSearchScope() async throws {
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        let previous = scene.keyWindow
+        let previous = try await activeWindow()
+        let scene = try XCTUnwrap(previous.windowScene)
         let window = UIWindow(windowScene: scene)
         defer {
             window.isHidden = true
             window.rootViewController = nil
-            previous?.makeKey()
+            previous.makeKey()
         }
         let scopes = [
             VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false),

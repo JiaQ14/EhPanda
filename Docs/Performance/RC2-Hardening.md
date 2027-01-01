@@ -61,6 +61,13 @@
 - 测量：`PerfDatabaseTests/testVisualPageHistoryCost` 临时 SQLite，12 本各 1,000 个连续地址，逐轮重置上下文，断言 240 项顺序。iOS 27 Release 预热后五轮旧 9.935 / 9.773 / 9.825 / 9.870 / 9.766 ms，新 1.787 / 1.772 / 1.864 / 1.752 / 1.747 ms。中位数 9.825 → 1.772 ms（约 5.5×）；26.5 新版 1.754 ms。只含数据库读取及候选提取，不含图片解码、Vision 或网络。固定数据的连续页由解析 12,000 个 URL 降至 240 个，JSON 解码器仍扫描数据结构；稀疏、重复或大量损坏的地址可能多做最多 49 次附近探测并回退到排序。
 - 验证：临时数据库用自身实体描述，避免和宿主模型的同名实体混淆。六项 `PerfDatabaseTests/testVisualPageHistory*` 覆盖候选补位、局部损坏、Int 边界、12 种稀疏度与完整排序对照、顺序和只读限制。连同 AppIntentsTests 在 iPhone 27（01:42:06）及 26.5（01:44:07）各 66 通过、0 失败、1 Vision 跳过。未访问真实数据库或读取历史图片。
 
+## 09 · 视觉结果返回时丢失修改过的查询词，01:59
+
+- 复现：6590e79f，iPhone 27，01:50:01。用真实 VisualResultsView、系统搜索框和合成空结果，将 Recognized 改成 Corrected，测试回调只记录文字，再压入占位详情、返回。旧版 `.task(id: results)` 在重新出现时又把搜索文本改回 Recognized。该用例隔离视图生命周期，不代表生产中按回车仍留在当前页面。
+- 改动：用本视图上次载入的结果值区分返回和新查询。返回仍刷新数据库记录和封面，不再覆盖编辑或重启已完成的索引提示。新结果才填入识别文字，并清除旧详情选择和封面展示数据；读完书库后先检查取消，复用现有记录字典判断命中，记录为空则不读书库。
+- 收益和代价：保留修正过的搜索词，省去单独构造 ID 集合，取消的任务不再遍历已取回的书库。多保存一份仅在当前视图存活的结果值（数组写时复制），不持久化。相同内容的结果视为同一批；未模拟真实漫画详情、跨窗口拖拽或正在下载时替换封面。
+- 验证：`WaterfallLayoutTests/testVisualSearchEditedQuerySurvivesReturnButNotReplacement` 断言编辑后返回仍是 Corrected、新批次改为 Replacement、无额外提交。iPad 27 冷启动首轮在窗口就绪前取 scene 失败，启动完成后重跑通过；两处测试共用有上限的前台窗口等待。最终 iPad mini 27 / 26.5（01:55:53 / 01:56:45）各 3/3 通过；iPhone 27 / 26.5（01:58:46 / 01:57:26）连同 AppIntentsTests 及单标签、多标签、清空后提交各 64 通过、0 失败、1 Vision 跳过。
+
 ## 本机复查
 
 使用同一份模拟器构建缓存，串行执行；替换测试选择器可复用。iPad mini 27 专用模拟器 `AD6558D7-8434-4455-B574-9F04863B279C`，iPhone 26.5 `45BDADF1-17C5-4F1F-A0EA-0F6935054E38`，iPad mini 26.5 `FF9C2A58-0CF6-496B-AC51-C1C3F1594EC0`。
@@ -71,6 +78,6 @@ xcodebuild -project EhPanda.xcodeproj -scheme EhPanda -configuration Release -de
 
 ## 待核对
 
-1. 视觉结果与搜索导航：复核 `VisualResultsView.task(id: results)` 从详情返回、同窗口新结果替换时的查询词、选中项和封面状态。留意 `SearchRootReducer` 关闭导航时的并发清理与立即提交、搜索历史更新；未复现的不盲改。
+1. 转入搜索：`SearchReducer` 只有静态 CancelID，检查 TCA 在两个窗口同时查询、翻页和关闭其中一个时是否互相取消（对照 QuickSearchReducer 的 ReducerCancellationID）。检查关闭重进时旧响应版本号复用、SearchRootReducer 的清理与立即提交、历史记录刷新。测试须拦截请求，不访问站点。
 2. 回看近期修复：搜索和导航、阅读器生命周期、下载队列、书库刷新和 iPad 紧凑布局。以可复现问题为准。
 3. 最终多模块回归、差异审查和明确仍需真机验证的范围。

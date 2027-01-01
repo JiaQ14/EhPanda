@@ -12,22 +12,24 @@ import Kanna
 
 private let waterfallTestWidth: CGFloat = 390
 
-final class WaterfallLayoutTests: XCTestCase {
+extension XCTestCase {
     @MainActor
-    private func activeWindow() async throws -> UIWindow {
+    func activeWindow() async throws -> UIWindow {
         func current() -> UIWindow? {
             UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .first { $0.activationState == .foregroundActive && $0.keyWindow != nil }?.keyWindow
         }
         // When the suite runs alone, XCTest may start before the scene becomes active.
-        for _ in 0..<60 {
+        for _ in 0..<200 {
             if let window = current() { return window }
             try await Task.sleep(for: .milliseconds(50))
         }
         return try XCTUnwrap(current(), "No active test window")
     }
+}
 
+final class WaterfallLayoutTests: XCTestCase {
     @MainActor
     func testRootTitlesAfterScrollingAndSwitchingTabs() async throws {
         let window = try await activeWindow()
@@ -202,6 +204,71 @@ final class WaterfallLayoutTests: XCTestCase {
                       L10n.Localizable.Books.sort, L10n.Localizable.ToolbarItem.Button.more] {
             XCTAssertTrue(titles.contains(title), "Missing \(title) in \(titles)")
         }
+    }
+
+    @Observable final class VisualNavigation {
+        var path = [Int]()
+        var title = "Recognized"
+        var submitted = [String]()
+    }
+
+    private struct VisualNavigationFixture: View {
+        @Bindable var navigation: VisualNavigation
+        let scope = VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false)
+
+        var body: some View {
+            NavigationStack(path: $navigation.path) {
+                VisualResultsView(
+                    results: .init(ids: [], query: navigation.title, scope: scope),
+                    user: .init(), setting: .constant(Setting()), blurRadius: 0,
+                    tagTranslator: .init(), search: { navigation.submitted.append($0) }
+                )
+                .navigationDestination(for: Int.self) { _ in Text("Detail") }
+            }
+        }
+    }
+
+    @MainActor
+    func testVisualSearchEditedQuerySurvivesReturnButNotReplacement() async throws {
+        let window = try await activeWindow()
+        let previous = window.rootViewController
+        let navigation = VisualNavigation()
+        let host = UIHostingController(rootView: VisualNavigationFixture(navigation: navigation))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.endEditing(true)
+            window.rootViewController = previous
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        let search = try XCTUnwrap(findSearchController(in: host))
+        let field = search.searchBar.searchTextField
+        XCTAssertEqual(field.text, "Recognized")
+        if field.window == nil {
+            search.isActive = true
+            for _ in 0..<30 where field.window == nil {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        XCTAssertTrue(field.becomeFirstResponder())
+        try await Task.sleep(for: .milliseconds(400))
+        field.selectAll(nil)
+        field.insertText("Corrected")
+        try await Task.sleep(for: .milliseconds(200))
+        field.insertText("\n")
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(navigation.submitted, ["Corrected"])
+        XCTAssertEqual(field.text, "Corrected")
+        navigation.path = [1]
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(findSubview(UINavigationBar.self, in: host.view)?.items?.count, 2)
+        navigation.path = []
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(findSearchController(in: host)?.searchBar.text, "Corrected")
+        navigation.title = "Replacement"
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(findSearchController(in: host)?.searchBar.text, "Replacement")
+        XCTAssertEqual(navigation.submitted, ["Corrected"])
     }
 
     @MainActor
