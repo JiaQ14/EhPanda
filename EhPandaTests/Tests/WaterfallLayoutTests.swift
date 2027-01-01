@@ -3959,7 +3959,7 @@ private final class GalleryDownloadProtocol: URLProtocol {
         case "/image/200":
             // Release this page only when a different worker reaches the end.
             Self.lock.withLock { Self.slowPage = self }
-        case "/image/201" where count == 1:
+        case "/image/201" where count == 1, _ where path.hasPrefix("/transient/") && count == 1:
             send(Data("expired".utf8), status: 403)
         case "/view/202" where url.query != "nl=dead":
             html("""
@@ -4325,6 +4325,122 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
                           try XCTUnwrap(paths.firstIndex(of: "/view/180")))
     }
 
+    func testDirectOnlyManifestKeepsValidTailAfterExpiredPrefix() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 12, path: nil)
+        for index in 2...12 {
+            item.remoteImageURLs[index] = URL(string: index < 10
+                ? "https://gallery.invalid/expired" : "https://gallery.invalid/ok/\(index)")
+        }
+        var written = [Int]()
+        do {
+            try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+            XCTFail("Expected expired links")
+        } catch let failures as GalleryPageFailures {
+            XCTAssertEqual(Set(failures.reasons.keys), Set(2...9))
+            GalleryCacheManager.recordDownloadFailure(failures, in: &item)
+            let restored = try JSONDecoder().decode(GalleryCacheItem.self, from: JSONEncoder().encode(item))
+            XCTAssertEqual(restored.status, .failed)
+            XCTAssertEqual(restored.remoteImageURLs[2]?.path, "/expired")
+        }
+        XCTAssertEqual(written, [10, 11, 12])
+        XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/expired" }.count, 8)
+    }
+
+    func testDirectOnlyManifestSkipsGapsWithoutLosingKnownPages() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 12, path: nil)
+        item.imageQuality = .original
+        item.originalImageURLs[11] = URL(string: "https://gallery.invalid/original/11")
+        item.remoteImageURLs[12] = URL(string: "https://gallery.invalid/ok/12")
+        var written = [Int]()
+        do {
+            try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+            XCTFail("Expected missing links")
+        } catch let failures as GalleryPageFailures {
+            XCTAssertEqual(Set(failures.reasons.keys), Set(3...10))
+        }
+        XCTAssertEqual(written, [2, 11, 12])
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/002.jpg", "/original/11", "/ok/12"])
+    }
+
+    func testDirectOnlyManifestBoundsDeadLinksAndDoesNotInventFailures() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 300, path: nil)
+        for index in 2...300 {
+            item.remoteImageURLs[index] = URL(string: "https://gallery.invalid/expired")
+        }
+        do {
+            try await worker.downloadMissingPages(of: item) { _ in XCTFail("Invalid page") }
+            XCTFail("Expected expiry errors")
+        } catch let failures as GalleryPageFailures {
+            XCTAssertEqual(Set(failures.reasons.keys), Set(2...25))
+        }
+        XCTAssertEqual(GalleryDownloadProtocol.requests.count, 24)
+    }
+
+    func testDirectOnlyManifestRetriesScatteredTransientFailures() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 17, path: nil)
+        for index in 2...17 {
+            let segment = index.isMultiple(of: 2) ? "transient" : "ok"
+            item.remoteImageURLs[index] = URL(string: "https://gallery.invalid/\(segment)/\(index)")
+        }
+        var written = [Int]()
+        try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+        XCTAssertEqual(written.sorted(), Array(2...17))
+        XCTAssertEqual(GalleryDownloadProtocol.requests.count, 24)
+    }
+
+    func testDirectOnlyManifestStandardQualityAndSinglePageRetry() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 3, path: nil)
+        item.originalImageURLs[2] = URL(string: "https://gallery.invalid/original/2")
+        item.remoteImageURLs[2] = URL(fileURLWithPath: "/invalid")
+        item.remoteImageURLs[3] = URL(string: "https://gallery.invalid/image/201")
+        var written = [Int]()
+        do {
+            try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+            XCTFail("Standard quality must not use an original-only link")
+        } catch let failures as GalleryPageFailures {
+            XCTAssertEqual(Set(failures.reasons.keys), [2])
+            GalleryCacheManager.recordDownloadFailure(failures, in: &item)
+        }
+        XCTAssertEqual(written, [3])
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/image/201", "/image/201"])
+        item.imageQuality = .original
+        item.retryPage = 2
+        try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+        XCTAssertEqual(written, [3, 2])
+        XCTAssertEqual(GalleryDownloadProtocol.requests.last, "/original/2")
+    }
+
+    func testRateLimitRetainsEarlierPageFailuresWithoutRetrying() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 4)
+        item.remoteImageURLs[2] = URL(string: "https://gallery.invalid/expired")
+        item.remoteImageURLs[3] = URL(string: "https://gallery.invalid/blocked")
+        item.remoteImageURLs[4] = URL(string: "https://gallery.invalid/ok/4")
+        do {
+            try await worker.downloadMissingPages(of: item) { _ in XCTFail("Should stop before page 4") }
+            XCTFail("Expected HTTP rejection")
+        } catch let failures as GalleryPageFailures {
+            XCTAssertEqual(Set(failures.reasons.keys), [2, 3])
+            GalleryCacheManager.recordDownloadFailure(failures, in: &item)
+            XCTAssertEqual(item.errorDescription, "#3 · HTTP 429")
+            XCTAssertEqual(item.pageFailures?[3], "HTTP 429")
+            XCTAssertNotNil(item.pageFailures?[2])
+            XCTAssertEqual(Set(item.remoteImageURLs.keys), [4])
+        }
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/expired", "/blocked"])
+    }
+
     func testResumeRefreshesABatchOfExpiredLegacyLinks() async throws {
         let worker = downloader()
         defer { worker.session.invalidateAndCancel() }
@@ -4551,7 +4667,7 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
         gid: String = "123456",
         folderName: String = "123456 - Gallery",
         pageCount: Int = 2,
-        path: String = "gallery"
+        path: String? = "gallery"
     ) -> GalleryCacheItem {
         let date = Date(timeIntervalSince1970: 100)
         let gallery = Gallery(
@@ -4565,7 +4681,7 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
             pageCount: pageCount,
             postedDate: date,
             coverURL: nil,
-            galleryURL: URL(string: "https://gallery.invalid/\(path)")
+            galleryURL: path.flatMap { URL(string: "https://gallery.invalid/\($0)") }
         )
         let detail = GalleryDetail(
             gid: gid,

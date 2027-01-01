@@ -270,6 +270,20 @@ private enum GalleryCacheManagerError: Error {
 
 struct GalleryPageFailures: Error {
     let reasons: [Int: Error]
+    var rejectedPage: Int?
+}
+
+private extension URL {
+    var isCacheRemoteURL: Bool {
+        guard let scheme = scheme?.lowercased() else { return false }
+        return (scheme == "https" || scheme == "http") && host?.isEmpty == false
+    }
+}
+
+private extension GalleryCacheItem {
+    var canRefreshPageLinks: Bool {
+        gallery.galleryURL?.isCacheRemoteURL == true && Int(id) != nil
+    }
 }
 
 enum GalleryPageFile {
@@ -531,9 +545,7 @@ private extension JHenTaiCacheImporter {
             guard !localIndices.contains(index),
                   let string = original ? image?.originalImageURL : image?.url,
                   let url = URL(string: string),
-                  let scheme = url.scheme?.lowercased(),
-                  ["http", "https"].contains(scheme),
-                  url.host != nil
+                  url.isCacheRemoteURL
             else { continue }
             urls[index] = url
         }
@@ -611,6 +623,8 @@ final class DownloadedCachePage: @unchecked Sendable {
 struct GalleryPageDownloader {
     let session: URLSession
     let concurrency: Int
+    private static let maximumPasses = 3
+    private var failureLimit: Int { max(8, concurrency * 2) }
 
     private enum Source: Sendable {
         case direct(URL, URL?)
@@ -677,35 +691,41 @@ struct GalleryPageDownloader {
             throw GalleryCacheManagerError.invalidMetadata
         }
         var pending = item.missingPages(only: item.retryPage)
+        let canRefresh = item.canRefreshPageLinks
         var sources = [Int: Source]()
         for index in pending {
-            if let url = item.remoteImageURLs[index] {
+            if let url = item.remoteImageURLs[index], url.isCacheRemoteURL {
                 sources[index] = .direct(url, item.originalImageURLs[index])
+            } else if !canRefresh, item.imageQuality == .original,
+                      let original = item.originalImageURLs[index], original.isCacheRemoteURL {
+                sources[index] = .direct(original, nil)
             }
         }
 
         // Resolve short-lived image links only when a worker is ready to use them.
-        for attempt in 0..<3 {
+        for attempt in 0..<Self.maximumPasses {
             guard !pending.isEmpty else { return }
             try Task.checkCancellation()
             if attempt > 0 {
                 try await Task.sleep(for: .milliseconds(500 * attempt))
             }
-            let missing = pending.filter { sources[$0] == nil }
-            if !missing.isEmpty {
-                let found = try await pageSources(for: missing, item: item)
-                sources.merge(found) { _, new in new }
+            if canRefresh {
+                let missing = pending.filter { sources[$0] == nil }
+                if !missing.isEmpty {
+                    let found = try await pageSources(for: missing, item: item)
+                    sources.merge(found) { _, new in new }
+                }
             }
             let failures = try await downloadPass(
-                indices: pending, sources: sources, quality: item.imageQuality, store: store
+                indices: pending, sources: sources, canRefresh: canRefresh, quality: item.imageQuality, store: store
             )
-            pending = pending.filter { failures[$0] != nil }
-            guard !pending.isEmpty else { return }
-            if attempt == 2 {
+            guard !failures.isEmpty else { return }
+            if attempt == Self.maximumPasses - 1 || (!canRefresh && !failures.values.contains { $0.retry != nil }) {
                 throw GalleryPageFailures(reasons: failures.mapValues { $0.error })
             }
+            pending = pending.filter { failures[$0] != nil }
             for (index, failure) in failures {
-                if case .direct = failure.retry, item.gallery.galleryURL != nil {
+                if case .direct = failure.retry, canRefresh {
                     sources[index] = nil
                 } else {
                     sources[index] = failure.retry
@@ -760,6 +780,7 @@ struct GalleryPageDownloader {
     private func downloadPass(
         indices: [Int],
         sources: [Int: Source],
+        canRefresh: Bool,
         quality: CacheImageQuality,
         store: (DownloadedCachePage) async throws -> Void
     ) async throws -> [Int: (error: Error, retry: Source?)] {
@@ -767,25 +788,27 @@ struct GalleryPageDownloader {
             var failures = [Int: (error: Error, retry: Source?)]()
             var iterator = indices.makeIterator()
             var consecutiveFailures = 0
-            var refreshDirectLinks = false
+            var expiredBatch = false
             // Refill each freed slot immediately, even if another host is stalling.
             var running = 0
             while true {
                 try Task.checkCancellation()
                 while running < concurrency, let index = iterator.next() {
-                    let source = sources[index]
-                    if refreshDirectLinks, case .direct = source {
+                    guard let source = sources[index] else {
+                        failures[index] = (AppError.notFound, nil)
+                        continue
+                    }
+                    if canRefresh, expiredBatch, case .direct = source {
                         failures[index] = (URLError(.badServerResponse), source)
                         continue
                     }
                     group.addTask {
                         do {
-                            guard let source else { throw AppError.notFound }
                             return try await download(index: index, source: source, quality: quality)
                         } catch {
                             try Task.checkCancellation()
                             if case GalleryCacheManagerError.requestRejected = error {
-                                throw GalleryPageFailures(reasons: [index: error])
+                                return .failed(index, error, source)
                             }
                             if Self.isTerminal(error) { throw error }
                             return .failed(index, error, source)
@@ -802,16 +825,23 @@ struct GalleryPageDownloader {
                     consecutiveFailures = 0
                 case .failed(let index, let error, let retry):
                     failures[index] = (error, retry)
+                    if case GalleryCacheManagerError.requestRejected = error {
+                        throw GalleryPageFailures(reasons: failures.mapValues { $0.error }, rejectedPage: index)
+                    }
                     consecutiveFailures += 1
-                    if consecutiveFailures >= max(8, concurrency * 2) {
-                        if case .direct = sources[index] {
-                            refreshDirectLinks = true
-                            consecutiveFailures = 0
-                            continue
+                    if consecutiveFailures >= failureLimit {
+                        // Without a gallery, spend the retry budget on unseen links
+                        // instead of fetching the same expired prefix three times.
+                        guard case .direct = retry, consecutiveFailures < failureLimit * Self.maximumPasses else {
+                            throw GalleryPageFailures(reasons: failures.mapValues { $0.error })
                         }
-                        throw GalleryPageFailures(reasons: failures.mapValues { $0.error })
+                        expiredBatch = true
+                        if canRefresh { consecutiveFailures = 0 }
                     }
                 }
+            }
+            if expiredBatch && !canRefresh {
+                throw GalleryPageFailures(reasons: failures.mapValues { $0.error })
             }
             return failures
         }
@@ -888,8 +918,7 @@ struct GalleryPageDownloader {
         session: URLSession
     ) async throws -> DownloadedCachePage {
         try Task.checkCancellation()
-        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil
-        else { throw URLError(.badURL) }
+        guard url.isCacheRemoteURL else { throw URLError(.badURL) }
         let (temporaryFileURL, response) = try await session.download(from: url)
         var transfersTemporaryFileOwnership = false
         defer {
@@ -974,8 +1003,7 @@ struct GalleryPageDownloader {
     }
 
     private func fetchData(_ request: URLRequest, attempts: Int = 1) async throws -> Data {
-        guard let url = request.url, let scheme = url.scheme?.lowercased(),
-              ["http", "https"].contains(scheme), url.host != nil else { throw URLError(.badURL) }
+        guard request.url?.isCacheRemoteURL == true else { throw URLError(.badURL) }
         for attempt in 1...attempts {
             try Task.checkCancellation()
             do {
@@ -2163,12 +2191,12 @@ actor GalleryCacheManager {
         let pages = 1...item.pageCount
         if !item.remoteImageURLs.isEmpty {
             item.remoteImageURLs = item.remoteImageURLs.filter {
-                pages.contains($0.key) && isValidRemoteURL($0.value)
+                pages.contains($0.key) && $0.value.isCacheRemoteURL
             }
         }
         if !item.originalImageURLs.isEmpty {
             item.originalImageURLs = item.originalImageURLs.filter {
-                pages.contains($0.key) && isValidRemoteURL($0.value)
+                pages.contains($0.key) && $0.value.isCacheRemoteURL
             }
         }
         // Canonical page maps can retain the decoded dictionaries' storage.
@@ -2369,7 +2397,7 @@ actor GalleryCacheManager {
     private func recordPersistenceFailure(_ error: Error, gid: String) {
         guard var item = storedItems[gid] else { return }
         item.status = .failed
-        item.errorDescription = errorDescription(error)
+        item.errorDescription = Self.errorDescription(error)
         item.updatedDate = .now
         storedItems[gid] = item
     }
@@ -2618,20 +2646,7 @@ actor GalleryCacheManager {
                         item.status = .paused
                     }
                 } else {
-                    var failures = item.pageFailures ?? [:]
-                    if let pages = error as? GalleryPageFailures {
-                        for (page, cause) in pages.reasons {
-                            failures[page] = errorDescription(cause)
-                            item.remoteImageURLs.removeValue(forKey: page)
-                            item.originalImageURLs.removeValue(forKey: page)
-                        }
-                    } else if let page = item.retryPage {
-                        failures[page] = errorDescription(error)
-                    }
-                    item.pageFailures = failures.isEmpty ? nil : failures
-                    item.retryPage = nil
-                    item.status = .failed
-                    item.errorDescription = errorDescription(error)
+                    Self.recordDownloadFailure(error, in: &item)
                 }
                 item.updatedDate = .now
                 storedItems[gid] = item
@@ -3048,11 +3063,6 @@ actor GalleryCacheManager {
         return value > 0
     }
 
-    private func isValidRemoteURL(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased() else { return false }
-        return (scheme == "https" || scheme == "http") && url.host != nil
-    }
-
     private func removePending(gid: String) {
         pendingOptions.removeValue(forKey: gid)
         pendingGIDs.removeAll { $0 == gid }
@@ -3276,9 +3286,32 @@ actor GalleryCacheManager {
         )
     }
 
-    private func errorDescription(_ error: Error) -> String {
+    static func recordDownloadFailure(_ error: Error, in item: inout GalleryCacheItem) {
+        var failures = item.pageFailures ?? [:]
+        if let pages = error as? GalleryPageFailures {
+            let canRefresh = item.canRefreshPageLinks
+            for (page, cause) in pages.reasons {
+                failures[page] = errorDescription(cause)
+                if canRefresh {
+                    item.remoteImageURLs.removeValue(forKey: page)
+                    item.originalImageURLs.removeValue(forKey: page)
+                }
+            }
+        } else if let page = item.retryPage {
+            failures[page] = errorDescription(error)
+        }
+        item.pageFailures = failures.isEmpty ? nil : failures
+        item.retryPage = nil
+        item.status = .failed
+        item.errorDescription = errorDescription(error)
+    }
+
+    private static func errorDescription(_ error: Error) -> String {
         switch error {
         case let pages as GalleryPageFailures:
+            if let page = pages.rejectedPage, let cause = pages.reasons[page] {
+                return "#\(page) · \(errorDescription(cause))"
+            }
             guard let first = pages.reasons.min(by: { $0.key < $1.key }) else { return error.localizedDescription }
             return "#\(first.key) · \(errorDescription(first.value))"
         case let GalleryCacheManagerError.requestRejected(status):
