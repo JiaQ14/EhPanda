@@ -44,14 +44,20 @@ final class IntentGalleryService: @unchecked Sendable {
         if includesCover {
             for item in items { files[item.id] = item.coverFile }
         }
+        var entities = items.map { GalleryEntity(gallery: $0.gallery) }
+        Self.attachCovers(files, to: &entities)
+        return entities
+    }
+
+    private static func attachCovers(
+        _ files: [String: GalleryCacheItem.CoverFile], to entities: inout [GalleryEntity]
+    ) {
+        guard !files.isEmpty else { return }
         let covers = GalleryCacheItem.CoverFile.snapshots(files)
-        return items.map { item in
-            var entity = GalleryEntity(gallery: item.gallery)
-            if let cover = covers[item.id] {
-                entity.coverURL = cover.url
-                entity.coverRevision = cover.revision
-            }
-            return entity
+        for index in entities.indices {
+            guard let cover = covers[entities[index].id] else { continue }
+            entities[index].coverURL = cover.url
+            entities[index].coverRevision = cover.revision
         }
     }
 
@@ -66,15 +72,41 @@ final class IntentGalleryService: @unchecked Sendable {
     }
 
     func localEntities(matching query: String, limit: Int = 20) async -> [GalleryEntity] {
+        guard limit >= 0, !Task.isCancelled else { return [] }
         let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedQuery.isEmpty else { return await recentEntities(limit: limit) }
-
+        guard limit > 0 else { return [] }
         let recent = await recentEntities(limit: 0)
-        let cached = await cachedEntities()
-        return Self.merging(primary: recent, cached: cached)
-            .filter { $0.matches(normalizedQuery) }
-            .prefix(limit)
-            .map { $0 }
+        return await localMatches(normalizedQuery, limit: limit, recent: recent)
+    }
+
+    func localMatches(_ query: String, limit: Int, recent: [GalleryEntity]) async -> [GalleryEntity] {
+        guard limit > 0, !Task.isCancelled else { return [] }
+        var seen = Set<String>()
+        var matches = [GalleryEntity]()
+        // Recent metadata wins even when only the older downloaded title matches.
+        for entity in recent {
+            guard !Task.isCancelled else { return [] }
+            guard seen.insert(entity.id).inserted, entity.matches(query) else { continue }
+            matches.append(entity)
+            if matches.count == limit { break }
+        }
+        let recentMatchIDs = Set(matches.map(\.id))
+        var files = [String: GalleryCacheItem.CoverFile]()
+        for item in await cacheClient.items() {
+            guard !Task.isCancelled else { return [] }
+            if recentMatchIDs.contains(item.id) {
+                files[item.id] = item.coverFile
+            } else if matches.count < limit, seen.insert(item.id).inserted {
+                let entity = GalleryEntity(gallery: item.gallery)
+                guard entity.matches(query) else { continue }
+                matches.append(entity)
+                files[item.id] = item.coverFile
+            }
+            if recentMatchIDs.isEmpty && matches.count == limit { break }
+        }
+        Self.attachCovers(files, to: &matches)
+        return matches
     }
 
     func readingProgress(gid: String) async -> Int? {

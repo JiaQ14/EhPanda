@@ -109,6 +109,55 @@ final class PerfShelfTests: XCTestCase {
         XCTAssertEqual(writes.withLock { $0.count }, hiddenCount)
     }
 
+    @MainActor func testIntentLocalKeywordSearchPreservesOrderAndCovers() async throws {
+        let items = try makeBooks(30)
+        var cache = CacheClient.noop
+        cache.items = { items }
+        let service = IntentGalleryService(databaseClient: .noop, cacheClient: cache)
+        var changed = items[15].gallery
+        changed.title = "Recent only"
+        changed.uploader = "Creator"
+        let first = GalleryEntity(gallery: changed)
+        let recent = [first, GalleryEntity(gallery: items[21].gallery), first]
+        try FileManager.default.removeItem(at: XCTUnwrap(items[1].coverFileURL))
+        let cached = await service.cachedEntities()
+        let all = IntentGalleryService.merging(primary: recent, cached: cached)
+        for query in ["volume", "recent", "creator", "91000", "Volume 16", "Volume 30", "absent"] {
+            for limit in [0, 1, 20, 40] {
+                let expected = Array(all.filter { $0.matches(query) }.prefix(limit))
+                let actual = await service.localMatches(query, limit: limit, recent: recent)
+                XCTAssertEqual(actual.map(\.id), expected.map(\.id))
+                XCTAssertEqual(actual.map(\.title), expected.map(\.title))
+                XCTAssertEqual(actual.map(\.coverURL), expected.map(\.coverURL))
+                XCTAssertEqual(actual.map(\.coverRevision), expected.map(\.coverRevision))
+            }
+        }
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await service.localMatches("volume", limit: 20, recent: recent)
+        }.value
+        XCTAssertTrue(cancelled.isEmpty)
+    }
+
+    @MainActor func testIntentLocalKeywordBenchmark() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
+        let items = try makeBooks(300)
+        var cache = CacheClient.noop
+        cache.items = { items }
+        let service = IntentGalleryService(databaseClient: .noop, cacheClient: cache)
+        for query in ["volume", "Volume 300", "absent"] {
+            var samples = [Double]()
+            for pass in 0...5 {
+                let start = CACurrentMediaTime()
+                let result = await service.localMatches(query, limit: 20, recent: [])
+                let elapsed = (CACurrentMediaTime() - start) * 1000
+                XCTAssertEqual(result.compactMap(\.coverURL).count, query == "volume" ? 20 : query == "absent" ? 0 : 1)
+                if pass > 0 { samples.append(elapsed) }
+            }
+            print("EH_PERF IntentKeywords query=\(query) median_ms=\(samples.sorted()[2]) samples_ms=\(samples)")
+        }
+    }
+
     @MainActor func testIntentCachedCoverBenchmark() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_PERF"] == "1")
         let items = try makeBooks(300)
