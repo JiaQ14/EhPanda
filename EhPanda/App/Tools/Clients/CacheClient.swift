@@ -258,8 +258,8 @@ private func startUserInitiatedCacheOperations(
     let fallbackOperations = await GalleryCacheBackgroundTaskCoordinator.shared.submit(
         operations
     )
-    for operation in fallbackOperations {
-        await GalleryCacheManager.shared.activate(operation)
+    if !fallbackOperations.isEmpty {
+        await GalleryCacheManager.shared.activate(fallbackOperations)
     }
 }
 
@@ -1540,7 +1540,7 @@ actor GalleryCacheManager {
         guard reconcileLibraryIfNeeded() else { return nil }
         if var item = storedItems[gallery.id] {
             guard isValidMetadata(item), !item.isComplete else { return nil }
-            if item.pageFiles.isEmpty {
+            if item.pageFiles.isEmpty && !item.status.isActive {
                 item.imageQuality = options.imageQuality
                 storedItems[gallery.id] = item
             }
@@ -1665,12 +1665,17 @@ actor GalleryCacheManager {
         let items = storedItems.values.filter {
             isValidMetadata($0) && !$0.isComplete && !$0.status.isActive
         }.sorted { $0.updatedDate < $1.updatedDate }
-        return items.compactMap { item in
+        guard !items.isEmpty else { return [] }
+        // Prepare every manifest before sorting and publishing the updated library once.
+        let operations = items.compactMap { item in
             prepareOperation(
                 gid: item.id,
-                options: optionsForExistingItem(item, fallback: options)
+                options: optionsForExistingItem(item, fallback: options),
+                publishChange: false
             )
         }
+        publish()
+        return operations
     }
 
     func restoreInterrupted(options: CacheDownloadOptions) {
@@ -1679,12 +1684,17 @@ actor GalleryCacheManager {
         let items = storedItems.values.filter {
             isValidMetadata($0) && $0.shouldRestore
         }.sorted { $0.updatedDate < $1.updatedDate }
+        guard !items.isEmpty else { return }
         for item in items {
             let options = optionsForExistingItem(item, fallback: options)
-            if let operation = prepareOperation(gid: item.id, options: options, page: item.retryPage) {
-                activate(operation)
+            if let operation = prepareOperation(
+                gid: item.id, options: options, page: item.retryPage, publishChange: false
+            ) {
+                queue(operation)
             }
         }
+        publish()
+        scheduleNext()
     }
 
     func invalidatePage(
@@ -2367,7 +2377,8 @@ actor GalleryCacheManager {
     private func prepareOperation(
         gid: String,
         options: CacheDownloadOptions,
-        page: Int? = nil
+        page: Int? = nil,
+        publishChange: Bool = true
     ) -> GalleryCacheOperation? {
         guard var item = storedItems[gid],
               isValidMetadata(item),
@@ -2390,21 +2401,27 @@ actor GalleryCacheManager {
         item.updatedDate = .now
         storedItems[gid] = item
         if let error = persist(gid: gid) {
-            item.status = .failed
-            item.errorDescription = errorDescription(error)
-            item.updatedDate = .now
-            storedItems[gid] = item
-            publish(changedGID: gid)
+            recordPersistenceFailure(error, gid: gid)
+            if publishChange { publish(changedGID: gid) }
             finishOperation(operationID, success: false)
             return nil
         }
-        publish(changedGID: gid)
+        if publishChange { publish(changedGID: gid) }
         return .init(gid: gid, id: operationID, options: options)
     }
 
-    @discardableResult
-    func activate(_ operation: GalleryCacheOperation) -> Bool {
+    func activate(_ operations: [GalleryCacheOperation]) {
         loadItemsIfNeeded()
+        var changed = false
+        for operation in operations where queue(operation) { changed = true }
+        guard changed else { return }
+        publish()
+        scheduleNext()
+    }
+
+    // New entries and changes to a waiting book's access policy both require a scheduling pass.
+    @discardableResult
+    private func queue(_ operation: GalleryCacheOperation) -> Bool {
         guard operationIDsByGID[operation.gid] == operation.id,
               operationGIDsByID[operation.id] == operation.gid,
               let item = storedItems[operation.gid],
@@ -2415,22 +2432,18 @@ actor GalleryCacheManager {
            cacheTask.operationID == operation.id,
            !retiringGIDs.contains(operation.gid)
         {
-            return true
+            return false
         }
         let options = currentAccess(for: operation.options)
-        if pendingOptions[operation.gid] != nil {
-            if pendingOptions[operation.gid] != options {
-                pendingOptions[operation.gid] = options
-                publishItem(gid: operation.gid)
-            }
+        if let previous = pendingOptions[operation.gid] {
+            guard previous != options else { return false }
+            pendingOptions[operation.gid] = options
             return true
         }
         guard item.status == .queued else { return false }
 
         pendingGIDs.append(operation.gid)
         pendingOptions[operation.gid] = options
-        publish()
-        scheduleNext()
         return true
     }
 
@@ -3568,7 +3581,7 @@ private actor GalleryCacheBackgroundTaskCoordinator {
         )
 
         while let operation = nextOperation(identifier: identifier) {
-            await GalleryCacheManager.shared.activate(operation)
+            await GalleryCacheManager.shared.activate([operation])
             let stream = await GalleryCacheManager.shared.operationUpdates(for: operation)
             var receivedFinishedEvent = false
 

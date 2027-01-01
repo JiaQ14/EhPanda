@@ -821,6 +821,141 @@ final class PerfDownloadsTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    func testDuplicateEnqueueKeepsRunningQualityAndOldPauseCannotStopReplacement() async throws {
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        try XCTSkipUnless(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        _ = await manager.refresh(manual: true)
+        let book = makeItem(pageCount: 3, files: [:], gid: "9800123")
+        let standard = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
+        let original = CacheDownloadOptions(imageQuality: .original, concurrentDownloads: 2, allowsCellularAccess: false)
+        // Prepare only. No operation is activated and no URLSession is created.
+        let first = await manager.enqueue(gallery: book.gallery, detail: book.detail, options: standard)
+        let current = try XCTUnwrap(first)
+        let queued = await manager.item(gid: book.id)
+        let folder = try XCTUnwrap(queued?.directoryURL)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let duplicate = await manager.enqueue(gallery: book.gallery, detail: book.detail, options: original)
+        XCTAssertEqual(duplicate?.id, current.id)
+        XCTAssertEqual(duplicate?.options.imageQuality, .standard)
+        let same = await manager.item(gid: book.id)
+        XCTAssertEqual(same?.imageQuality, manager.decodedCacheItem(from: folder)?.imageQuality)
+        let paused = await manager.pause(gid: book.id)
+        XCTAssertEqual(paused, current.id)
+        let next = await manager.enqueue(gallery: book.gallery, detail: book.detail, options: original)
+        XCTAssertNotEqual(try XCTUnwrap(next?.id), current.id)
+        XCTAssertEqual(next?.options.imageQuality, .original)
+        await manager.activate([current, current])
+        let expired = await manager.pause(gid: book.id, expectedOperationID: current.id)
+        XCTAssertNil(expired)
+        let stillQueued = await manager.item(gid: book.id)
+        XCTAssertEqual(stillQueued?.status, .queued)
+        XCTAssertEqual(manager.decodedCacheItem(from: folder)?.imageQuality, .original)
+        _ = await manager.pause(gid: book.id)
+        try FileManager.default.removeItem(at: folder)
+        _ = await manager.refresh(manual: true)
+    }
+
+    func testResumeBatchKeepsManifestFailureVisibleAndQueuesOtherBook() async throws {
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        var folders = [URL]()
+        defer { for folder in folders { try? files.removeItem(at: folder) } }
+        for gid in ["9801111", "9802222"] {
+            let folder = root.appendingPathComponent("Batch-" + UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            folders.append(folder)
+            var book = makeItem(pageCount: 2, files: [:], gid: gid)
+            book.folderName = folder.lastPathComponent
+            book.directoryIdentifier = UUID()
+            try manifestData(book).write(to: folder.appendingPathComponent(GalleryCacheItem.manifestFileName))
+        }
+        _ = await manager.refresh(manual: true)
+        var library = await manager.updates().makeAsyncIterator()
+        var single = await manager.itemUpdates(gid: "9801111").makeAsyncIterator()
+        // Move the managed directory out of the way after reconciliation, before the checkpoint.
+        let moved = try makeFolder().appendingPathComponent("Moved")
+        try files.moveItem(at: folders[0], to: moved)
+        let options = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
+        let operations = await manager.resumeAll(options: options)
+        XCTAssertEqual(operations.map(\.gid), ["9802222"])
+        let snapshot = await library.next()
+        XCTAssertEqual(snapshot?.map(\.status), [.queued, .failed])
+        let failed = await single.next() ?? nil
+        XCTAssertEqual(failed?.status, .failed)
+        XCTAssertNotNil(failed?.errorDescription)
+        XCTAssertFalse(files.fileExists(atPath: folders[0].path))
+        XCTAssertEqual(manager.decodedCacheItem(from: moved)?.status, .paused)
+        let paused = await manager.pauseAll()
+        XCTAssertEqual(paused, operations.map(\.id))
+        try files.removeItem(at: folders[1])
+        folders.removeAll()
+        _ = await manager.refresh(manual: true)
+    }
+
+    func testResumeAllPublishesPreparedBooksAndPreservesQueue() async throws {
+        let manager = GalleryCacheManager.shared
+        let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
+        let files = FileManager.default
+        try XCTSkipUnless(try files.contentsOfDirectory(atPath: root.path).isEmpty,
+                          "Requires a dedicated, empty simulator library")
+        var folders = [URL]()
+        defer { for folder in folders { try? files.removeItem(at: folder) } }
+        let count = 128
+        for index in 0..<count {
+            let folder = root.appendingPathComponent("Queue-" + UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            folders.append(folder)
+            try writeFiles(["1.jpg"], in: folder)
+            var book = makeItem(pageCount: index < 96 ? 2 : 1, files: [1: "1.jpg"], gid: String(9801000 + index))
+            book.updatedDate = Date(timeIntervalSince1970: 1_700_000_000 + Double(index))
+            book.imageQuality = index.isMultiple(of: 2) ? .original : .standard
+            book.folderName = folder.lastPathComponent
+            book.directoryIdentifier = UUID()
+            book.pageIdentifiers = [1: UUID()]
+            try manifestData(book).write(to: folder.appendingPathComponent(GalleryCacheItem.manifestFileName))
+        }
+        _ = await manager.refresh(manual: true)
+        let options = CacheDownloadOptions(imageQuality: .standard, concurrentDownloads: 2, allowsCellularAccess: false)
+        var library = await manager.updates().makeAsyncIterator()
+        var single = await manager.itemUpdates(gid: "9801002").makeAsyncIterator()
+        let initial = await library.next()
+        XCTAssertEqual(initial?.count, count)
+        let first = await manager.resume(gid: "9801000", options: options)
+        var times = [Double]()
+        for iteration in 0...5 {
+            let start = CFAbsoluteTimeGetCurrent()
+            let operations = await manager.resumeAll(options: options)
+            if iteration > 0 { times.append((CFAbsoluteTimeGetCurrent() - start) * 1000) }
+            XCTAssertEqual(operations.count, iteration == 0 ? 95 : 96)
+            if iteration == 0 {
+                XCTAssertEqual(operations.map(\.gid), (1..<96).map { String(9801000 + $0) })
+                XCTAssertFalse(operations.contains { $0.id == first?.id })
+            }
+            XCTAssertEqual(operations.first { $0.gid == "9801002" }?.options.imageQuality, .original)
+            let snapshot = await library.next()
+            XCTAssertEqual(snapshot?.filter { $0.status == .queued }.count, 96)
+            XCTAssertEqual(snapshot?.filter(\.isComplete).count, 32)
+            let queued = await single.next() ?? nil
+            XCTAssertEqual(queued?.status, .queued)
+            XCTAssertEqual(manager.decodedCacheItem(from: folders[2])?.status, .queued)
+            let repeated = await manager.resumeAll(options: options)
+            XCTAssertTrue(repeated.isEmpty)
+            let paused = await manager.pauseAll()
+            XCTAssertEqual(Set(paused).count, 96)
+        }
+        print("ResumeAll books=\(count) queued=96 medianMS=\(times.sorted()[2]) samples=\(times)")
+        let paused = await single.next() ?? nil
+        XCTAssertEqual(paused?.resumeOnLaunch, false)
+        for folder in folders { try files.removeItem(at: folder) }
+        folders.removeAll()
+        _ = await manager.refresh(manual: true)
+    }
+
     func testFreshManagerRecoversMissingPageSourcesBeforeResume() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["EH_INDEX_RESTART"] == "1")
         let root = try XCTUnwrap(FileUtil.prepareGalleryCachesDirectoryURL())
