@@ -5,7 +5,7 @@
 
 import Foundation
 
-// Capture the same site and permissions for the picker, request and results.
+// A result must still belong to the originating browsing session when delivered.
 struct VisualSearchScope: Codable, Hashable, Sendable {
     enum Mode: String, Codable, Sendable {
         case online, disabled, privateBrowsing
@@ -13,9 +13,14 @@ struct VisualSearchScope: Codable, Hashable, Sendable {
 
     let site: GalleryHost
     let mode: Mode
+    private let generation: Int
 
-    init(site: GalleryHost, allowedSite: GalleryHost?, isPrivate: Bool) {
+    init(
+        site: GalleryHost, allowedSite: GalleryHost?, isPrivate: Bool,
+        generation: Int = BrowsingSession.snapshot.generation
+    ) {
         self.site = site
+        self.generation = generation
         if isPrivate {
             mode = .privateBrowsing
         } else {
@@ -24,6 +29,10 @@ struct VisualSearchScope: Codable, Hashable, Sendable {
     }
 
     var uploadHost: GalleryHost? { mode == .online ? site : nil }
+
+    var isCurrent: Bool {
+        !Task.isCancelled && AppIntentPreferences.enablesVisualSearch && self == AppIntentPreferences.visualSearchScope
+    }
 }
 
 struct VisualSearchResults: Codable, Hashable, Sendable, CustomStringConvertible {
@@ -53,9 +62,10 @@ enum AppIntentPreferences {
 
     static var visualSearchScope: VisualSearchScope {
         let allowed = UserDefaults.standard.string(forKey: uploadKey).flatMap(GalleryHost.init(rawValue:))
+        let session = BrowsingSession.snapshot
         return VisualSearchScope(
             site: AppUtil.galleryHost, allowedSite: enablesVisualSearch ? allowed : nil,
-            isPrivate: BrowsingSession.recordingID == nil
+            isPrivate: session.recordingID == nil, generation: session.generation
         )
     }
 

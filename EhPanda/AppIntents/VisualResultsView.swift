@@ -112,8 +112,7 @@ struct VisualSearchButton: View {
             let output = await GalleryVisualSearchService.shared.search(
                 image: input.image, fileID: input.fileID, scope: scope
             )
-            guard !Task.isCancelled, epoch == BrowsingSession.recordingID,
-                  AppIntentPreferences.enablesVisualSearch else { return }
+            guard let output, scope.isCurrent else { return }
             show(output.results)
         }
     }

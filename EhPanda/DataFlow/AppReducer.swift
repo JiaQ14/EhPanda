@@ -180,7 +180,7 @@ struct AppReducer {
                         return .send(.searchRoot(.submitSearch(query)))
 
                     case .visual(let results):
-                        guard AppIntentPreferences.enablesVisualSearch else { return .none }
+                        guard results.scope.isCurrent else { return .none }
                         state.navigateToSection(.search, usesNativeTabs: deviceClient.isPad())
                         state.searchRootState.route = .visual(results)
                         return .none

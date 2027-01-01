@@ -140,11 +140,12 @@ struct VisualSearchNetwork {
         image: CGImage, queries: [String], filter: Filter, scope: VisualSearchScope, epoch: Int?,
         fileID: FileID? = nil
     ) async -> VisualRemoteMatches {
+        guard scope.isCurrent else { return .init() }
         var retryAfter: ContinuousClock.Instant?
         var fileFailed = false
         if let fileID, let site = scope.uploadHost, BrowsingSession.canRecord(epoch) {
             retryAfter = .now + .seconds(3)
-            let exact = await fetch(fileID.request(site: site), upload: site, fileID: fileID)
+            let exact = await fetch(fileID.request(site: site), scope: scope, upload: site, fileID: fileID)
             guard !Task.isCancelled, BrowsingSession.canRecord(epoch),
                   AppIntentPreferences.uploadHost == site else { return .init() }
             if !exact.imageIDs.isEmpty { return exact }
@@ -155,13 +156,13 @@ struct VisualSearchNetwork {
             for (position, query) in queries.prefix(2).enumerated() {
                 let request = URLRequest(url: URLUtil.searchList(keyword: query, filter: filter), timeoutInterval: 4)
                 guard request.url?.host == scope.site.url.host else { continue }
-                group.addTask { (position + 1, await fetch(request, upload: nil)) }
+                group.addTask { (position + 1, await fetch(request, scope: scope, upload: nil)) }
             }
-            if let site = scope.uploadHost, let epoch, BrowsingSession.canRecord(epoch) {
+            if scope.uploadHost != nil, let epoch, BrowsingSession.canRecord(epoch) {
                 group.addTask {
                     // File search is rate limited. Do not immediately follow a miss with another upload.
                     if let deadline { try? await Task.sleep(until: deadline, clock: .continuous) }
-                    return (0, await imageMatches(image, site: site, epoch: epoch))
+                    return (0, await imageMatches(image, scope: scope, epoch: epoch))
                 }
             }
             // Preserve the site's image rank even when the text response arrives first.
@@ -178,8 +179,9 @@ struct VisualSearchNetwork {
         }
     }
 
-    private func imageMatches(_ image: CGImage, site: GalleryHost, epoch: Int) async -> VisualRemoteMatches {
-        guard !Task.isCancelled, let jpeg = VisualImage.jpeg(image, maxSize: 1280) else { return .init(failed: true) }
+    private func imageMatches(_ image: CGImage, scope: VisualSearchScope, epoch: Int) async -> VisualRemoteMatches {
+        guard scope.isCurrent, let site = scope.uploadHost else { return .init() }
+        guard let jpeg = VisualImage.jpeg(image, maxSize: 1280) else { return .init(failed: true) }
         let key = VisualUploadCache.Key(site: site, epoch: epoch, digest: SHA256.hash(data: jpeg))
         guard BrowsingSession.canRecord(epoch), AppIntentPreferences.uploadHost == site else { return .init() }
         if let cached = await VisualUploadCache.shared.page(for: key) {
@@ -187,7 +189,7 @@ struct VisualSearchNetwork {
         }
         guard BrowsingSession.canRecord(epoch), let request = Self.uploadRequest(jpeg: jpeg, site: site)
         else { return .init() }
-        let page = await fetch(request, upload: site)
+        let page = await fetch(request, scope: scope, upload: site)
         guard !Task.isCancelled, BrowsingSession.canRecord(epoch), AppIntentPreferences.uploadHost == site
         else { return .init() }
         await VisualUploadCache.shared.store(page, for: key)
@@ -195,12 +197,13 @@ struct VisualSearchNetwork {
     }
 
     private func fetch(
-        _ request: URLRequest, upload: GalleryHost?, fileID: FileID? = nil
+        _ request: URLRequest, scope: VisualSearchScope, upload: GalleryHost?, fileID: FileID? = nil
     ) async -> VisualRemoteMatches {
-        guard !Task.isCancelled, AppIntentPreferences.enablesVisualSearch else { return .init() }
-        if let upload, AppIntentPreferences.uploadHost != upload { return .init() }
+        guard scope.isCurrent else { return .init() }
+        if let upload, scope.uploadHost != upload { return .init() }
         do {
             let (data, response) = try await session.data(for: request, delegate: upload.map(Redirects.init))
+            guard scope.isCurrent else { return .init() }
             guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode),
                   let url = response.url else { return .init(failed: true) }
             return try Self.parse(data, url: url, upload: upload, fileID: fileID)

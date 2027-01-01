@@ -27,7 +27,8 @@ struct GalleryVisualIntentValueQuery: IntentValueQuery {
     func values(for input: SemanticContentDescriptor) async throws -> [GalleryEntity] {
         guard AppIntentPreferences.enablesVisualSearch,
               let image = SemanticContentImageRenderer.image(from: input) else { return [] }
-        let output = await service.search(image: image, labels: input.labels, systemPreview: true)
+        guard let output = await service.search(image: image, labels: input.labels, systemPreview: true),
+              output.scope.isCurrent else { return [] }
         return Array(output.entities.prefix(5))
     }
 }
@@ -47,7 +48,8 @@ struct SemanticGallerySearchIntent {
               let image = SemanticContentImageRenderer.image(from: semanticContent)
         else { return .result() }
 
-        let output = await service.search(image: image, labels: semanticContent.labels)
+        guard let output = await service.search(image: image, labels: semanticContent.labels),
+              output.scope.isCurrent else { return .result() }
         AppIntentNavigationStore.shared.enqueue(output.navigationRoute)
         return .result()
     }

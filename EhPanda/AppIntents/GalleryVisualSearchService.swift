@@ -220,29 +220,29 @@ final class GalleryVisualSearchService: @unchecked Sendable {
     func search(
         image: CGImage, labels: [String] = [], systemPreview: Bool = false,
         fileID: VisualSearchNetwork.FileID? = nil, scope: VisualSearchScope = AppIntentPreferences.visualSearchScope
-    ) async -> VisualGallerySearchOutput {
-        let empty = VisualGallerySearchOutput(query: "", entities: [], scope: scope)
-        guard AppIntentPreferences.enablesVisualSearch, scope == AppIntentPreferences.visualSearchScope,
-              !Task.isCancelled else { return empty }
+    ) async -> VisualGallerySearchOutput? {
+        // A cancelled or superseded request must not navigate to an empty results screen.
+        guard scope.isCurrent else { return nil }
         let epoch = BrowsingSession.recordingID
         async let target = try? GenerateImageFeaturePrintRequest(.revision2).perform(on: image)
         async let recognized = recognizeText(in: image)
         let library = await galleryService.visualLibrary()
+        guard scope.isCurrent else { return nil }
         let covers = VisualCoverIndex.covers(library)
         if BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch, !Task.isCancelled {
             await index.refresh(covers)
         }
         let feature = await target
-        guard AppIntentPreferences.enablesVisualSearch, !Task.isCancelled else { return empty }
+        guard scope.isCurrent else { return nil }
         var distances = [String: Double]()
         if let feature { distances = await index.distances(to: feature, covers: covers) }
+        guard scope.isCurrent else { return nil }
         let scores = CoverVerification.matches(image: image, distances: distances, covers: covers)
         var confirmed = CoverVerification.confirmed(scores)
         var recentMatches = [Gallery]()
         if confirmed.isEmpty, BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch {
             let recent = await databaseClient.recentVisualPages()
-            guard BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch,
-                  !Task.isCancelled else { return empty }
+            guard BrowsingSession.canRecord(epoch), scope.isCurrent else { return nil }
             let matches = CoverVerification.cachedPages(image: image, pages: recent)
             if !matches.isEmpty {
                 recentMatches = await databaseClient.galleries(withIDs: Array(matches.keys))
@@ -250,8 +250,7 @@ final class GalleryVisualSearchService: @unchecked Sendable {
             }
         }
         let queries = GallerySearchTextExtractor.queries(from: await recognized)
-        guard AppIntentPreferences.enablesVisualSearch, epoch == BrowsingSession.recordingID,
-              !Task.isCancelled else { return empty }
+        guard scope.isCurrent else { return nil }
         let remote: VisualRemoteMatches
         let history: [Gallery]
         if systemPreview && !confirmed.isEmpty {
@@ -270,8 +269,7 @@ final class GalleryVisualSearchService: @unchecked Sendable {
             }
             remote = await online
         }
-        guard AppIntentPreferences.enablesVisualSearch, epoch == BrowsingSession.recordingID,
-              !Task.isCancelled else { return empty }
+        guard scope.isCurrent else { return nil }
 
         var galleries = remote.galleries
         galleries.appendUniqueGalleries(recentMatches)
@@ -293,17 +291,18 @@ final class GalleryVisualSearchService: @unchecked Sendable {
         )
         // Verify a bounded number of plausible text hits without fetching arbitrary history covers.
         var verified = candidates
+        guard scope.isCurrent else { return nil }
         if let feature, !systemPreview || confirmed.isEmpty {
             let pending = candidates.indices.filter {
                 candidates[$0].distance == nil && candidates[$0].textScore >= 0.3 && candidates[$0].siteRank == nil
             }.sorted { candidates[$0].textScore > candidates[$1].textScore }
             await populate(&verified, indices: Array(pending.prefix(6)), covers: covers, target: feature)
+            guard scope.isCurrent else { return nil }
         }
         var ranked = VisualMatch.ranked(verified)
         let needsThumbnail = ranked.indices.prefix(5).filter { ranked[$0].thumbnail == nil }
         await populate(&ranked, indices: needsThumbnail, covers: covers, target: nil)
-        guard AppIntentPreferences.enablesVisualSearch, epoch == BrowsingSession.recordingID,
-              !Task.isCancelled else { return empty }
+        guard scope.isCurrent else { return nil }
         let ids = Set(ranked.map(\.gallery.id))
         let downloads = library.filter { ids.contains($0.id) }
         let downloadIDs = Set(downloads.map(\.id))
@@ -311,6 +310,7 @@ final class GalleryVisualSearchService: @unchecked Sendable {
         if !newMatches.isEmpty { await databaseClient.cacheGalleries(newMatches) }
         if !downloads.isEmpty {
             await MainActor.run {
+                guard scope.isCurrent else { return }
                 let existing = Set(databaseClient.galleries(withIDs: Array(downloadIDs)).map(\.id))
                 for item in downloads where !existing.contains(item.id) { databaseClient.prepareDownload(item) }
             }
@@ -322,9 +322,11 @@ final class GalleryVisualSearchService: @unchecked Sendable {
             entity.isVisualResult = true
             return entity
         }
+        let indexing = await index.isIndexing
+        guard scope.isCurrent else { return nil }
         return .init(
             query: queries.first ?? labels.first ?? "", entities: entities, scope: scope,
-            onlineFailed: remote.failed, indexing: await index.isIndexing
+            onlineFailed: remote.failed, indexing: indexing
         )
     }
 

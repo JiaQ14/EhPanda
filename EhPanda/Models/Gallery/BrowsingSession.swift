@@ -9,9 +9,12 @@ final class BrowsingSession {
     static let shared = BrowsingSession()
     nonisolated private static let epoch = OSAllocatedUnfairLock(initialState: 0)
 
-    nonisolated static var recordingID: Int? {
-        epoch.withLock { $0.isMultiple(of: 2) ? $0 : nil }
+    // Unlike recordingID, this also distinguishes two separate private sessions.
+    nonisolated static var snapshot: (generation: Int, recordingID: Int?) {
+        epoch.withLock { ($0, $0.isMultiple(of: 2) ? $0 : nil) }
     }
+
+    nonisolated static var recordingID: Int? { snapshot.recordingID }
 
     nonisolated static func canRecord(_ id: Int?) -> Bool {
         id != nil && id == recordingID

@@ -276,8 +276,6 @@ final class AppIntentsTests: XCTestCase {
         let key = "appIntent.enablesVisualSearch"
         let previous = UserDefaults.standard.object(forKey: key)
         defer { UserDefaults.standard.set(previous, forKey: key) }
-        let scope = VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false)
-        let results = VisualSearchResults(ids: ["123"], query: "", scope: scope)
         for isPad in [false, true] {
             var state = AppReducer.State()
             state.settingState.setting.tabBarItems = [.home, .favorites]
@@ -286,15 +284,50 @@ final class AppIntentsTests: XCTestCase {
                     isPad: { isPad }, absWindowW: { 0 }, absWindowH: { 0 }, touchPoint: { nil }
                 )
             }
+            UserDefaults.standard.set(true, forKey: key)
+            let scope = AppIntentPreferences.visualSearchScope
+            let results = VisualSearchResults(ids: ["123"], query: "", scope: scope)
             UserDefaults.standard.set(false, forKey: key)
             await store.send(.handleIntentRoute(.visual(results))).finish()
             XCTAssertNil(store.searchRootState.route)
             UserDefaults.standard.set(true, forKey: key)
+            let otherSite: GalleryHost = scope.site == .ehentai ? .exhentai : .ehentai
+            for stale in [
+                VisualSearchScope(site: otherSite, allowedSite: nil, isPrivate: false),
+                VisualSearchScope(site: scope.site, allowedSite: nil, isPrivate: true),
+                VisualSearchScope(site: scope.site, allowedSite: scope.uploadHost, isPrivate: false,
+                                  generation: BrowsingSession.snapshot.generation &- 2),
+                VisualSearchScope(site: scope.site, allowedSite: scope.uploadHost == nil ? scope.site : nil,
+                                  isPrivate: false)
+            ] {
+                let staleResults = VisualSearchResults(ids: ["123"], query: "old", scope: stale)
+                await store.send(.handleIntentRoute(.visual(staleResults))).finish()
+                XCTAssertNil(store.searchRootState.route)
+                XCTAssertEqual(store.tabBarState.tabBarItemType, .home)
+            }
+            let empty = VisualSearchResults(ids: [], query: "", scope: scope)
+            await store.send(.handleIntentRoute(.visual(empty))).finish()
+            XCTAssertEqual(store.searchRootState.route, .visual(empty))
             await store.send(.handleIntentRoute(.visual(results))).finish()
             XCTAssertEqual(store.searchRootState.route, .visual(results))
             XCTAssertEqual(store.tabBarState.tabBarItemType, isPad ? .search : .more)
             XCTAssertEqual(store.moreState.route, isPad ? nil : .search)
         }
+    }
+
+    func testCancelledVisualSearchDoesNotProduceAnEmptyRoute() async throws {
+        let key = "appIntent.enablesVisualSearch"
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.set(true, forKey: key)
+        let scope = AppIntentPreferences.visualSearchScope
+        XCTAssertTrue(scope.isCurrent)
+        let image = try syntheticCover()
+        let result = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await GalleryVisualSearchService.shared.search(image: image, scope: scope)
+        }.value
+        XCTAssertNil(result)
     }
 
     func testVisualSearchNoticesMatchPermissionsAndSite() {
