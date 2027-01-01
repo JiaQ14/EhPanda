@@ -451,6 +451,48 @@ final class AppIntentsTests: XCTestCase {
         }
     }
 
+    func testVerifiedVisualPreviewOrderIsIndependentOfOCR() {
+        let galleries = [makeGallery(gid: "2"), makeGallery(gid: "1"), makeGallery(gid: "3", title: "Full match")]
+        let confirmed = CoverVerification.confirmed(["1": 0.99, "2": 0.99, "3": 0.94])
+        for queries in [["Full match"], []] {
+            let candidates = GalleryVisualSearchService.candidates(
+                galleries: galleries, queries: queries, alternateTitles: ["2": "Full match"],
+                distances: ["1": 0.78, "3": 0.01], imageIDs: [], verifiedCovers: confirmed
+            )
+            XCTAssertEqual(VisualMatch.ranked(candidates).map(\.gallery.id), ["1", "2", "3"])
+        }
+    }
+
+    func testVisualVerificationReusesSourcePatternsAcrossPageFallback() throws {
+        let image = try syntheticCover()
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".jpg")
+        try XCTUnwrap(VisualImage.jpeg(image, maxSize: 320)).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let covers = ["1": VisualCoverIndex.Snapshot(url: file.appendingPathExtension("missing"), revision: "1")]
+        let pages = [DatabaseClient.VisualPage(gid: "2", url: file)]
+        var independent = [Double]()
+        var shared = [Double]()
+        for _ in 0..<6 {
+            let start = CFAbsoluteTimeGetCurrent()
+            var first = CoverVerification(image: image)
+            let a = first.matches(distances: [:], covers: covers)
+            var second = CoverVerification(image: image)
+            let b = second.cachedPages(pages: pages) { $0 }
+            let middle = CFAbsoluteTimeGetCurrent()
+            var both = CoverVerification(image: image)
+            let c = both.matches(distances: [:], covers: covers)
+            let d = both.cachedPages(pages: pages) { $0 }
+            let end = CFAbsoluteTimeGetCurrent()
+            XCTAssertTrue(a.isEmpty)
+            XCTAssertNotNil(b["2"])
+            XCTAssertEqual(a, c)
+            XCTAssertEqual(b, d)
+            independent.append((middle - start) * 1_000)
+            shared.append((end - middle) * 1_000)
+        }
+        print("VisualVerify 800x1600 fallback ms (warmup first):", independent, shared)
+    }
+
     func testVisualShortlistMatchesFullSort() {
         for count in [0, 1, 23, 24, 25, 47, 48, 49, 95, 96, 97, 277, 1_000] {
             let ids = (0..<count).map { String(10000 + $0) }
@@ -505,11 +547,12 @@ final class AppIntentsTests: XCTestCase {
         let cover = VisualCoverIndex.Snapshot(url: file, revision: "1")
         let covers = Dictionary(uniqueKeysWithValues: ids.map { ($0, cover) })
         let equal = covers.mapValues { _ in 0.25 }
+        var verification = CoverVerification(image: image)
         for distances in [[:], equal, ["159": .nan, "160": -1, "158": .infinity]] {
-            let scores = CoverVerification.matches(image: image, distances: distances, covers: covers)
+            let scores = verification.matches(distances: distances, covers: covers)
             XCTAssertEqual(scores.keys.sorted(), Array(ids.prefix(24)))
         }
-        let partial = CoverVerification.matches(image: image, distances: ["160": 0.01], covers: covers)
+        let partial = verification.matches(distances: ["160": 0.01], covers: covers)
         XCTAssertEqual(partial.keys.sorted(), Array(ids.prefix(23)) + ["160"])
 
         var broken = covers
@@ -517,7 +560,7 @@ final class AppIntentsTests: XCTestCase {
             broken[id] = .init(url: file.appendingPathExtension(id), revision: "missing")
         }
         let distances = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, Double($0) / 100) })
-        let scores = CoverVerification.matches(image: image, distances: distances, covers: broken)
+        let scores = verification.matches(distances: distances, covers: broken)
         XCTAssertEqual(scores.keys.sorted(), Array(ids[24..<48]))
     }
 
@@ -539,24 +582,28 @@ final class AppIntentsTests: XCTestCase {
         try data.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let covers = ["1": VisualCoverIndex.Snapshot(url: file, revision: "1")]
-        let scores = CoverVerification.matches(image: original, distances: [:], covers: covers)
+        var verification = CoverVerification(image: original)
+        var rejected = CoverVerification(image: blank)
+        let scores = verification.matches(distances: [:], covers: covers)
         XCTAssertNotNil(CoverVerification.confirmed(scores)["1"])
-        XCTAssertTrue(CoverVerification.matches(image: blank, distances: [:], covers: covers).isEmpty)
+        XCTAssertTrue(rejected.matches(distances: [:], covers: covers).isEmpty)
 
         let url = try XCTUnwrap(URL(string: "https://example.org/test.jpg"))
         let pages = [DatabaseClient.VisualPage(gid: "99", url: url)]
         let crop = try XCTUnwrap(original.cropping(to: CGRect(x: 0, y: 0, width: 320, height: 240)))
         for image in [original, crop] {
-            let cached = CoverVerification.cachedPages(image: image, pages: pages) { _ in file }
+            var pageVerification = CoverVerification(image: image)
+            XCTAssertTrue(pageVerification.matches(distances: [:], covers: [:]).isEmpty)
+            let cached = pageVerification.cachedPages(pages: pages) { _ in file }
             let matches = GalleryVisualSearchService.candidates(
                 galleries: [makeGallery(gid: "99"), makeGallery(gid: "100")], queries: [], alternateTitles: [:],
                 distances: [:], imageIDs: [], verifiedCovers: cached
             )
             XCTAssertEqual(VisualMatch.ranked(matches).map(\.gallery.id), ["99"])
         }
-        XCTAssertTrue(CoverVerification.cachedPages(image: original, pages: pages) { _ in nil }.isEmpty)
-        XCTAssertTrue(CoverVerification.cachedPages(image: original, pages: pages) { $0 }.isEmpty)
-        XCTAssertTrue(CoverVerification.cachedPages(image: blank, pages: pages) { _ in file }.isEmpty)
+        XCTAssertTrue(verification.cachedPages(pages: pages) { _ in nil }.isEmpty)
+        XCTAssertTrue(verification.cachedPages(pages: pages) { $0 }.isEmpty)
+        XCTAssertTrue(rejected.cachedPages(pages: pages) { _ in file }.isEmpty)
     }
 
     func testVisualCacheIgnoresExpiredReaderImages() throws {

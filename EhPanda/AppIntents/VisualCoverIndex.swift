@@ -10,9 +10,17 @@ import Vision
 
 // Vision's semantic distance can change significantly when the very same
 // cover is resampled. Verify a short list using contrast-normalized structure.
-enum CoverVerification {
+struct CoverVerification {
     private static let side = 16
     private static let insets: [CGFloat] = [0.02, 0.04, 0.06, 0.08, 0.10, 0.12, 0.16, 0.20]
+    private let image: CGImage
+    // Both passes compare the same source. Cache even a rejected (low-contrast)
+    // query, but avoid sampling an image when there is nothing to compare.
+    private lazy var query = Query(image)
+
+    init(image: CGImage) {
+        self.image = image
+    }
 
     struct Pattern: Sendable {
         private let values: [Float]
@@ -96,22 +104,22 @@ enum CoverVerification {
         return URL(fileURLWithPath: cache.cachePath(forKey: url.cacheKey))
     }
 
-    static func cachedPages(
-        image: CGImage, pages: [DatabaseClient.VisualPage],
+    mutating func cachedPages(
+        pages: [DatabaseClient.VisualPage],
         resolve: (URL) -> URL? = cachedFile(for:)
     ) -> [String: Double] {
-        guard !pages.isEmpty, let query = Query(image) else { return [:] }
+        guard !pages.isEmpty, let query else { return [:] }
         let deadline = ContinuousClock.now + .milliseconds(450)
         var scores = [String: Double]()
         var compared = 0
         for page in pages {
             guard !Task.isCancelled else { return [:] }
             guard compared < 48, ContinuousClock.now < deadline else { break }
-            guard let url = resolve(page.url), url.isFileURL, let preview = thumbnail(url) else { continue }
+            guard let url = resolve(page.url), url.isFileURL, let preview = Self.thumbnail(url) else { continue }
             compared += 1
             scores[page.gid] = max(scores[page.gid] ?? 0, query.pageSimilarity(to: preview))
         }
-        return confirmed(scores).filter { $0.value >= 0.90 }
+        return Self.confirmed(scores).filter { $0.value >= 0.90 }
     }
 
     private static func thumbnail(_ url: URL) -> CGImage? {
@@ -148,14 +156,14 @@ enum CoverVerification {
         return best.prefix(limit).map(\.id)
     }
 
-    static func matches(
-        image: CGImage, distances: [String: Double], covers: [String: VisualCoverIndex.Snapshot]
+    mutating func matches(
+        distances: [String: Double], covers: [String: VisualCoverIndex.Snapshot]
     ) -> [String: Double] {
-        guard !covers.isEmpty, let query = Query(image) else { return [:] }
+        guard !covers.isEmpty, let query else { return [:] }
         var scores = [String: Double]()
-        for key in shortlist(ids: covers.keys, distances: distances) {
+        for key in Self.shortlist(ids: covers.keys, distances: distances) {
             guard !Task.isCancelled else { return [:] }
-            guard let cover = covers[key], let preview = thumbnail(cover.url) else { continue }
+            guard let cover = covers[key], let preview = Self.thumbnail(cover.url) else { continue }
             scores[key] = query.similarity(to: preview)
             if scores.count == 24 { break }
         }

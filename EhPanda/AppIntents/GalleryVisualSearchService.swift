@@ -165,8 +165,8 @@ struct VisualMatch {
     var thumbnail: Data?
 
     var score: Double {
-        let similarity = GalleryVisualSearchRanker.combinedScore(text: textScore, imageDistance: distance)
         if let verifiedCover { return 1 + verifiedCover }
+        let similarity = GalleryVisualSearchRanker.combinedScore(text: textScore, imageDistance: distance)
         // An interior page can be a good site match even if it looks nothing like the cover.
         return siteRank == nil ? similarity : max(0.85, similarity)
     }
@@ -236,28 +236,35 @@ final class GalleryVisualSearchService: @unchecked Sendable {
         var distances = [String: Double]()
         if let feature { distances = await index.distances(to: feature, covers: covers) }
         guard scope.isCurrent else { return nil }
-        let scores = CoverVerification.matches(image: image, distances: distances, covers: covers)
+        var verification = CoverVerification(image: image)
+        let scores = verification.matches(distances: distances, covers: covers)
+        guard scope.isCurrent else { return nil }
         var confirmed = CoverVerification.confirmed(scores)
         var recentMatches = [Gallery]()
         if confirmed.isEmpty, BrowsingSession.canRecord(epoch), AppIntentPreferences.enablesVisualSearch {
             let recent = await databaseClient.recentVisualPages()
             guard BrowsingSession.canRecord(epoch), scope.isCurrent else { return nil }
-            let matches = CoverVerification.cachedPages(image: image, pages: recent)
+            let matches = verification.cachedPages(pages: recent)
+            guard scope.isCurrent else { return nil }
             if !matches.isEmpty {
                 recentMatches = await databaseClient.galleries(withIDs: Array(matches.keys))
                 for gallery in recentMatches { confirmed[gallery.id] = matches[gallery.id] }
             }
         }
-        let queries = GallerySearchTextExtractor.queries(from: await recognized)
         guard scope.isCurrent else { return nil }
+        let localPreview = systemPreview && !confirmed.isEmpty
+        let queries: [String]
         let remote: VisualRemoteMatches
         let history: [Gallery]
-        if systemPreview && !confirmed.isEmpty {
-            // Return a known cover or page without uploading it.
-            // "More results" still uses the full search.
+        if localPreview {
+            // Verified previews use only the image score. Don't gate thumbnail
+            // loading on OCR; "More results" still performs the full search.
+            queries = []
             remote = .init()
             history = []
         } else {
+            queries = GallerySearchTextExtractor.queries(from: await recognized)
+            guard scope.isCurrent else { return nil }
             let filter = await MainActor.run { databaseClient.fetchFilterSynchronously(range: .search) }
             async let online = VisualSearchNetwork(session: session).search(
                 image: image, queries: queries, filter: filter,
@@ -270,33 +277,37 @@ final class GalleryVisualSearchService: @unchecked Sendable {
         }
         guard scope.isCurrent else { return nil }
 
-        var galleries = remote.galleries
-        galleries.appendUniqueGalleries(recentMatches)
-        if systemPreview && !confirmed.isEmpty {
-            galleries.appendUniqueGalleries(library.filter { confirmed[$0.id] != nil }.map(\.gallery))
+        var verified: [VisualMatch]
+        if remote.exactFile {
+            // Exact file hits are authoritative. OCR and similar covers must not dilute or reorder them.
+            verified = remote.galleries.enumerated().map { position, gallery in
+                VisualMatch(gallery: gallery, textScore: 0, siteRank: position)
+            }
         } else {
-            galleries.appendUniqueGalleries(library.map(\.gallery))
-        }
-        galleries.appendUniqueGalleries(history)
-        let alternateTitles = Dictionary(
-            library.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first }
-        )
-        // Exact file hits are authoritative. OCR and similar covers must not dilute or reorder them.
-        let candidates = remote.exactFile ? remote.galleries.enumerated().map { position, gallery in
-            VisualMatch(gallery: gallery, textScore: 0, siteRank: position)
-        } : Self.candidates(
-            galleries: galleries, queries: queries, alternateTitles: alternateTitles,
-            distances: distances, imageIDs: remote.imageIDs, verifiedCovers: confirmed
-        )
-        // Verify a bounded number of plausible text hits without fetching arbitrary history covers.
-        var verified = candidates
-        guard scope.isCurrent else { return nil }
-        if let feature, !systemPreview || confirmed.isEmpty {
-            let pending = candidates.indices.filter {
-                candidates[$0].distance == nil && candidates[$0].textScore >= 0.3 && candidates[$0].siteRank == nil
-            }.sorted { candidates[$0].textScore > candidates[$1].textScore }
-            await populate(&verified, indices: Array(pending.prefix(6)), covers: covers, target: feature)
+            var galleries = remote.galleries
+            galleries.appendUniqueGalleries(recentMatches)
+            if localPreview {
+                galleries.appendUniqueGalleries(library.filter { confirmed[$0.id] != nil }.map(\.gallery))
+            } else {
+                galleries.appendUniqueGalleries(library.map(\.gallery))
+            }
+            if !history.isEmpty { galleries.appendUniqueGalleries(history) }
+            let alternateTitles = queries.isEmpty ? [:] : Dictionary(
+                library.lazy.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first }
+            )
+            verified = Self.candidates(
+                galleries: galleries, queries: queries, alternateTitles: alternateTitles,
+                distances: distances, imageIDs: remote.imageIDs, verifiedCovers: confirmed
+            )
             guard scope.isCurrent else { return nil }
+            // Only plausible text hits need extra thumbnails for verification.
+            if let feature, !queries.isEmpty {
+                let pending = verified.indices.filter {
+                    verified[$0].distance == nil && verified[$0].textScore >= 0.3 && verified[$0].siteRank == nil
+                }.sorted { verified[$0].textScore > verified[$1].textScore }
+                await populate(&verified, indices: Array(pending.prefix(6)), covers: covers, target: feature)
+                guard scope.isCurrent else { return nil }
+            }
         }
         var ranked = VisualMatch.ranked(verified)
         let needsThumbnail = ranked.indices.prefix(5).filter { ranked[$0].thumbnail == nil }
