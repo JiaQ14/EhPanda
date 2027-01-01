@@ -4138,11 +4138,23 @@ private final class GalleryDownloadProtocol: URLProtocol {
             return Self.paths.filter { $0 == path }.count
         }
         switch path {
-        case "/gallery":
+        case "/gallery", "/shrink", "/truncated", "/bad-jump", "/empty-jump", "/malformed", "/limited":
             let number = Int(URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first { $0.name == "p" }?.value ?? "0")!
-            let links = (1...40).map { offset in
-                let index = number * 40 + offset
+            if path == "/limited", number == 1 { return send(Data("limited".utf8), status: 429) }
+            if (path == "/bad-jump" && number == 6) || (path == "/malformed" && number == 1) {
+                return html("<div>No gallery</div>")
+            }
+            if path == "/empty-jump", number == 6 { return html("<div id='gdt'></div>") }
+            let width: Int
+            switch path {
+            case "/shrink" where number > 0: width = 20
+            case "/bad-jump", "/empty-jump": width = number == 0 ? 40 : 60
+            default: width = 40
+            }
+            let visible = path == "/truncated" && number == 0 ? 1 : width
+            let links = (1...visible).map { offset in
+                let index = number * width + offset
                 return """
                 <a href="https://gallery.invalid/view/\(index)"><div title="Page \(index): test" style="x"></div></a>
                 """
@@ -4494,6 +4506,90 @@ final class GalleryCacheLibraryIndexTests: XCTestCase {
         XCTAssertEqual(item.missingPages(only: 253), [])
         XCTAssertEqual(item.missingPages().count, 298)
         XCTAssertFalse(item.hasAllPages)
+    }
+
+    func testRetryKeepsProgressWhenThumbnailGridShrinks() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 300, path: "shrink")
+        item.retryPage = 253
+        var written = [Int]()
+        try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+        XCTAssertEqual(written, [253])
+        // Initial page, estimated page 6, then advance from 7 through 12.
+        XCTAssertLessThanOrEqual(GalleryDownloadProtocol.requests.filter { $0 == "/shrink" }.count, 8)
+    }
+
+    func testRetryRecoversFromTruncatedOrInvalidJump() async throws {
+        for path in ["truncated", "bad-jump", "empty-jump"] {
+            let worker = downloader()
+            defer { worker.session.invalidateAndCancel() }
+            var item = makeCacheItem(pageCount: 300, path: path)
+            item.retryPage = 253
+            var written = [Int]()
+            do {
+                try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+            } catch {
+                XCTFail("Unexpected error for \(path): \(error)")
+            }
+            XCTAssertEqual(written, [253], path)
+            let requests = GalleryDownloadProtocol.requests
+            XCTAssertEqual(requests.filter { $0.hasPrefix("/image/") }, ["/image/253"], path)
+            XCTAssertEqual(requests.filter { $0 == "/" + path }.count, path == "truncated" ? 7 : 6, path)
+        }
+    }
+
+    func testBrokenDirectoryStillDownloadsResolvedPages() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 42, path: "malformed")
+        for page in 3..<40 { item.pageFiles[page] = "\(page).jpg" }
+        var written = [Int]()
+        do {
+            try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+            XCTFail("Expected missing directory")
+        } catch {
+            XCTAssertEqual((error as? GalleryPageFailures)?.reasons[41] as? AppError, .parseFailed)
+            GalleryCacheManager.recordDownloadFailure(error, in: &item)
+            XCTAssertEqual(Set(item.pageFailures?.keys.map { $0 } ?? []), [41, 42])
+        }
+        XCTAssertEqual(written, [2, 40])
+        XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/malformed" }.count, 2)
+    }
+
+    func testDirectoryRejectionStopsBeforeDownloadingKnownLinks() async throws {
+        let worker = downloader()
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 42, path: "limited")
+        do {
+            try await worker.downloadMissingPages(of: item) { _ in XCTFail("Downloaded after rate limit") }
+            XCTFail("Expected rejection")
+        } catch {
+            GalleryCacheManager.recordDownloadFailure(error, in: &item)
+            XCTAssertEqual(item.errorDescription, "HTTP 429")
+        }
+        XCTAssertEqual(GalleryDownloadProtocol.requests, ["/limited", "/limited"])
+    }
+
+    func testMalformedDirectoryDoesNotDiscardLaterDirectLinks() async throws {
+        let worker = downloader(concurrency: 1)
+        defer { worker.session.invalidateAndCancel() }
+        var item = makeCacheItem(pageCount: 41, path: "malformed")
+        for index in 2...10 {
+            item.remoteImageURLs[index] = URL(string: index == 10
+                ? "https://gallery.invalid/ok/10" : "https://gallery.invalid/expired")
+        }
+        for index in 11...40 { item.pageFiles[index] = "\(index).jpg" }
+        var written = [Int]()
+        do {
+            try await worker.downloadMissingPages(of: item) { written.append($0.index) }
+            XCTFail("Expected unresolved pages")
+        } catch let failures as GalleryPageFailures {
+            XCTAssertEqual(Set(failures.reasons.keys), Set(2...9).union([41]))
+            XCTAssertEqual(failures.reasons[41] as? AppError, .parseFailed)
+        }
+        XCTAssertEqual(written, [10])
+        XCTAssertEqual(GalleryDownloadProtocol.requests.filter { $0 == "/expired" }.count, 8)
     }
 
     func testLargeGalleryPassesStalledPageAndRetriesOnlyExpiredImage() async throws {

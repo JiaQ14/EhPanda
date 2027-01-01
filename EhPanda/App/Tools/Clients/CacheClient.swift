@@ -709,18 +709,25 @@ struct GalleryPageDownloader {
             if attempt > 0 {
                 try await Task.sleep(for: .milliseconds(500 * attempt))
             }
+            var directoryError: AppError?
             if canRefresh {
                 let missing = pending.filter { sources[$0] == nil }
                 if !missing.isEmpty {
-                    let found = try await pageSources(for: missing, item: item)
-                    sources.merge(found) { _, new in new }
+                    do {
+                        try await resolveSources(for: missing, item: item, into: &sources)
+                    } catch AppError.parseFailed {
+                        // A malformed directory does not invalidate links already obtained.
+                        // Drain those links once, without retrying the same broken catalog.
+                        directoryError = .parseFailed
+                    }
                 }
             }
             let failures = try await downloadPass(
-                indices: pending, sources: sources, canRefresh: canRefresh, quality: item.imageQuality, store: store
+                indices: pending, sources: sources, item: item, directoryError: directoryError, store: store
             )
             guard !failures.isEmpty else { return }
-            if attempt == Self.maximumPasses - 1 || (!canRefresh && !failures.values.contains { $0.retry != nil }) {
+            if directoryError != nil || attempt == Self.maximumPasses - 1 ||
+                (!canRefresh && !failures.values.contains { $0.retry != nil }) {
                 throw GalleryPageFailures(reasons: failures.mapValues { $0.error })
             }
             pending = pending.filter { failures[$0] != nil }
@@ -734,17 +741,27 @@ struct GalleryPageDownloader {
         }
     }
 
-    private func pageSources(for indices: [Int], item: GalleryCacheItem) async throws -> [Int: Source] {
+    private func resolveSources(
+        for indices: [Int], item: GalleryCacheItem, into sources: inout [Int: Source]
+    ) async throws {
         guard let galleryURL = item.gallery.galleryURL, let gid = Int(item.id),
-              let last = indices.last else { throw GalleryCacheManagerError.invalidMetadata }
+              let first = indices.first, let last = indices.last else { throw GalleryCacheManagerError.invalidMetadata }
         let wanted = Set(indices)
-        var sources = [Int: Source]()
+        let limit = max(item.pageCount / 5 + 5, 10)
         var highest = 0
         var pageNumber = 0
         var jumped = false
-        while pageNumber < max(item.pageCount / 5 + 5, 10) {
+        while pageNumber < limit {
             try Task.checkCancellation()
-            let thumbnails = try await fetchThumbnailURLs(galleryURL: galleryURL, pageNumber: pageNumber)
+            let thumbnails: [Int: URL]
+            do {
+                thumbnails = try await fetchThumbnailURLs(galleryURL: galleryURL, pageNumber: pageNumber)
+            } catch AppError.parseFailed where jumped {
+                // An estimated page may be past the end after a grid change.
+                jumped = false
+                pageNumber = 1
+                continue
+            }
             if let mpvURL = thumbnails.values.first(where: { URLClient.live.checkIfMPVURL($0) }) {
                 let (key, imageKeys) = try await fetchMPVKeys(mpvURL: mpvURL)
                 for index in indices {
@@ -754,37 +771,41 @@ struct GalleryPageDownloader {
                 }
                 break
             }
-            if jumped, let first = indices.first, thumbnails[first] == nil {
-                // The site's thumbnail grid changed; fall back to its actual page boundaries.
+            // A smaller grid can land before the target. Keep advancing from there;
+            // a larger grid can overshoot it, in which case walk the skipped pages.
+            let next = thumbnails.keys.max() ?? 0
+            if jumped, thumbnails[first] == nil, next <= highest || next > first {
                 jumped = false
                 pageNumber = 1
                 continue
             }
-            guard let next = thumbnails.keys.max(), next > highest else { break }
+            guard next > highest else { break }
             highest = next
             for (index, url) in thumbnails where wanted.contains(index) {
                 sources[index] = .normal(url)
             }
             if highest >= last { break }
-            if pageNumber == 0, let first = indices.first, highest > 0, highest < first / 2 {
-                pageNumber = (first - 1) / highest
+            let estimate = (first - 1) / highest
+            if pageNumber == 0, estimate > 1, estimate < limit {
+                pageNumber = estimate
                 jumped = true
             } else {
                 jumped = false
                 pageNumber += 1
             }
         }
-        return sources
     }
 
     private func downloadPass(
         indices: [Int],
         sources: [Int: Source],
-        canRefresh: Bool,
-        quality: CacheImageQuality,
+        item: GalleryCacheItem,
+        directoryError: AppError?,
         store: (DownloadedCachePage) async throws -> Void
     ) async throws -> [Int: (error: Error, retry: Source?)] {
         try await withThrowingTaskGroup(of: Outcome.self) { group in
+            let quality = item.imageQuality
+            let canRefresh = directoryError == nil && item.canRefreshPageLinks
             var failures = [Int: (error: Error, retry: Source?)]()
             var iterator = indices.makeIterator()
             var consecutiveFailures = 0
@@ -795,7 +816,7 @@ struct GalleryPageDownloader {
                 try Task.checkCancellation()
                 while running < concurrency, let index = iterator.next() {
                     guard let source = sources[index] else {
-                        failures[index] = (AppError.notFound, nil)
+                        failures[index] = (directoryError ?? AppError.notFound, nil)
                         continue
                     }
                     if canRefresh, expiredBatch, case .direct = source {
