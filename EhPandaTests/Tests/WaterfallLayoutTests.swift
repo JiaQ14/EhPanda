@@ -242,6 +242,24 @@ final class WaterfallLayoutTests: XCTestCase {
             window.rootViewController = previous
         }
         try await Task.sleep(for: .milliseconds(600))
+        try await correctVisualQuery(in: host)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(navigation.submitted, ["Corrected"])
+        XCTAssertEqual(findSearchController(in: host)?.searchBar.text, "Corrected")
+        navigation.path = [1]
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(findSubview(UINavigationBar.self, in: host.view)?.items?.count, 2)
+        navigation.path = []
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(findSearchController(in: host)?.searchBar.text, "Corrected")
+        navigation.title = "Replacement"
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(findSearchController(in: host)?.searchBar.text, "Replacement")
+        XCTAssertEqual(navigation.submitted, ["Corrected"])
+    }
+
+    @MainActor
+    private func correctVisualQuery(in host: UIViewController) async throws {
         let search = try XCTUnwrap(findSearchController(in: host))
         let field = search.searchBar.searchTextField
         XCTAssertEqual(field.text, "Recognized")
@@ -257,19 +275,65 @@ final class WaterfallLayoutTests: XCTestCase {
         field.insertText("Corrected")
         try await Task.sleep(for: .milliseconds(200))
         field.insertText("\n")
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(navigation.submitted, ["Corrected"])
-        XCTAssertEqual(field.text, "Corrected")
-        navigation.path = [1]
-        try await Task.sleep(for: .milliseconds(650))
-        XCTAssertEqual(findSubview(UINavigationBar.self, in: host.view)?.items?.count, 2)
-        navigation.path = []
-        try await Task.sleep(for: .milliseconds(650))
-        XCTAssertEqual(findSearchController(in: host)?.searchBar.text, "Corrected")
-        navigation.title = "Replacement"
-        try await Task.sleep(for: .milliseconds(350))
-        XCTAssertEqual(findSearchController(in: host)?.searchBar.text, "Replacement")
-        XCTAssertEqual(navigation.submitted, ["Corrected"])
+    }
+
+    @MainActor
+    func testVisualResultsReplaceSearchAndAcceptANewQuery() async throws {
+        let window = try await activeWindow()
+        let previous = window.rootViewController
+        let key = "appIntent.enablesVisualSearch"
+        let previousAccess = UserDefaults.standard.object(forKey: key)
+        defer {
+            window.endEditing(true)
+            window.rootViewController = previous
+            UserDefaults.standard.set(previousAccess, forKey: key)
+        }
+        let reducer = AppReducer()
+        var requests = [String]()
+        let app = Store(initialState: AppReducer.State()) {
+            Reduce<AppReducer.State, AppReducer.Action> { state, action in
+                switch action {
+                case .searchRoot(.fetchDatabaseInfos), .searchRoot(.fetchHistoryGalleries):
+                    return .none
+                case .searchRoot(.search(.fetchGalleries(let query))):
+                    requests.append(query ?? "")
+                    state.searchRootState.searchState.lastKeyword = query ?? ""
+                    return .none
+                default:
+                    return reducer._reduce(into: &state, action: action)
+                }
+            }
+        } withDependencies: {
+            $0.deviceClient = .live
+            $0.hapticsClient = .noop
+        }
+        let store = app.scope(state: \.searchRootState, action: \.searchRoot)
+        let host = UIHostingController(rootView: SearchRootView(
+            store: store, user: .init(), setting: .constant(.init()), blurRadius: 0, tagTranslator: .init()
+        ))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        try await Task.sleep(for: .milliseconds(550))
+        let nav = try XCTUnwrap(findSubview(UINavigationBar.self, in: host.view))
+        store.send(.submitSearch("First"))
+        store.send(.search(.binding(.set(\.results.sort, .pages))))
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(store.searchState.results.sort, .pages)
+        XCTAssertEqual(nav.items?.count, 2)
+        UserDefaults.standard.set(true, forKey: key)
+        let results = VisualSearchResults(ids: [], query: "Recognized", scope: AppIntentPreferences.visualSearchScope)
+        await app.send(.handleIntentRoute(.visual(results))).finish()
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(store.route, .visual(results))
+        XCTAssertEqual(nav.items?.count, 2)
+        XCTAssertEqual(requests, ["First"])
+        try await correctVisualQuery(in: host)
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(store.route, .search)
+        XCTAssertEqual(nav.items?.count, 2)
+        XCTAssertEqual(requests, ["First", "Corrected"])
+        XCTAssertEqual(store.searchState.lastKeyword, "Corrected")
+        XCTAssertEqual(store.searchState.results.sort, .site)
     }
 
     @MainActor

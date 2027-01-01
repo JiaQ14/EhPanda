@@ -100,9 +100,15 @@ struct SearchRootReducer {
                 return state.refreshIfVisible
 
             case .setNavigation(let route):
-                guard state.route != route else { return .none }
+                let previous = state.route
+                guard previous != route else { return .none }
                 state.route = route
-                return route == nil ? .send(.clearSubStates) : .none
+                // A visual intent can replace the current destination without a pop.
+                switch (previous, route) {
+                case (nil, _), (.visual, .visual): return .none
+                case (_, nil), (_, .visual): return .send(.clearSubStates)
+                default: return .none
+                }
 
             case .restore(let saved):
                 guard !saved.query.isEmpty || saved.filter.isActive else { return .none }
@@ -122,6 +128,7 @@ struct SearchRootReducer {
 
             case .clearSubStates:
                 return .merge(
+                    .cancel(id: state.historyState.scope),
                     .concatenate(
                         .merge(
                             .send(.search(.teardown)),

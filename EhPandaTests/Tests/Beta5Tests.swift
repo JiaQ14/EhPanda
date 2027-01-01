@@ -265,6 +265,89 @@ final class Beta5Tests: XCTestCase {
         }
     }
 
+    @MainActor func testSystemVisualResultsReplaceOnlyTheCurrentSearch() async {
+        let key = "appIntent.enablesVisualSearch"
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        for paging in [false, true] {
+            let started = expectation(description: "Text search started")
+            let (pending, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            var initial = AppReducer.State()
+            initial.searchRootState.route = .search
+            initial.searchRootState.keyword = "Draft"
+            initial.searchRootState.historyKeywords = ["Keep"]
+            initial.searchRootState.searchState.lastKeyword = "Text"
+            initial.searchRootState.searchState.route = .detail("123")
+            initial.searchRootState.searchState.filterOverride = sample
+            initial.searchRootState.searchState.committedFilter = sample
+            initial.searchRootState.searchState.results.sort = .pages
+            initial.searchRootState.searchState.results.replace(
+                [book], page: PageNumber(nextGalleryID: "123", isNextButtonEnabled: true)
+            )
+            let store = Store(initialState: initial) { AppReducer() } withDependencies: {
+                $0.deviceClient = .noop
+                $0.gallerySearchClient.fetch = { query, _, cursor in
+                    XCTAssertEqual(query, "Text")
+                    XCTAssertEqual(cursor, paging ? "123" : nil)
+                    started.fulfill()
+                    for await _ in pending { break }
+                    XCTAssertTrue(Task.isCancelled)
+                    return .failure(.parseFailed)
+                }
+            }
+            let request = store.send(.searchRoot(.search(paging ? .fetchMoreGalleries : .fetchGalleries())))
+            await fulfillment(of: [started], timeout: 2)
+            UserDefaults.standard.set(true, forKey: key)
+            let results = VisualSearchResults(ids: [], query: "Recognized", scope: AppIntentPreferences.visualSearchScope)
+            UserDefaults.standard.set(false, forKey: key)
+            let running = store.searchRootState
+            await store.send(.handleIntentRoute(.visual(results))).finish()
+            XCTAssertEqual(store.searchRootState, running)
+            UserDefaults.standard.set(true, forKey: key)
+            await store.send(.handleIntentRoute(.visual(results))).finish()
+            release.finish()
+            await request.finish()
+            XCTAssertEqual(store.searchRootState.route, .visual(results))
+            XCTAssertEqual(store.searchRootState.keyword, "Draft")
+            XCTAssertEqual(store.searchRootState.historyKeywords, ["Keep"])
+            let search = store.searchRootState.searchState
+            XCTAssertNil(search.route)
+            XCTAssertNil(search.filterOverride)
+            XCTAssertEqual(search.results.sort, .site)
+            XCTAssertTrue(search.results.galleries.isEmpty)
+            XCTAssertEqual(search.footerLoadingState, .idle)
+        }
+    }
+
+    @MainActor func testReplacingSearchDestinationsDiscardsOnlyTheirSnapshots() async {
+        let scope = VisualSearchScope(site: .ehentai, allowedSite: nil, isPrivate: false)
+        var results = VisualSearchResults(ids: [], query: "First", scope: scope)
+        let word = QuickSearchWord(name: "Keep", content: "Saved")
+        for route in [SearchRootReducer.Route.quickSearch(), .history] {
+            var initial = SearchRootReducer.State()
+            initial.route = route
+            initial.isRootVisible = true
+            initial.historyGalleries = [book]
+            initial.quickSearchWords = [word]
+            initial.historyState.galleries = [book]
+            initial.quickSearchState.quickSearchWords = [word]
+            let store = Store(initialState: initial) { SearchRootReducer() }
+            await store.send(.setNavigation(.visual(results))).finish()
+            XCTAssertEqual(store.historyGalleries, [book])
+            XCTAssertEqual(store.quickSearchWords, [word])
+            XCTAssertTrue(store.historyState.galleries.isEmpty)
+            XCTAssertTrue(store.quickSearchState.quickSearchWords.isEmpty)
+            let cleared = store.historyState.scope
+            XCTAssertNotEqual(cleared, initial.historyState.scope)
+            XCTAssertNotEqual(store.quickSearchState.cancellationScope, initial.quickSearchState.cancellationScope)
+            results = VisualSearchResults(ids: [], query: results.query + " new", scope: scope)
+            await store.send(.setNavigation(.visual(results))).finish()
+            XCTAssertEqual(store.route, .visual(results))
+            XCTAssertEqual(store.historyState.scope, cleared)
+        }
+    }
+
     @MainActor func testSameWindowReplacementCancelsOnlySupersededSearch() async {
         let started = expectation(description: "Initial search started")
         let (pending, release) = AsyncStream<Void>.makeStream()

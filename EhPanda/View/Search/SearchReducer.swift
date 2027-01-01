@@ -210,7 +210,10 @@ struct SearchReducer {
                 return .none
 
             case .teardown:
-                return .merge(CancelID.allCases.map(Effect.cancel(id:)))
+                return .merge(
+                    .merge(CancelID.allCases.map(Effect.cancel(id:))),
+                    .cancel(id: state.quickSearchState.cancellationScope)
+                )
 
             case .loadPreset(let preset):
                 state.filterOverride = preset.filter

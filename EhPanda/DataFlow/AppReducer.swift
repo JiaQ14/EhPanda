@@ -182,8 +182,7 @@ struct AppReducer {
                     case .visual(let results):
                         guard results.scope.isCurrent else { return .none }
                         state.navigateToSection(.search, usesNativeTabs: deviceClient.isPad())
-                        state.searchRootState.route = .visual(results)
-                        return .none
+                        return .send(.searchRoot(.setNavigation(.visual(results))))
 
                     case .gallery(let gid, let readingProgress):
                         return .send(.appRoute(.openGallery(gid, readingProgress)))
