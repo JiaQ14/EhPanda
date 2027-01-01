@@ -54,6 +54,13 @@
 - 验证：`testVerifiedVisualPreviewOrderIsIndependentOfOCR` 对照干扰文字、别名、距离冲突及同分；另有空封面集、半页截取、空白图及缓存失效覆盖。iPhone 27（01:24:57）、26.5（01:26:54）Release AppIntentsTests 各 60 通过、0 失败、1 Vision 跳过。未用真实相机、图库或站点。
 - 代码核对：`VisualResultsView` 构建字典前，`DatabaseClient.galleries(withIDs:in:)` 已按 gid 去重，`Gallery.id` 即 gid；未找到重复数据库行触发此处崩溃的路径，不再另加去重。
 
+## 08 · 近期缓存内页补位与按需解码，01:45
+
+- 复现：5f36c432，01:36:10 的临时 SQLite 测试。先取最近 20 条再验证 URL，进度附近都是本地链接和重复封面时，明明还有有效内页却只得到封面。另一组 JSON 含一个 null 和一个数字，整本字典解码失败，两条有效链接也消失。两项共 3 条断言失败。问题仅指查找 Kingfisher 缓存用的候选地址，不代表对应文件一定存在。
+- 修复：保留原有 JSON 布局。按当前页、等距低页码优先的顺序逐项解码，只计入有主机名、HTTP(S)、与封面及前项不重复的 20 个内页地址。半径 24 内不足时只排序其余实际存在的正页码，不按异常页号扫描巨大范围。损坏单项可跳过，整个 JSON 无法解析时仍可使用封面。仍取最近 12 条历史，封面优先、逐书轮转、不创建状态记录；缓存文件核验的 48 张和 450 ms 上限不变。
+- 测量：`PerfDatabaseTests/testVisualPageHistoryCost` 临时 SQLite，12 本各 1,000 个连续地址，逐轮重置上下文，断言 240 项顺序。iOS 27 Release 预热后五轮旧 9.935 / 9.773 / 9.825 / 9.870 / 9.766 ms，新 1.787 / 1.772 / 1.864 / 1.752 / 1.747 ms。中位数 9.825 → 1.772 ms（约 5.5×）；26.5 新版 1.754 ms。只含数据库读取及候选提取，不含图片解码、Vision 或网络。固定数据的连续页由解析 12,000 个 URL 降至 240 个，JSON 解码器仍扫描数据结构；稀疏、重复或大量损坏的地址可能多做最多 49 次附近探测并回退到排序。
+- 验证：临时数据库用自身实体描述，避免和宿主模型的同名实体混淆。六项 `PerfDatabaseTests/testVisualPageHistory*` 覆盖候选补位、局部损坏、Int 边界、12 种稀疏度与完整排序对照、顺序和只读限制。连同 AppIntentsTests 在 iPhone 27（01:42:06）及 26.5（01:44:07）各 66 通过、0 失败、1 Vision 跳过。未访问真实数据库或读取历史图片。
+
 ## 本机复查
 
 使用同一份模拟器构建缓存，串行执行；替换测试选择器可复用。iPad mini 27 专用模拟器 `AD6558D7-8434-4455-B574-9F04863B279C`，iPhone 26.5 `45BDADF1-17C5-4F1F-A0EA-0F6935054E38`，iPad mini 26.5 `FF9C2A58-0CF6-496B-AC51-C1C3F1594EC0`。
@@ -64,6 +71,6 @@ xcodebuild -project EhPanda.xcodeproj -scheme EhPanda -configuration Release -de
 
 ## 待核对
 
-1. 视觉搜索：`DatabaseClient.recentVisualPages(in:)` 在选取每本最近 20 页前全量排序，且本地链接、无效地址和重复项会占用名额。用 PerfDatabaseTests 临时库验证有效候选遗漏及大页数成本，保持按进度距离、页序和书籍轮转规则；复核结果页更新时详情选择和封面状态，之后转入其他模块。
+1. 视觉结果与搜索导航：复核 `VisualResultsView.task(id: results)` 从详情返回、同窗口新结果替换时的查询词、选中项和封面状态。留意 `SearchRootReducer` 关闭导航时的并发清理与立即提交、搜索历史更新；未复现的不盲改。
 2. 回看近期修复：搜索和导航、阅读器生命周期、下载队列、书库刷新和 iPad 紧凑布局。以可复现问题为准。
 3. 最终多模块回归、差异审查和明确仍需真机验证的范围。

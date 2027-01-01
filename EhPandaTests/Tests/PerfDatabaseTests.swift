@@ -38,12 +38,33 @@ final class PerfDatabaseTests: XCTestCase {
     }
 
     #if !PERF_BASELINE
+    // Use the fixture's entity descriptions, not the app host's managed object model.
+    @MainActor private func visualHistory(
+        _ id: String, in context: NSManagedObjectContext, opened: Date?, cover: URL? = nil
+    ) throws {
+        let entity = try XCTUnwrap(NSEntityDescription.entity(forEntityName: "GalleryMO", in: context))
+        let gallery = GalleryMO(entity: entity, insertInto: context)
+        gallery.gid = id
+        gallery.lastOpenDate = opened
+        gallery.coverURL = cover
+    }
+
+    @MainActor private func visualState(
+        _ id: String, in context: NSManagedObjectContext, progress: Int, data: Data?
+    ) throws {
+        let entity = try XCTUnwrap(NSEntityDescription.entity(forEntityName: "GalleryStateMO", in: context))
+        let state = GalleryStateMO(entity: entity, insertInto: context)
+        state.gid = id
+        state.readingProgress = Int64(progress)
+        state.imageURLs = data
+    }
+
     @MainActor func testVisualPageHistoryIsReadOnlyAndBounded() throws {
         try withDatabase { context, _ in
             for number in 1...14 {
                 let id = String(number)
                 let date = number == 14 ? nil : Date(timeIntervalSince1970: Double(number))
-                gallery(id, pages: 60, opened: date).toManagedObject(in: context)
+                try visualHistory(id, in: context, opened: date, cover: URL(fileURLWithPath: "/fixture/60.jpg"))
                 guard number != 11 else { continue }
                 var urls = [Int: URL]()
                 for index in 1...60 {
@@ -51,7 +72,7 @@ final class PerfDatabaseTests: XCTestCase {
                 }
                 urls[30] = URL(fileURLWithPath: "/fixture/30")
                 urls[0] = URL(string: "https://example.org/invalid")
-                GalleryState(gid: id, readingProgress: 31, imageURLs: urls).toManagedObject(in: context)
+                try visualState(id, in: context, progress: 31, data: urls.toData())
             }
             try context.save()
             let pages = try DatabaseClient.recentVisualPages(in: context)
@@ -61,6 +82,121 @@ final class PerfDatabaseTests: XCTestCase {
             XCTAssertTrue(pages.allSatisfy { $0.url.scheme == "https" && $0.url.lastPathComponent != "invalid" })
             XCTAssertLessThanOrEqual(pages.count, 12 * 20)
             XCTAssertFalse(context.hasChanges)
+        }
+    }
+
+    @MainActor func testVisualPageHistoryBackfillsInvalidAndDuplicateURLs() throws {
+        try withDatabase { context, _ in
+            let cover = try XCTUnwrap(URL(string: "https://example.org/cover"))
+            try visualHistory("1", in: context, opened: .now, cover: cover)
+            var urls = [Int: URL]()
+            for page in 1...80 { urls[page] = URL(string: "https://example.org/\(page)") }
+            for page in 21...59 { urls[page] = page.isMultiple(of: 2) ? cover : URL(fileURLWithPath: "/fixture") }
+            urls[60] = urls[20]
+            urls[19] = URL(string: "ftp://example.org/19")
+            urls[61] = URL(string: "https:///61")
+            urls[18] = URL(string: "http://example.org/18")
+            try visualState("1", in: context, progress: 40, data: urls.toData())
+            try context.save()
+            context.reset()
+            let pages = try DatabaseClient.recentVisualPages(in: context)
+            let expected = ["cover", "20", "18", "62", "17", "63", "16", "64", "15", "65", "14",
+                            "66", "13", "67", "12", "68", "11", "69", "10", "70", "9"]
+            XCTAssertEqual(pages.map(\.url.lastPathComponent), expected)
+            XCTAssertEqual(Set(pages.map(\.url)).count, 21)
+            XCTAssertFalse(context.hasChanges)
+        }
+    }
+
+    @MainActor func testVisualPageHistoryMalformedEntryDoesNotEraseNearbyPages() throws {
+        try withDatabase { context, _ in
+            try visualHistory("1", in: context, opened: .now)
+            let damaged = #"{"1":"https://example.org/1","2":null,"3":42,"4":"https://example.org/4"}"#
+            try visualState("1", in: context, progress: 3, data: Data(damaged.utf8))
+            try context.save()
+            let pages = try DatabaseClient.recentVisualPages(in: context)
+            XCTAssertEqual(pages.map(\.url.lastPathComponent), ["4", "1"])
+        }
+    }
+
+    @MainActor func testVisualPageHistorySparseKeysAndProgressExtremes() throws {
+        try withDatabase { context, _ in
+            let indices = [Int.min, 0, 1, 2, 25, 26, 99_000, Int.max - 24, Int.max]
+            var urls = [Int: URL]()
+            for page in indices { urls[page] = URL(string: "https://example.org/\(page)") }
+            let cover = try XCTUnwrap(URL(string: "https://example.org/cover"))
+            for id in 1...4 {
+                try visualHistory(String(id), in: context, opened: Date(timeIntervalSince1970: Double(id)),
+                                  cover: id >= 3 ? cover : nil)
+            }
+            try visualState("1", in: context, progress: Int.min, data: urls.toData())
+            try visualState("2", in: context, progress: Int.max, data: urls.toData())
+            try visualState("3", in: context, progress: 1, data: Data("broken".utf8))
+            try context.save()
+            let pages = try DatabaseClient.recentVisualPages(in: context)
+            let expected = indices.filter { $0 > 0 }.map(String.init)
+            XCTAssertEqual(pages.filter { $0.gid == "1" }.map(\.url.lastPathComponent), expected)
+            XCTAssertEqual(pages.filter { $0.gid == "2" }.map(\.url.lastPathComponent), Array(expected.reversed()))
+            XCTAssertEqual(pages.prefix(6).map(\.gid), ["4", "3", "2", "1", "2", "1"])
+            XCTAssertEqual(pages.prefix(2).map(\.url), [cover, cover])
+        }
+    }
+
+    @MainActor func testVisualPageHistoryMatchesReferenceOrderAcrossGaps() throws {
+        try withDatabase { context, _ in
+            let cover = try XCTUnwrap(URL(string: "https://example.org/cover"))
+            var expected = [String: [URL]]()
+            for step in 1...12 {
+                let id = String(step)
+                let progress = step * 31
+                try visualHistory(id, in: context, opened: Date(timeIntervalSince1970: Double(step)), cover: cover)
+                var urls = [Int: URL]()
+                for page in stride(from: 1, through: 420, by: step) {
+                    urls[page] = page.isMultiple(of: 7) ? cover : URL(string: "https://example.org/\(page % 83)")
+                }
+                try visualState(id, in: context, progress: progress, data: urls.toData())
+                let ordered = urls.keys.sorted {
+                    (abs($0 - progress), $0) < (abs($1 - progress), $1)
+                }
+                var seen = Set([cover])
+                let distinct = ordered.compactMap { urls[$0] }.filter { seen.insert($0).inserted }
+                expected[id] = [cover] + distinct.prefix(20)
+            }
+            try context.save()
+            context.reset()
+            let pages = try DatabaseClient.recentVisualPages(in: context)
+            for (id, urls) in expected {
+                XCTAssertEqual(pages.filter { $0.gid == id }.map(\.url), urls, "Key stride: \(id)")
+            }
+        }
+    }
+
+    @MainActor func testVisualPageHistoryCost() throws {
+        try withDatabase { context, _ in
+            var urls = [Int: URL]()
+            for page in 1...1_000 { urls[page] = URL(string: "https://example.org/page/\(page)") }
+            for id in 1...12 {
+                try visualHistory(String(id), in: context, opened: Date(timeIntervalSince1970: Double(id)),
+                                  cover: URL(fileURLWithPath: "/fixture/1000.jpg"))
+                try visualState(String(id), in: context, progress: id * 59, data: urls.toData())
+            }
+            try context.save()
+            var samples = [Double]()
+            for _ in 0..<6 {
+                context.reset()
+                let start = CFAbsoluteTimeGetCurrent()
+                let pages = try DatabaseClient.recentVisualPages(in: context)
+                samples.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
+                XCTAssertEqual(pages.count, 240)
+                XCTAssertEqual(pages.prefix(12).map(\.gid), (1...12).reversed().map(String.init))
+                for id in 1...12 {
+                    let order = [0] + (1...9).flatMap { [-$0, $0] } + [-10]
+                    XCTAssertEqual(pages.filter { $0.gid == String(id) }.map(\.url.lastPathComponent),
+                                   order.map { String(id * 59 + $0) })
+                }
+                XCTAssertFalse(context.hasChanges)
+            }
+            print("VisualPages 12 x 1000 ms (warmup first):", samples)
         }
     }
 

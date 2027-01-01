@@ -316,8 +316,63 @@ extension DatabaseClient {
     struct VisualPage: Sendable {
         let gid: String
         let url: URL
+
+        fileprivate static func accepts(_ url: URL) -> Bool {
+            (url.scheme == "https" || url.scheme == "http") && url.host?.isEmpty == false
+        }
+    }
+}
+
+// imageURLs is a JSON object keyed by page number. Only materialize the
+// nearest useful URLs, without failing the whole book for one damaged entry.
+private struct NearbyPageURLs: DecodableWithConfiguration {
+    typealias DecodingConfiguration = (progress: Int, cover: URL?)
+    private struct Key: CodingKey {
+        let stringValue: String
+        var intValue: Int? { Int(stringValue) }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init(intValue: Int) { stringValue = String(intValue) }
     }
 
+    let urls: [URL]
+
+    init(from decoder: Decoder, configuration: DecodingConfiguration) throws {
+        let pages = try decoder.container(keyedBy: Key.self)
+        let progress = max(1, configuration.progress)
+        var seen = Set<URL>()
+        if let cover = configuration.cover { seen.insert(cover) }
+        var selected = [URL]()
+        func include(_ page: Int) {
+            guard let url = try? pages.decodeIfPresent(URL.self, forKey: Key(intValue: page)),
+                  DatabaseClient.VisualPage.accepts(url), seen.insert(url).inserted else { return }
+            selected.append(url)
+        }
+
+        // Dense books need only 20 lookups. Never walk a large gap in a
+        // sparse or stale map; sort just the remaining known keys instead.
+        let limit = 20
+        let radius = 24
+        include(progress)
+        for offset in 1...radius {
+            if progress > offset { include(progress - offset) }
+            if selected.count == limit { break }
+            if progress <= Int.max - offset { include(progress + offset) }
+            if selected.count == limit { break }
+        }
+        if selected.count < limit {
+            let rest = pages.allKeys.compactMap(\.intValue).filter {
+                $0 > 0 && abs($0 - progress) > radius
+            }.sorted { (abs($0 - progress), $0) < (abs($1 - progress), $1) }
+            for page in rest {
+                include(page)
+                if selected.count == limit { break }
+            }
+        }
+        urls = selected
+    }
+}
+
+extension DatabaseClient {
     func recentVisualPages() async -> [VisualPage] {
         let context = PersistenceController.shared.container.newBackgroundContext()
         return await context.perform {
@@ -334,21 +389,20 @@ extension DatabaseClient {
         request.returnsObjectsAsFaults = false
         let states = Dictionary(try context.fetch(request).map { ($0.gid, $0) },
                                 uniquingKeysWith: { first, _ in first })
+        let decoder = JSONDecoder()
         var seen = Set<String>()
         let groups: [[VisualPage]] = recent.compactMap { gallery in
             guard seen.insert(gallery.id).inserted else { return nil }
-            let state = states[gallery.id]
-            let progress = max(1, Int(state?.readingProgress ?? 1))
-            let pages: [Int: URL] = state?.imageURLs?.toObject() ?? [:]
-            let nearest = pages.keys.filter { $0 > 0 }.sorted {
-                (abs($0 - progress), $0) < (abs($1 - progress), $1)
+            let cover = gallery.coverURL.flatMap { VisualPage.accepts($0) ? $0 : nil }
+            var urls = [URL]()
+            if let cover { urls.append(cover) }
+            if let state = states[gallery.id], let data = state.imageURLs,
+               let nearest = try? decoder.decode(
+                   NearbyPageURLs.self, from: data, configuration: (Int(state.readingProgress), cover)
+               ) {
+                urls.append(contentsOf: nearest.urls)
             }
-            var urls = Set<URL>()
-            return ([gallery.coverURL] + nearest.prefix(20).compactMap { pages[$0] }).compactMap { url in
-                guard let url, url.scheme == "https" || url.scheme == "http",
-                      url.host != nil, urls.insert(url).inserted else { return nil }
-                return VisualPage(gid: gallery.id, url: url)
-            }
+            return urls.map { VisualPage(gid: gallery.id, url: $0) }
         }
         // Give each title a chance before spending the decode budget on older pages.
         return (0..<(groups.map(\.count).max() ?? 0)).flatMap { index in
