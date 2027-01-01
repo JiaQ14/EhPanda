@@ -101,9 +101,10 @@ struct ReadingReducer {
 
         var previewURLs = [Int: URL]()
 
-        var thumbnailURLs = [Int: URL]()
+        // Only the reducer uses these lookups. Views observe the resolved image and original URLs.
+        @ObservationStateIgnored var thumbnailURLs = [Int: URL]()
+        @ObservationStateIgnored var networkImageURLs = [Int: URL]()
         var imageURLs = [Int: URL]()
-        var networkImageURLs = [Int: URL]()
         var originalImageURLs = [Int: URL]()
 
         var mpvKey: String?
@@ -126,23 +127,21 @@ struct ReadingReducer {
         var showsSliderPreview = false
 
         // Update
-        func update<T>(stored: inout [Int: T], new: [Int: T], replaceExisting: Bool = true) {
-            guard !new.isEmpty else { return }
-            stored = stored.merging(new, uniquingKeysWith: { stored, new in replaceExisting ? new : stored })
-        }
         mutating func updatePreviewURLs(_ previewURLs: [Int: URL]) {
-            update(stored: &self.previewURLs, new: previewURLs)
+            self.previewURLs.merge(previewURLs) { _, new in new }
         }
         mutating func updateThumbnailURLs(_ thumbnailURLs: [Int: URL]) {
-            update(stored: &self.thumbnailURLs, new: thumbnailURLs)
+            self.thumbnailURLs.merge(thumbnailURLs) { _, new in new }
         }
         mutating func updateImageURLs(_ imageURLs: [Int: URL], _ originalImageURLs: [Int: URL]) {
-            let networkImageURLs = imageURLs.filter { !$0.value.isFileURL }
-            update(stored: &self.networkImageURLs, new: networkImageURLs)
-            self.imageURLs.merge(networkImageURLs) { stored, new in
+            let remote = imageURLs.filter { !$0.value.isFileURL }
+            networkImageURLs.merge(remote) { _, new in new }
+            self.imageURLs.merge(remote) { stored, new in
                 stored.isFileURL ? stored : new
             }
-            update(stored: &self.originalImageURLs, new: originalImageURLs)
+            if !originalImageURLs.isEmpty {
+                self.originalImageURLs.merge(originalImageURLs) { _, new in new }
+            }
         }
         mutating func markImageURLFailed(_ error: AppError, index: Int) {
             if imageURLs[index]?.isFileURL == true {
@@ -214,24 +213,24 @@ struct ReadingReducer {
         case cachedImageURLsUpdated(GalleryCacheImageSnapshot)
 
         case fetchPreviewURLs(Int)
-        case fetchPreviewURLsDone(Int, Result<[Int: URL], AppError>)
+        case fetchPreviewURLsDone(Int, Result<[Int: URL], AppError>, revision: UUID)
 
         case fetchImageURLs(Int)
         case refetchImageURLs(Int)
         case prefetchImages(Int, Int)
 
         case fetchThumbnailURLs(Int)
-        case fetchThumbnailURLsDone(Int, Result<[Int: URL], AppError>)
+        case fetchThumbnailURLsDone(Int, Result<[Int: URL], AppError>, revision: UUID)
         case fetchNormalImageURLs(Int, [Int: URL])
         case resolvedPage(GalleryPageDownloader.ResolvedPage, revision: UUID)
         case fetchNormalImageURLsDone(Int, pages: [Int: URL], error: AppError?, revision: UUID)
         case refetchNormalImageURLs(Int)
-        case refetchNormalImageURLsDone(Int, Result<([Int: URL], HTTPURLResponse?), AppError>)
+        case refetchNormalImageURLsDone(Int, Result<([Int: URL], HTTPURLResponse?), AppError>, revision: UUID)
 
         case fetchMPVKeys(Int, URL)
-        case fetchMPVKeysDone(Int, Result<(String, [Int: String]), AppError>)
+        case fetchMPVKeysDone(Int, Result<(String, [Int: String]), AppError>, revision: UUID)
         case fetchMPVImageURL(Int, Bool)
-        case fetchMPVImageURLDone(Int, Result<(URL, URL?, String), AppError>)
+        case fetchMPVImageURLDone(Int, Result<(URL, URL?, String), AppError>, revision: UUID)
     }
 
     @Dependency(\.appDelegateClient) private var appDelegateClient
@@ -353,8 +352,8 @@ struct ReadingReducer {
                     .cancel(id: cancelID(.refetchNormalImageURLs, state: state)),
                     .cancel(id: cancelID(.fetchMPVKeys, state: state)),
                     .cancel(id: cancelID(.fetchMPVImageURL, state: state)),
-                    .run { [state] _ in
-                        await databaseClient.removeImageURLs(gid: state.gallery.id)
+                    .run { [gid = state.gallery.id] _ in
+                        await databaseClient.removeImageURLs(gid: gid)
                     }
                 )
 
@@ -422,19 +421,19 @@ struct ReadingReducer {
                 }
 
             case .syncPreviewURLs(let previewURLs):
-                return .run { [state] _ in
-                    await databaseClient.updatePreviewURLs(gid: state.gallery.id, previewURLs: previewURLs)
+                return .run { [gid = state.gallery.id] _ in
+                    await databaseClient.updatePreviewURLs(gid: gid, previewURLs: previewURLs)
                 }
 
             case .syncThumbnailURLs(let thumbnailURLs):
-                return .run { [state] _ in
-                    await databaseClient.updateThumbnailURLs(gid: state.gallery.id, thumbnailURLs: thumbnailURLs)
+                return .run { [gid = state.gallery.id] _ in
+                    await databaseClient.updateThumbnailURLs(gid: gid, thumbnailURLs: thumbnailURLs)
                 }
 
             case .syncImageURLs(let imageURLs, let originalImageURLs):
-                return .run { [state] _ in
+                return .run { [gid = state.gallery.id] _ in
                     await databaseClient.updateImageURLs(
-                        gid: state.gallery.id,
+                        gid: gid,
                         imageURLs: imageURLs,
                         originalImageURLs: originalImageURLs
                     )
@@ -491,22 +490,28 @@ struct ReadingReducer {
                 let oldURLs = state.imageURLs
                 state.cacheDirectoryIdentifier = snapshot.directoryIdentifier
                 state.cachePageIdentifiers = snapshot.pageIdentifiers
-                let previousLocalIndices = Set(
-                    state.imageURLs.compactMap { $0.value.isFileURL ? $0.key : nil }
-                )
-                let removedLocalIndices = previousLocalIndices.subtracting(snapshot.urls.keys)
-                state.imageURLs = state.networkImageURLs
-                state.imageURLs.merge(snapshot.urls, uniquingKeysWith: { _, local in local })
+                // Keep mutations local: observable collection writes retain the old value per write.
+                var urls = state.networkImageURLs
+                if urls.isEmpty {
+                    urls = snapshot.urls
+                } else {
+                    urls.merge(snapshot.urls) { _, local in local }
+                }
+                var loaded = state.webImageLoadSuccessIndices
+                var loading = state.imageURLLoadingStates
                 for (index, url) in snapshot.urls {
                     if oldURLs[index] != url || oldVersions[index] != snapshot.pageIdentifiers[index] {
-                        state.webImageLoadSuccessIndices.remove(index)
+                        loaded.remove(index)
                     }
-                    state.imageURLLoadingStates[index] = .idle
+                    if loading[index] != .idle { loading[index] = .idle }
                 }
-                removedLocalIndices.forEach {
-                    state.imageURLLoadingStates[$0] = .idle
-                    state.webImageLoadSuccessIndices.remove($0)
+                for (index, url) in oldURLs where url.isFileURL && snapshot.urls[index] == nil {
+                    loading[index] = .idle
+                    loaded.remove(index)
                 }
+                state.imageURLs = urls
+                state.imageURLLoadingStates = loading
+                state.webImageLoadSuccessIndices = loaded
                 return .none
 
             case .fetchPreviewURLs(let index):
@@ -518,13 +523,14 @@ struct ReadingReducer {
                 else { return .none }
                 state.previewLoadingStates[index] = .loading
                 let pageNum = state.previewConfig.pageNumber(index: index)
-                return .run { send in
+                return .run { [revision = state.forceRefreshID] send in
                     let response = await GalleryPreviewURLsRequest(galleryURL: galleryURL, pageNum: pageNum).response()
-                    await send(.fetchPreviewURLsDone(index, response))
+                    await send(.fetchPreviewURLsDone(index, response, revision: revision))
                 }
                 .cancellable(id: cancelID(.fetchPreviewURLs, state: state))
 
-            case .fetchPreviewURLsDone(let index, let result):
+            case .fetchPreviewURLsDone(let index, let result, let revision):
+                guard revision == state.forceRefreshID else { return .none }
                 switch result {
                 case .success(let previewURLs):
                     guard !previewURLs.isEmpty else {
@@ -595,13 +601,14 @@ struct ReadingReducer {
                     state.imageURLLoadingStates[page] = .loading
                 }
                 let pageNum = state.previewConfig.pageNumber(index: index)
-                return .run { send in
+                return .run { [revision = state.forceRefreshID] send in
                     let response = await ThumbnailURLsRequest(galleryURL: galleryURL, pageNum: pageNum).response()
-                    await send(.fetchThumbnailURLsDone(index, response))
+                    await send(.fetchThumbnailURLsDone(index, response, revision: revision))
                 }
                 .cancellable(id: cancelID(.fetchThumbnailURLs, state: state))
 
-            case .fetchThumbnailURLsDone(let index, let result):
+            case .fetchThumbnailURLsDone(let index, let result, let revision):
+                guard revision == state.forceRefreshID else { return .none }
                 switch result {
                 case .success(let thumbnailURLs):
                     guard !thumbnailURLs.isEmpty else {
@@ -661,7 +668,7 @@ struct ReadingReducer {
                 state.finishImageBatch(index, error: error ?? .notFound)
                 let current = pages.filter { state.networkImageURLs[$0.key] == $0.value }
                 guard !current.isEmpty else { return .none }
-                let originals = state.originalImageURLs.filter { current[$0.key] != nil }
+                let originals = current.keys.reduce(into: [Int: URL]()) { $0[$1] = state.originalImageURLs[$1] }
                 return .send(.syncImageURLs(current, originals))
 
             case .refetchNormalImageURLs(let index):
@@ -671,7 +678,7 @@ struct ReadingReducer {
                 else { return .none }
                 state.imageURLLoadingStates[index] = .loading
                 let pageNum = state.previewConfig.pageNumber(index: index)
-                return .run { [thumbnailURL = state.thumbnailURLs[index]] send in
+                return .run { [thumbnailURL = state.thumbnailURLs[index], revision = state.forceRefreshID] send in
                     let response = await GalleryNormalImageURLRefetchRequest(
                         index: index,
                         pageNum: pageNum,
@@ -680,11 +687,12 @@ struct ReadingReducer {
                         storedImageURL: imageURL
                     )
                     .response()
-                    await send(.refetchNormalImageURLsDone(index, response))
+                    await send(.refetchNormalImageURLsDone(index, response, revision: revision))
                 }
                 .cancellable(id: cancelID(.refetchNormalImageURLs, state: state))
 
-            case .refetchNormalImageURLsDone(let index, let result):
+            case .refetchNormalImageURLsDone(let index, let result, let revision):
+                guard revision == state.forceRefreshID else { return .none }
                 switch result {
                 case .success(let (imageURLs, response)):
                     var effects = [Effect<Action>]()
@@ -705,13 +713,14 @@ struct ReadingReducer {
                 return .none
 
             case .fetchMPVKeys(let index, let mpvURL):
-                return .run { send in
+                return .run { [revision = state.forceRefreshID] send in
                     let response = await MPVKeysRequest(mpvURL: mpvURL).response()
-                    await send(.fetchMPVKeysDone(index, response))
+                    await send(.fetchMPVKeysDone(index, response, revision: revision))
                 }
                 .cancellable(id: cancelID(.fetchMPVKeys, state: state))
 
-            case .fetchMPVKeysDone(let index, let result):
+            case .fetchMPVKeysDone(let index, let result, let revision):
+                guard revision == state.forceRefreshID else { return .none }
                 let batchRange = state.previewConfig.batchRange(index: index)
                 switch result {
                 case .success(let (mpvKey, mpvImageKeys)):
@@ -742,7 +751,7 @@ struct ReadingReducer {
                 else { return .none }
                 state.imageURLLoadingStates[index] = .loading
                 let skipServerIdentifier = isRefresh ? state.mpvSkipServerIdentifiers[index] : nil
-                return .run { send in
+                return .run { [revision = state.forceRefreshID] send in
                     let response = await GalleryMPVImageURLRequest(
                         gid: gidInteger,
                         index: index,
@@ -751,11 +760,12 @@ struct ReadingReducer {
                         skipServerIdentifier: skipServerIdentifier
                     )
                     .response()
-                    await send(.fetchMPVImageURLDone(index, response))
+                    await send(.fetchMPVImageURLDone(index, response, revision: revision))
                 }
                 .cancellable(id: cancelID(.fetchMPVImageURL, state: state))
 
-            case .fetchMPVImageURLDone(let index, let result):
+            case .fetchMPVImageURLDone(let index, let result, let revision):
+                guard revision == state.forceRefreshID else { return .none }
                 switch result {
                 case .success(let (imageURL, originalImageURL, skipServerIdentifier)):
                     let imageURLs: [Int: URL] = [index: imageURL]

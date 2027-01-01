@@ -2783,6 +2783,144 @@ final class ReadingImageLoadRequestGateTests: XCTestCase {
 
 final class ReadingReloadStateTests: XCTestCase {
     @MainActor
+    func testReloadDiscardsPreviousURLAndKeyResponses() {
+        let reducer = ReadingReducer()
+        let url = URL(string: "https://gallery.invalid/stale")!
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 2
+        let old = state.forceRefreshID
+        state.resetRemoteImageLoadingState()
+        state.previewLoadingStates[1] = .loading
+        state.imageURLLoadingStates = [1: .loading, 2: .loading]
+        state.pendingImageIndices = [1, 2]
+        let responses: [(String, ReadingReducer.Action)] = [
+            ("preview", .fetchPreviewURLsDone(1, .success([1: url]), revision: old)),
+            ("thumbnail", .fetchThumbnailURLsDone(1, .failure(.networkingFailed), revision: old)),
+            ("retry", .refetchNormalImageURLsDone(1, .success(([1: url], nil)), revision: old)),
+            ("keys", .fetchMPVKeysDone(1, .success(("key", [1: "x", 2: "y"])), revision: old)),
+            ("image", .fetchMPVImageURLDone(2, .success((url, url, "skip")), revision: old))
+        ]
+        for (name, action) in responses {
+            var current = state
+            _ = reducer._reduce(into: &current, action: action)
+            XCTAssertTrue(current == state, name)
+        }
+        let revision = state.forceRefreshID
+        _ = reducer._reduce(into: &state, action: .fetchPreviewURLsDone(1, .success([1: url]), revision: revision))
+        XCTAssertEqual(state.previewURLs[1], url)
+        _ = reducer._reduce(into: &state, action: .fetchThumbnailURLsDone(1, .failure(.notFound), revision: revision))
+        XCTAssertEqual(state.imageURLLoadingStates[1], .failed(.notFound))
+        _ = reducer._reduce(into: &state, action: .refetchNormalImageURLsDone(
+            1, .success(([1: url], nil)), revision: revision
+        ))
+        XCTAssertEqual(state.imageURLs[1], url)
+        _ = reducer._reduce(into: &state, action: .fetchMPVImageURLDone(
+            2, .success((url, url, "skip")), revision: revision
+        ))
+        XCTAssertEqual(state.imageURLs[2], url)
+        XCTAssertEqual(state.mpvSkipServerIdentifiers[2], "skip")
+    }
+
+    @MainActor
+    func testBatchSavesOriginalsOnlyForCurrentImageURLs() async {
+        let reducer = ReadingReducer()
+        let image = URL(string: "https://gallery.invalid/current")!
+        let old = URL(string: "https://gallery.invalid/expired")!
+        let original = URL(string: "https://gallery.invalid/original")!
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = 4
+        state.networkImageURLs = [1: image, 2: image, 3: image, 4: image]
+        state.originalImageURLs = [1: original, 3: original, 4: original]
+        let store = TestStore(initialState: state) {
+            Reduce<ReadingReducer.State, ReadingReducer.Action> { state, action in
+                if case .syncImageURLs = action { return .none }
+                return reducer._reduce(into: &state, action: action)
+            }
+        }
+        await store.send(.fetchNormalImageURLsDone(
+            1, pages: [1: image, 2: image, 3: old], error: nil, revision: state.forceRefreshID
+        ))
+        await store.receive({ action in
+            guard case .syncImageURLs(let images, let originals) = action else { return false }
+            return images == [1: image, 2: image] && originals == [1: original]
+        })
+    }
+
+    @MainActor
+    func testLocalSnapshotsPreserveUnchangedSuccessAndRemoteFallback() {
+        let reducer = ReadingReducer()
+        let file = URL(fileURLWithPath: "/tmp/reader-local.jpg")
+        let remote = URL(string: "https://gallery.invalid/remote")!
+        let count = 1000
+        let directory = UUID()
+        var state = ReadingReducer.State()
+        state.gallery.pageCount = count + 1
+        state.networkImageURLs = [1: remote, count + 1: remote]
+        state.imageURLs = state.networkImageURLs
+        state.imageURLLoadingStates = [count + 1: .loading]
+        var urls = Dictionary(uniqueKeysWithValues: (1...count).map { ($0, file) })
+        var ids = Dictionary(uniqueKeysWithValues: (1...count).map { ($0, UUID()) })
+        var durations = [Double]()
+        for page in 1...6 {
+            ids[page] = UUID()
+            let snapshot = GalleryCacheImageSnapshot(directoryIdentifier: directory, pageIdentifiers: ids, urls: urls)
+            let start = CFAbsoluteTimeGetCurrent()
+            _ = reducer._reduce(into: &state, action: .cachedImageURLsUpdated(snapshot))
+            if page > 1 { durations.append((CFAbsoluteTimeGetCurrent() - start) * 1000) }
+            XCTAssertFalse(state.webImageLoadSuccessIndices.contains(page))
+            state.webImageLoadSuccessIndices = Set(1...count)
+        }
+        print("ReaderURLs localPages=\(count) replaceOneMedianMS=\(durations.sorted()[2])")
+        urls[1] = nil
+        ids[1] = nil
+        let next = GalleryCacheImageSnapshot(directoryIdentifier: directory, pageIdentifiers: ids, urls: urls)
+        _ = reducer._reduce(into: &state, action: .cachedImageURLsUpdated(next))
+        XCTAssertEqual(state.webImageLoadSuccessIndices, Set(2...count))
+        XCTAssertEqual(state.imageURLs[1], remote)
+        XCTAssertEqual(state.imageURLs[2], file)
+        XCTAssertEqual(state.imageURLLoadingStates[1], .idle)
+        XCTAssertEqual(state.imageURLLoadingStates[count], .idle)
+        XCTAssertEqual(state.imageURLLoadingStates[count + 1], .loading)
+        _ = reducer._reduce(into: &state, action: .cachedImageURLsUpdated(.empty))
+        XCTAssertEqual(state.imageURLs, state.networkImageURLs)
+        XCTAssertTrue(state.webImageLoadSuccessIndices.isEmpty)
+
+        var localOnly = ReadingReducer.State()
+        _ = reducer._reduce(into: &localOnly, action: .cachedImageURLsUpdated(next))
+        XCTAssertEqual(localOnly.imageURLs, urls)
+        XCTAssertEqual(localOnly.cachePageIdentifiers, ids)
+        XCTAssertEqual(localOnly.imageURLLoadingStates.count, count - 1)
+    }
+
+    func testPageURLUpdatesKeepLocalOverridesAndUnrelatedOriginals() {
+        let old = URL(string: "https://gallery.invalid/old")!
+        let new = URL(string: "https://gallery.invalid/new")!
+        let file = URL(fileURLWithPath: "/tmp/reader-local.jpg")
+        for count in [300, 3000] {
+            var state = ReadingReducer.State()
+            let urls = Dictionary(uniqueKeysWithValues: (1...count).map { ($0, old) })
+            state.updateImageURLs(urls, urls)
+            state.imageURLs[1] = file
+            var durations = [Double]()
+            for iteration in 0...5 {
+                let start = CFAbsoluteTimeGetCurrent()
+                let url = iteration.isMultiple(of: 2) ? old : new
+                for page in 1...200 {
+                    state.updateImageURLs([page: url], [page: url])
+                }
+                if iteration > 0 { durations.append((CFAbsoluteTimeGetCurrent() - start) * 1000) }
+            }
+            print("ReaderURLs pages=\(count) updates=200 medianMS=\(durations.sorted()[2])")
+            XCTAssertEqual(state.imageURLs[1], file)
+            XCTAssertEqual(state.networkImageURLs[1], new)
+            XCTAssertEqual(state.imageURLs[200], new)
+            XCTAssertEqual(state.originalImageURLs[200], new)
+            XCTAssertEqual(state.originalImageURLs[count], old)
+            XCTAssertEqual(state.imageURLs.count, count)
+        }
+    }
+
+    @MainActor
     func testPageCanRenderBeforeBatchFinishesAndIgnoresOldRequests() async {
         var state = ReadingReducer.State()
         state.gallery.pageCount = 2
@@ -2897,7 +3035,7 @@ final class ReadingReloadStateTests: XCTestCase {
         state.imageURLLoadingStates = [63: .loading, 64: .loading]
         let keys = Dictionary(uniqueKeysWithValues: (1...100).map { ($0, "key") })
         let store = TestStore(initialState: state) { ReadingReducer() }
-        await store.send(.fetchMPVKeysDone(63, .success(("mpv", keys)))) {
+        await store.send(.fetchMPVKeysDone(63, .success(("mpv", keys)), revision: state.forceRefreshID)) {
             $0.mpvKey = "mpv"
             $0.mpvImageKeys = keys
             $0.pendingImageIndices = []
