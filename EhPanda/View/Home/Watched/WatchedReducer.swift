@@ -97,17 +97,17 @@ struct WatchedReducer {
                 let filter = state.filterOverride ?? databaseClient.fetchFilterSynchronously(range: .watched)
                 let query = keyword.map(TagSuggestionEngine.submittedText) ?? state.pagination.keyword
                 if let keyword { state.keyword = keyword }
-                if query != state.pagination.keyword || filter != state.pagination.filter { state.galleries = [] }
-                state.pagination.reset(filter: filter, keyword: query)
+                let criteriaChanged = state.pagination.beginRefresh(filter: filter, keyword: query)
+                if criteriaChanged { state.galleries = [] }
                 state.loadingState = .loading
                 state.footerLoadingState = .idle
                 return .merge(
                     .cancel(id: CancelID.fetchMoreGalleries),
-                    .run { [pagination = state.pagination] send in
+                    .run { [revision = state.pagination.revision] send in
                         let response = await WatchedGalleriesRequest(
-                            filter: filter, keyword: pagination.keyword
+                            filter: filter, keyword: query
                         ).response()
-                        await send(.fetchGalleriesDone(response, revision: pagination.revision))
+                        await send(.fetchGalleriesDone(response, revision: revision))
                     }
                     .cancellable(id: CancelID.fetchGalleries, cancelInFlight: true)
                 )
@@ -118,7 +118,7 @@ struct WatchedReducer {
                 switch result {
                 case .success(let (pageNumber, galleries)):
                     state.galleries = galleries
-                    state.pagination.advance(to: pageNumber, fallbackID: galleries.last?.id)
+                    state.pagination.replace(with: pageNumber, fallbackID: galleries.last?.id)
                     guard !galleries.isEmpty else {
                         if state.pagination.nextID != nil { return .send(.fetchMoreGalleries) }
                         state.loadingState = .failed(.notFound)
@@ -126,20 +126,22 @@ struct WatchedReducer {
                     }
                     return .run { _ in await databaseClient.cacheGalleries(galleries) }
                 case .failure(let error):
-                    state.loadingState = .failed(error)
+                    if state.galleries.isEmpty { state.loadingState = .failed(error) }
                     return .none
                 }
 
             case .fetchMoreGalleries:
                 let pagination = state.pagination
-                guard let lastID = pagination.nextID, state.footerLoadingState != .loading
+                guard let lastID = pagination.nextID,
+                      state.loadingState != .loading, state.footerLoadingState != .loading
                 else { return .none }
                 state.footerLoadingState = .loading
-                return .run { send in
+                let revision = pagination.revision
+                return .run { [filter = pagination.filter, keyword = pagination.keyword] send in
                     let response = await MoreWatchedGalleriesRequest(
-                        filter: pagination.filter, lastID: lastID, keyword: pagination.keyword
+                        filter: filter, lastID: lastID, keyword: keyword
                     ).response()
-                    await send(.fetchMoreGalleriesDone(response, revision: pagination.revision))
+                    await send(.fetchMoreGalleriesDone(response, revision: revision))
                 }
                 .cancellable(id: CancelID.fetchMoreGalleries, cancelInFlight: true)
 

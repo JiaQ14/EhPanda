@@ -234,7 +234,9 @@ final class Beta5Tests: XCTestCase {
             initial.filterOverride = filter
             initial.committedFilter = filter
             initial.lastKeyword = "First"
-            initial.results.replace([book], page: PageNumber(nextGalleryID: "123", isNextButtonEnabled: true))
+            if paging {
+                initial.results.replace([book], page: PageNumber(nextGalleryID: "123", isNextButtonEnabled: true))
+            }
             let first = Store(initialState: initial) { SearchReducer() } withDependencies: {
                 $0.gallerySearchClient.fetch = { keyword, activeFilter, cursor in
                     XCTAssertEqual(keyword, "First")
@@ -258,6 +260,7 @@ final class Beta5Tests: XCTestCase {
             release.finish()
             await request.finish()
             XCTAssertEqual(paging ? first.footerLoadingState : first.loadingState, .failed(.parseFailed))
+            XCTAssertEqual(first.results, initial.results)
         }
     }
 
@@ -337,5 +340,138 @@ final class Beta5Tests: XCTestCase {
         XCTAssertEqual(state.loadingState, .failed(.notFound))
         _ = reducer._reduce(into: &state, action: .fetchGalleriesDone(.failure(.networkingFailed), revision: current))
         XCTAssertEqual(state.loadingState, .failed(.networkingFailed))
+    }
+
+    @MainActor func testFailedRefreshCanResumeSearchAndDetailSearch() async {
+        let first = PageNumber(nextGalleryID: "100", isNextButtonEnabled: true)
+        let second = PageNumber(nextGalleryID: "80", isNextButtonEnabled: true)
+        var results = GallerySearchResults()
+        results.sort = .rating
+        results.replace([book], page: first)
+        XCTAssertEqual(results.append([], page: second), .skip)
+        let filter = sample
+        let client = GallerySearchClient { query, sentFilter, cursor in
+            XCTAssertEqual(query, "original")
+            XCTAssertEqual(sentFilter, filter)
+            if let cursor {
+                XCTAssertEqual(cursor, "80")
+                return .failure(.parseFailed)
+            }
+            return .failure(.networkingFailed)
+        }
+        var search = SearchReducer.State()
+        search.lastKeyword = "original"
+        search.keyword = "draft"
+        search.committedFilter = filter
+        search.filterOverride = filter
+        search.results = results
+        let main = Store(initialState: search) { SearchReducer() } withDependencies: {
+            $0.gallerySearchClient = client
+        }
+        await main.send(.fetchGalleries()).finish()
+        XCTAssertEqual(main.keyword, "draft")
+        XCTAssertEqual(main.loadingState, .idle)
+        XCTAssertEqual(main.results, results)
+        await main.send(.fetchMoreGalleries).finish()
+        XCTAssertEqual(main.footerLoadingState, .failed(.parseFailed))
+
+        var detail = DetailSearchReducer.State()
+        detail.lastKeyword = "original"
+        detail.keyword = "draft"
+        detail.committedFilter = filter
+        detail.filterOverride = filter
+        detail.results = results
+        let nested = Store(initialState: detail) { DetailSearchReducer() } withDependencies: {
+            $0.gallerySearchClient = client
+        }
+        await nested.send(.fetchGalleries()).finish()
+        XCTAssertEqual(nested.keyword, "draft")
+        XCTAssertEqual(nested.loadingState, .idle)
+        XCTAssertEqual(nested.results, results)
+        await nested.send(.fetchMoreGalleries).finish()
+        XCTAssertEqual(nested.footerLoadingState, .failed(.parseFailed))
+    }
+
+    @MainActor func testCursorListsKeepNextPageOnlyForUnchangedFailedRefresh() {
+        let first = PageNumber(nextGalleryID: "100", isNextButtonEnabled: true)
+        let second = PageNumber(nextGalleryID: "80", isNextButtonEnabled: true)
+        for watched in [false, true] {
+            var home = FrontpageReducer.State()
+            var feed = WatchedReducer.State()
+            home.filterOverride = sample
+            feed.filterOverride = sample
+            let frontpage = FrontpageReducer()
+            let follows = WatchedReducer()
+            var pagination: GalleryCursorPagination { watched ? feed.pagination : home.pagination }
+            var loading: LoadingState { watched ? feed.loadingState : home.loadingState }
+            var footer: LoadingState { watched ? feed.footerLoadingState : home.footerLoadingState }
+            func refresh() {
+                if watched {
+                    _ = follows._reduce(into: &feed, action: .fetchGalleries("original"))
+                } else {
+                    _ = frontpage._reduce(into: &home, action: .fetchGalleries)
+                }
+            }
+            func finish(_ result: Result<(PageNumber, [Gallery]), AppError>, revision: Int? = nil) {
+                let revision = revision ?? pagination.revision
+                if watched {
+                    _ = follows._reduce(into: &feed, action: .fetchGalleriesDone(result, revision: revision))
+                } else {
+                    _ = frontpage._reduce(into: &home, action: .fetchGalleriesDone(result, revision: revision))
+                }
+            }
+            func more() {
+                if watched {
+                    _ = follows._reduce(into: &feed, action: .fetchMoreGalleries)
+                } else {
+                    _ = frontpage._reduce(into: &home, action: .fetchMoreGalleries)
+                }
+            }
+            refresh()
+            finish(.success((first, [book])))
+            if watched {
+                feed.pagination.advance(to: second, fallbackID: nil)
+            } else {
+                home.pagination.advance(to: second, fallbackID: nil)
+            }
+            let before = pagination.revision
+            refresh()
+            XCTAssertGreaterThan(pagination.revision, before)
+            finish(.success((.init(), [])), revision: before)
+            XCTAssertEqual(loading, .loading)
+            more()
+            XCTAssertEqual(footer, .idle)
+            finish(.failure(.networkingFailed))
+            XCTAssertEqual(loading, .idle)
+            XCTAssertEqual(pagination.nextID, "80")
+            more()
+            XCTAssertEqual(footer, .loading)
+            refresh()
+            finish(.success((first, [book])))
+            XCTAssertEqual(pagination.nextID, "100")
+            home.filterOverride = Filter()
+            feed.filterOverride = Filter()
+            refresh()
+            finish(.failure(.networkingFailed))
+            XCTAssertNil(pagination.nextID)
+            XCTAssertEqual(loading, .failed(.networkingFailed))
+        }
+    }
+
+    @MainActor func testFailedToplistPageJumpRetainsDisplayedPageAndRejectsOverlap() {
+        let reducer = ToplistsReducer()
+        var state = ToplistsReducer.State()
+        let page = PageNumber(current: 3, maximum: 8)
+        state.rawGalleries[.yesterday] = [book]
+        state.rawPageNumber[.yesterday] = page
+        _ = reducer._reduce(into: &state, action: .fetchGalleries(5))
+        _ = reducer._reduce(into: &state, action: .fetchMoreGalleries)
+        XCTAssertEqual(state.footerLoadingState, .idle)
+        let failure = ToplistsReducer.Action.fetchGalleriesDone(.yesterday, .failure(.networkingFailed), revision: 1)
+        _ = reducer._reduce(into: &state, action: failure)
+        XCTAssertEqual(state.pageNumber, page)
+        XCTAssertEqual(state.loadingState, .idle)
+        _ = reducer._reduce(into: &state, action: .fetchMoreGalleries)
+        XCTAssertEqual(state.footerLoadingState, .loading)
     }
 }

@@ -61,13 +61,8 @@ struct GallerySearchResults: Equatable {
     private(set) var pageNumber = PageNumber()
     private var cursors = GalleryCursorHistory()
 
-    mutating func resetPagination() {
-        pageNumber.resetPages()
-        cursors = .init()
-    }
-
     mutating func replace(_ items: [Gallery], page: PageNumber = .init()) {
-        resetPagination()
+        cursors = .init()
         pageNumber = page
         galleries = items.removeDuplicates(by: \.id)
         sortedPages = sort == .site ? [] : sort.apply(galleries)
@@ -235,8 +230,6 @@ struct SearchReducer {
                 }
                 if submittedKeyword != state.lastKeyword || filter != state.committedFilter {
                     state.results.replace([])
-                } else {
-                    state.results.resetPagination()
                 }
                 state.committedFilter = filter
                 state.lastKeyword = submittedKeyword
@@ -267,7 +260,7 @@ struct SearchReducer {
                     }
                     return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
                 case .failure(let error):
-                    state.loadingState = .failed(error)
+                    if state.results.galleries.isEmpty { state.loadingState = .failed(error) }
                 }
                 return .none
 

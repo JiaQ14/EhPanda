@@ -122,8 +122,6 @@ struct DetailSearchReducer {
                 }
                 if submittedKeyword != state.lastKeyword || filter != state.committedFilter {
                     state.results.replace([])
-                } else {
-                    state.results.resetPagination()
                 }
                 state.lastKeyword = submittedKeyword
                 state.loadingState = .loading
@@ -157,7 +155,7 @@ struct DetailSearchReducer {
                     }
                     return .run(operation: { _ in await databaseClient.cacheGalleries(galleries) })
                 case .failure(let error):
-                    state.loadingState = .failed(error)
+                    if state.results.galleries.isEmpty { state.loadingState = .failed(error) }
                 }
                 return .none
 

@@ -124,7 +124,6 @@ struct ToplistsReducer {
                 state.revisions[type] = revision
                 state.rawLoadingState[type] = .loading
                 state.rawFooterLoadingState[type] = .idle
-                state.rawPageNumber[type] = PageNumber()
                 return .merge(
                     .cancel(id: CancelID.fetchMoreGalleries(type)),
                     .run { send in
@@ -150,14 +149,15 @@ struct ToplistsReducer {
                     }
                     return .run { _ in await databaseClient.cacheGalleries(galleries) }
                 case .failure(let error):
-                    state.rawLoadingState[type] = .failed(error)
+                    if state.rawGalleries[type]?.isEmpty != false { state.rawLoadingState[type] = .failed(error) }
                     return .none
                 }
 
             case .fetchMoreGalleries:
                 let type = state.type
                 guard let pageNumber = state.pageNumber, pageNumber.hasNextPage(),
-                      let revision = state.revisions[type], state.footerLoadingState != .loading
+                      let revision = state.revisions[type],
+                      state.loadingState != .loading, state.footerLoadingState != .loading
                 else { return .none }
                 state.rawFooterLoadingState[type] = .loading
                 let pageNum = pageNumber.current + 1

@@ -64,12 +64,31 @@ struct GalleryCursorPagination: Equatable {
     private(set) var nextID: String?
     private var cursors = GalleryCursorHistory()
 
+    // Invalidate in-flight responses immediately. Only new criteria invalidate the displayed pages.
+    mutating func beginRefresh(filter: Filter, keyword: String = "") -> Bool {
+        if self.filter != filter || self.keyword != keyword {
+            reset(filter: filter, keyword: keyword)
+            return true
+        }
+        revision &+= 1
+        return false
+    }
+
     mutating func reset(filter: Filter, keyword: String = "") {
         revision &+= 1
         self.filter = filter
         self.keyword = keyword
-        cursors = .init()
         page.resetPages()
+        resetCursors()
+    }
+
+    mutating func replace(with response: PageNumber, fallbackID: String?) {
+        resetCursors()
+        advance(to: response, fallbackID: fallbackID)
+    }
+
+    private mutating func resetCursors() {
+        cursors = .init()
         nextID = nil
     }
 
